@@ -244,12 +244,12 @@ def test_light_and_plain_dark_themes_pass_contrast():
 
 
 def test_inventory_actions_pass_names_as_json():
-    """An item name goes into its row's data-on-click actions through
-    PR.escAttrJs. Wrapped in quotes with PR.esc instead, a name such as
-    "Trader Joe's Salsa" closed the string and the buttons did nothing."""
+    """Item names must never be interpolated into data-on-click strings with
+    PR.esc (a name such as "Trader Joe's Salsa" would break the handler).
+    Pantry Pal rows use tap-to-edit by numeric product_id instead."""
     js = _read("static/js/pages/inventory.js")
     assert "'${PR.esc(item.name)}'" not in js
-    assert js.count("${PR.escAttrJs(item.name)}") >= 4
+    assert "openEditModal(${item.product_id}" in js
 
 
 # ui7: the setup wizard works from the keyboard

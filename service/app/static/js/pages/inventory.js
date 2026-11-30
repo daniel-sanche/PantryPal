@@ -166,13 +166,14 @@ function renderPanel(panelId, countId, items, bucket) {
     const namedMid = bbd ? `${named},` : named;
     const rid = item.sim_row_id || (isSimExpired ? `sim-exp-${item.product_id || 'x'}-${loc || 'none'}-${item.best_before_date || 'none'}` : rowId(item.product_id, loc, bbd));
     const rowCls = 'item-row'
+      + (!simMode ? ' inv-row-tappable' : '')
       + (isSimExpired ? ' inv-sim-row-expired' : (isProjected ? ' inv-sim-row-projected' : ''));
     return `
     <div class="${rowCls}" id="${PR.esc(rid)}" draggable="${simMode ? 'false' : 'true'}"
          data-product-id="${item.product_id || ''}" data-location-id="${loc || ''}"${bbd ? ` data-best-by="${PR.esc(bbd)}"` : ''}
          data-bucket="${bucket}" data-name="${PR.esc(item.name)}"
          data-search="${PR.esc(searchKey(item.name))}" data-group="${PR.esc(groupKey(item))}"
-         ${simMode ? '' : 'data-on-dragstart="dragStart(event)" data-on-dragend="dragEnd(event)"'}>
+         ${simMode ? '' : `role="button" tabindex="0" aria-label="Edit ${PR.esc(named)}" data-on-click="openEditModal(${item.product_id}, ${loc}, ${bbdArg})" data-on-enter="openEditModal(${item.product_id}, ${loc}, ${bbdArg})" data-on-dragstart="dragStart(event)" data-on-dragend="dragEnd(event)"`}>
       <div class="item-name">
         <div class="item-name-text" title="${PR.esc(item.name)}${item.added_date ? ', added ' + PR.esc(item.added_date.slice(0,10)) : ''}">${PR.esc(item.name)}</div>
         ${simSourceHtml}
@@ -183,40 +184,7 @@ function renderPanel(panelId, countId, items, bucket) {
       ${rowQtyHtml(item, bbd)}
       ${item.amount_opened > 0 ? `<span class="expiry-badge badge-opened" title="${item.amount_opened % 1 === 0 ? item.amount_opened : item.amount_opened.toFixed(1)} of these ${PR.esc(item.name)} already open">Opened</span>` : ''}
       ${expiryBadge(item)}
-      ${simMode ? '' : (WALL ? wallRowActions(item, loc, bbdArg, named, where) : `<div class="item-actions">
-      <button class="btn btn-outline-secondary btn-icon" title="Edit category / expiry"
-              aria-label="Edit ${PR.esc(named)}"
-              data-on-click="openEditModal(${item.product_id}, ${loc}, ${bbdArg})">
-        <i class="bi bi-pencil"></i>
-      </button>
-      <button class="btn btn-outline-secondary btn-icon" title="Move to another location"
-              aria-label="Move ${PR.esc(namedMid)} to another location"
-              data-on-click="openMoveModal(${item.product_id}, ${PR.escAttrJs(item.name)}, ${loc}, ${bbdArg}, ${item.amount}, ${PR.escAttrJs(unitLabel(item))})">
-        <i class="bi bi-arrow-left-right"></i>
-      </button>
-      ${item.amount > 0 ? `
-      <button class="btn btn-outline-secondary btn-icon" title="Mark one ${PR.esc(namedMid)} opened"
-              aria-label="Mark one ${PR.esc(namedMid)} opened"
-              data-on-click="markOpened(${item.product_id}, ${PR.escAttrJs(item.name)}, ${loc}, ${bbdArg})">
-        <i class="bi bi-box2"></i>
-      </button>
-      <button class="btn btn-outline-secondary btn-icon" title="Use one ${PR.esc(named)}"
-              aria-label="Use one ${PR.esc(named)}"
-              data-on-click="useOne(${item.product_id}, ${PR.escAttrJs(item.name)}, ${loc}, ${bbdArg})">
-        <i class="bi bi-dash-circle"></i>
-      </button>` : ''}
-      <button class="btn btn-outline-secondary btn-icon" title="Mark all ${PR.esc(namedMid)} consumed"
-              aria-label="Mark ${PR.esc(namedMid)} consumed"
-              data-on-click="consume(${item.product_id}, ${item.amount}, ${PR.escAttrJs(item.name)}, ${loc}, ${PR.escAttrJs(where)}, ${bbdArg})">
-        <i class="bi bi-check2"></i>
-      </button>
-      ${PRINTING_ENABLED ? `
-      <button class="btn btn-outline-secondary btn-icon" title="Print label"
-              aria-label="Print a label for ${PR.esc(named)}"
-              data-on-click="printLabel(${item.product_id}, ${PR.escAttrJs(item.name)}, ${loc}, ${bbdArg})">
-        <i class="bi bi-printer"></i>
-      </button>` : ''}
-      </div>`)}
+      ${simMode ? '' : '<i class="bi bi-chevron-right inv-row-chevron" aria-hidden="true"></i>'}
     </div>
   `;
   }).join('');
@@ -404,13 +372,28 @@ function resolvedEditUnitName() {
   return sel.value || 'Unit';
 }
 
+function editLocationChanged(val) {
+  const hint = document.getElementById('editLocationHint');
+  if (!hint) return;
+  const changed = !!(val && editTarget && val !== editTarget.origBucket);
+  hint.classList.toggle('d-none', !changed);
+}
+
 function updateEditEntriesTotal() {
   const el = document.getElementById('editEntriesTotal');
   const addLbl = document.getElementById('editAddEntryLabel');
+  const remLbl = document.getElementById('editRemoveAllLabel');
   const uName = resolvedEditUnitName();
   if (addLbl) addLbl.textContent = `Add another ${uName}`;
+  const total = editEntries.reduce((sum, e) => sum + (e.removed ? 0 : (Number(e.amount) || 0)), 0);
+  if (remLbl) remLbl.textContent = total > 1 ? 'Remove all' : 'Remove';
   if (!el) return;
-  const total = editEntries.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  if (total <= 0) {
+    el.className = 'badge rounded-pill text-bg-danger';
+    el.textContent = '0 — will remove item';
+    return;
+  }
+  el.className = 'badge rounded-pill text-bg-secondary';
   const unitObj = editUnitsList.find(u => String(u.name || '').toLowerCase() === uName.toLowerCase());
   const plural = unitObj ? (unitObj.name_plural || uName) : (uName.endsWith('s') ? uName : uName + 's');
   const lbl = Number(amountText(total)) === 1 ? uName : plural;
@@ -430,6 +413,9 @@ function renderEditEntries() {
   const focusBbd = editTarget && editTarget.fromBestBy ? String(editTarget.fromBestBy) : null;
   const distinctLocs = new Set(editEntries.map(e => e.location_name).filter(Boolean));
   const showLocOnAll = distinctLocs.size > 1;
+  const uName = resolvedEditUnitName();
+  const unitObj = editUnitsList.find(u => String(u.name || '').toLowerCase() === uName.toLowerCase());
+  const plural = unitObj ? (unitObj.name_plural || uName) : (uName.endsWith('s') ? uName : uName + 's');
 
   listEl.innerHTML = editEntries.map((e, idx) => {
     const isNew = e.id == null;
@@ -437,6 +423,16 @@ function renderEditEntries() {
     const isFocused = !isNew && focusLoc && focusBbd
       && Number(e.location_id || 0) === focusLoc && normBbd === focusBbd;
     const amt = Number(e.amount) || 0;
+
+    if (e.removed) {
+      const prevAmt = Number(e.prevAmount || amt || 1);
+      const uLbl = Number(amountText(prevAmt)) === 1 ? uName : plural;
+      const dateBit = e.best_before_date ? ` · exp ${PR.esc(e.best_before_date)}` : '';
+      return `<div class="inv-edit-entry-row inv-edit-entry-removed d-flex align-items-center justify-content-between gap-2" data-edit-idx="${idx}">`
+        + `<span class="small text-danger"><i class="bi bi-trash3 me-1"></i>Will remove ${PR.esc(amountText(prevAmt))} ${PR.esc(uLbl)}${dateBit}</span>`
+        + `<button type="button" class="btn btn-sm btn-outline-secondary" data-on-click="editEntryUndoRemove(${idx})">Undo</button>`
+        + `</div>`;
+    }
 
     const metaBits = [];
     if (showLocOnAll && e.location_name) {
@@ -449,12 +445,7 @@ function renderEditEntries() {
       metaBits.push('<span class="badge text-bg-primary">New</span>');
     }
     const metaHtml = metaBits.length
-      ? `<div class="d-flex align-items-center justify-content-between gap-2 mb-2 small">`
-        + `<div class="d-flex align-items-center gap-2 flex-wrap">${metaBits.join('')}</div>`
-        + (isNew
-          ? `<button type="button" class="btn btn-sm btn-link text-secondary p-0 px-1" data-on-click="editEntryRemoveNew(${idx})" title="Remove" aria-label="Remove new entry"><i class="bi bi-x-lg"></i></button>`
-          : '')
-        + `</div>`
+      ? `<div class="d-flex align-items-center gap-2 flex-wrap mb-2 small">${metaBits.join('')}</div>`
       : '';
 
     return `<div class="inv-edit-entry-row${isFocused ? ' inv-edit-entry-focus' : ''}" data-edit-idx="${idx}">`
@@ -462,7 +453,7 @@ function renderEditEntries() {
       + `<div class="inv-edit-entry-controls">`
       + `<div class="input-group input-group-sm inv-edit-amt-group">`
       + `<button type="button" class="btn btn-outline-secondary" data-on-click="editEntryStepAmount(${idx}, -1)" aria-label="Decrease quantity"><i class="bi bi-dash-lg"></i></button>`
-      + `<input type="number" class="form-control text-center" min="0.1" step="any" inputmode="decimal" value="${amountText(amt)}" aria-label="Quantity" data-on-input="editEntryAmountInput(${idx}, this.value)">`
+      + `<input type="number" class="form-control text-center" min="0" step="any" inputmode="decimal" value="${amountText(amt)}" aria-label="Quantity" data-on-input="editEntryAmountInput(${idx}, this.value)">`
       + `<button type="button" class="btn btn-outline-secondary" data-on-click="editEntryStepAmount(${idx}, 1)" aria-label="Increase quantity"><i class="bi bi-plus-lg"></i></button>`
       + `</div>`
       + `<div class="input-group input-group-sm inv-edit-date-group">`
@@ -472,6 +463,7 @@ function renderEditEntries() {
       + `<input type="date" class="inv-date-native-overlay" id="editEntryDateNative-${idx}" value="${PR.esc(e.best_before_date || '')}" aria-label="Pick best by date from calendar" data-on-change="editEntryDatePickerChange(${idx}, this.value)">`
       + `</span>`
       + `</div>`
+      + `<button type="button" class="btn btn-outline-danger inv-edit-del-btn" data-on-click="editEntryRemove(${idx})" title="Remove entry" aria-label="Remove entry"><i class="bi bi-trash3"></i></button>`
       + `</div>`
       + `</div>`;
   }).join('');
@@ -480,9 +472,13 @@ function renderEditEntries() {
 function editEntryStepAmount(idx, delta) {
   const e = editEntries[idx];
   if (!e) return;
-  const cur = Number(e.amount) || 1;
-  const next = Math.max(0.5, Math.round((cur + delta) * 100) / 100);
-  e.amount = next >= 1 ? Math.round(next * 100) / 100 : next;
+  const cur = Number(e.amount) || 0;
+  const next = Math.round((cur + delta) * 100) / 100;
+  if (next <= 0) {
+    editEntryRemove(idx);
+    return;
+  }
+  e.amount = next;
   renderEditEntries();
 }
 
@@ -490,9 +486,35 @@ function editEntryAmountInput(idx, val) {
   const e = editEntries[idx];
   if (!e) return;
   const parsed = parseFloat(val);
-  if (!Number.isFinite(parsed) || parsed <= 0) return;
+  if (!Number.isFinite(parsed) || parsed < 0) return;
+  if (parsed === 0) {
+    editEntryRemove(idx);
+    return;
+  }
   e.amount = parsed;
   updateEditEntriesTotal();
+}
+
+function editEntryRemove(idx) {
+  const e = editEntries[idx];
+  if (!e) return;
+  if (e.id == null) {
+    editEntries.splice(idx, 1);
+  } else {
+    e.prevAmount = Number(e.amount) || 1;
+    e.removed = true;
+  }
+  renderEditEntries();
+}
+
+function editEntryUndoRemove(idx) {
+  const e = editEntries[idx];
+  if (!e) return;
+  e.removed = false;
+  if (!e.amount || Number(e.amount) <= 0) {
+    e.amount = e.prevAmount || 1;
+  }
+  renderEditEntries();
 }
 
 function editEntryDateChange(idx, val) {
@@ -537,7 +559,7 @@ function editEntryDatePickerChange(idx, val) {
 }
 
 function editEntryAdd() {
-  const ref = editEntries[editEntries.length - 1] || null;
+  const ref = editEntries.find(x => !x.removed) || editEntries[editEntries.length - 1] || null;
   const locId = (ref && ref.location_id) || (editTarget && editTarget.locationId) || null;
   const locName = (ref && ref.location_name) || '';
   const defaultBbd = (editTarget && editTarget.defaultNewBestBy) || '';
@@ -549,28 +571,47 @@ function editEntryAdd() {
     location_id: locId,
     location_name: locName,
     open: false,
+    removed: false,
     purchased_date: localTodayIso(),
   });
   renderEditEntries();
 }
 
 function editEntryRemoveNew(idx) {
-  const e = editEntries[idx];
-  if (!e || e.id != null) return;
-  editEntries.splice(idx, 1);
-  renderEditEntries();
+  editEntryRemove(idx);
 }
 
 async function openEditModal(productId, locationId, bestBy) {
-  const item = itemsByRow.get(rowId(productId, locationId, bestBy));
+  const rid = rowId(productId, locationId, bestBy);
+  const item = itemsByRow.get(rid);
   if (!item) return;
   setEditError('');
+  const rowEl = document.getElementById(rid);
+  const origBucket = item.storage_bucket || (rowEl ? rowEl.dataset.bucket : '') || '';
   const oneDate = !(item.best_by_dates && item.best_by_dates.length > 1);
   const scope = bestBy || (locationId && oneDate ? (item.best_before_date || 'none') : null);
 
   document.getElementById('editModalName').textContent = item.name;
   const nameInput = document.getElementById('editName');
   if (nameInput) nameInput.value = item.name || '';
+
+  const locSel = document.getElementById('editLocation');
+  const locHint = document.getElementById('editLocationHint');
+  if (locHint) locHint.classList.add('d-none');
+  if (locSel) {
+    // Remove any previously injected temporary option
+    const tempOpt = locSel.querySelector('option[data-temp="1"]');
+    if (tempOpt) tempOpt.remove();
+    const hasBucket = [...locSel.options].some(o => o.value === origBucket);
+    if (hasBucket) {
+      locSel.value = origBucket;
+    } else {
+      const opt = new Option(item.location_name || '(unchanged)', origBucket, true, true);
+      opt.dataset.temp = '1';
+      locSel.insertBefore(opt, locSel.firstChild);
+      locSel.value = origBucket;
+    }
+  }
 
   const catSel = document.getElementById('editCategory');
   catSel.value = item.category || '';
@@ -598,6 +639,9 @@ async function openEditModal(productId, locationId, bestBy) {
       + '<span class="spinner-border spinner-border-sm me-2"></span>Loading stock entries…</div>';
   }
 
+  const remLbl = document.getElementById('editRemoveAllLabel');
+  if (remLbl) remLbl.textContent = Number(item.amount || 0) > 1 ? 'Remove all' : 'Remove';
+
   editEntries = [];
   editTarget = {
     productId,
@@ -607,6 +651,8 @@ async function openEditModal(productId, locationId, bestBy) {
     origName: item.name || '',
     origUnit: item.unit || 'Unit',
     origCategory: item.category || '',
+    origBucket,
+    origAmount: Number(item.product_amount || item.amount || 1),
     entriesLoaded: false,
   };
   bootstrap.Modal.getOrCreateInstance(document.getElementById('editModal')).show();
@@ -641,6 +687,7 @@ async function openEditModal(productId, locationId, bestBy) {
       location_id: e.location_id || null,
       location_name: e.location_name || '',
       open: !!e.open,
+      removed: false,
       purchased_date: e.purchased_date || '',
       parentKey: null,
     }));
@@ -652,6 +699,56 @@ async function openEditModal(productId, locationId, bestBy) {
     if (entriesSec) entriesSec.classList.add('d-none');
     if (fallbackWrap) fallbackWrap.classList.remove('d-none');
   }
+}
+
+async function removeAllFromEditModal() {
+  const target = editTarget;
+  if (target == null) return;
+  setEditError('');
+  const btn = document.getElementById('editRemoveAllBtn');
+  const saveBtn = document.getElementById('editSaveBtn');
+  if (btn) btn.disabled = true;
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    if (target.entriesLoaded && editEntries.some(e => e.id != null)) {
+      const entriesPayload = editEntries
+        .filter(e => e.id != null)
+        .map(e => ({
+          id: e.id,
+          amount: 0,
+          best_before_date: e.best_before_date || '',
+          location_id: e.location_id || null,
+        }));
+      const r = await fetch(`inventory/edit/${target.productId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entries: entriesPayload }),
+      });
+      if (!r.ok) throw refused(r, await prErrText(r));
+    } else {
+      const amt = target.origAmount > 0 ? target.origAmount : 1;
+      const r = await fetch(`inventory/consume/${target.productId}?amount=${encodeURIComponent(amt)}`, {
+        method: 'POST',
+      });
+      if (!r.ok) throw refused(r, await prErrText(r));
+    }
+    bootstrap.Modal.getInstance(document.getElementById('editModal')).hide();
+    if (editTarget === target) editTarget = null;
+    showToast(`✓ Removed ${target.origName}`);
+    await loadDashboard();
+  } catch (e) {
+    setEditError(e.message || 'Could not remove item.');
+    showToast(`Remove failed: ${e.message}`, true);
+  } finally {
+    if (btn) btn.disabled = false;
+    if (saveBtn) saveBtn.disabled = false;
+  }
+}
+
+function printFromEditModal() {
+  const target = editTarget;
+  if (!target) return;
+  printLabel(target.productId, target.origName, target.locationId, target.fromBestBy);
 }
 
 async function saveEdit() {
@@ -679,6 +776,10 @@ async function saveEdit() {
     }
   }
 
+  const locSel = document.getElementById('editLocation');
+  const newBucket = locSel ? locSel.value : '';
+  const wantMove = !!(newBucket && newBucket !== target.origBucket && newBucket !== 'other');
+
   const btn = document.getElementById('editSaveBtn');
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving…';
@@ -691,9 +792,11 @@ async function saveEdit() {
   }
   if (category) body.category = category;
 
+  let remainingTotal = target.origAmount;
   if (target.entriesLoaded) {
-    // Sync any typed dates in case Save was clicked before blur
+    // Sync any typed dates on non-removed entries in case Save was clicked before blur
     for (let i = 0; i < editEntries.length; i++) {
+      if (editEntries[i].removed) continue;
       const textEl = document.getElementById(`editEntryDateText-${i}`);
       if (textEl) {
         const raw = textEl.value.trim();
@@ -716,13 +819,31 @@ async function saveEdit() {
         }
       }
     }
-    body.entries = editEntries.map(e => ({
-      id: e.id,
-      amount: Number(e.amount) || 1,
-      best_before_date: e.best_before_date || '',
-      location_id: e.location_id || null,
-      purchased_date: e.purchased_date || null,
-    }));
+    const payloadEntries = [];
+    remainingTotal = 0;
+    for (const e of editEntries) {
+      if (e.removed) {
+        if (e.id != null) {
+          payloadEntries.push({
+            id: e.id,
+            amount: 0,
+            best_before_date: e.best_before_date || '',
+            location_id: e.location_id || null,
+          });
+        }
+        continue;
+      }
+      const amt = Number(e.amount) || 1;
+      remainingTotal += amt;
+      payloadEntries.push({
+        id: e.id,
+        amount: amt,
+        best_before_date: e.best_before_date || '',
+        location_id: e.location_id || null,
+        purchased_date: e.purchased_date || null,
+      });
+    }
+    body.entries = payloadEntries;
   } else {
     const picked = document.getElementById('editBestBy').value;
     const bestBy = picked !== target.shownBestBy ? (picked || null) : null;
@@ -740,9 +861,27 @@ async function saveEdit() {
       body: JSON.stringify(body),
     });
     if (!r.ok) throw refused(r, await prErrText(r));
+
+    let movedLabel = '';
+    if (wantMove && remainingTotal > 0) {
+      const mr = await fetch(`inventory/move/${target.productId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bucket: newBucket }),
+      });
+      if (!mr.ok) throw refused(mr, await prErrText(mr));
+      movedLabel = BUCKET_LABELS[newBucket] || newBucket;
+    }
+
     bootstrap.Modal.getInstance(document.getElementById('editModal')).hide();
     if (editTarget === target) editTarget = null;
-    showToast('✓ Item updated');
+    if (remainingTotal <= 0) {
+      showToast(`✓ Removed ${newName || target.origName}`);
+    } else if (movedLabel) {
+      showToast(`✓ Updated & moved to ${movedLabel}`);
+    } else {
+      showToast('✓ Item updated');
+    }
     await loadDashboard();
   } catch (e) {
     setEditError(e.message || 'Save failed.');

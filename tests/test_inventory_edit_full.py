@@ -33,8 +33,8 @@ def test_inventory_product_details_and_full_edit_endpoints(monkeypatch, tmp_path
     fake_groups = [{"id": 1, "name": "Dairy"}]
     fake_locs = [{"id": 1, "name": "Refrigerator"}, {"id": 2, "name": "Freezer"}]
     fake_entries = [
-        {"id": 101, "product_id": 10, "amount": 2.0, "best_before_date": "2027-01-26", "location_id": 1, "open": 0, "purchased_date": "2026-11-28"},
-        {"id": 102, "product_id": 10, "amount": 1.0, "best_before_date": "2999-12-31", "location_id": 2, "open": 0, "purchased_date": "2026-11-20"},
+        {"id": 101, "stock_id": "s-101", "product_id": 10, "amount": 2.0, "best_before_date": "2027-01-26", "location_id": 1, "open": 0, "purchased_date": "2026-11-28"},
+        {"id": 102, "stock_id": "s-102", "product_id": 10, "amount": 1.0, "best_before_date": "2999-12-31", "location_id": 2, "open": 0, "purchased_date": "2026-11-20"},
     ]
 
     put_calls: list[tuple[str, dict]] = []
@@ -79,11 +79,17 @@ def test_inventory_product_details_and_full_edit_endpoints(monkeypatch, tmp_path
              patch.object(grocy_mod.GrocyClient, "_request", fake_request), \
              patch.object(grocy_mod.GrocyClient, "_post", fake_post):
 
-            # 1. Inventory page renders upgraded Edit modal controls
+            # 1. Inventory page renders upgraded Edit modal controls (including Location & Remove)
             page = client.get("/ui/inventory")
             assert page.status_code == 200
-            for el_id in ("editName", "editUnit", "editUnitCustom", "editEntriesSection", "editEntriesList"):
+            for el_id in ("editName", "editLocation", "editUnit", "editUnitCustom",
+                          "editEntriesSection", "editEntriesList", "editRemoveAllBtn"):
                 assert f'id="{el_id}"' in page.text
+
+            inv_js = (SERVICE / "app" / "static" / "js" / "pages" / "inventory.js").read_text()
+            assert "inv-row-tappable" in inv_js
+            assert "inv-edit-del-btn" in inv_js
+            assert "editEntryRemove(" in inv_js
 
             # 2. GET /inventory/product/10/details returns product, units, and sorted open entries
             det = client.get("/inventory/product/10/details")
@@ -139,10 +145,27 @@ def test_inventory_product_details_and_full_edit_endpoints(monkeypatch, tmp_path
             dup = client.patch("/inventory/edit/10", json={"name": "Milk"})
             assert dup.status_code == 409
 
-            # 5. Empty name -> 400 bad request; invalid entry amount -> 422
+            # 5. Deleting an existing stock entry (amount=0) consumes that exact stock_id
+            post_calls.clear()
+            rem = client.patch("/inventory/edit/10", json={
+                "entries": [
+                    {"id": 101, "amount": 0, "best_before_date": "2027-01-26", "location_id": 1},
+                    {"id": 102, "amount": 1.0, "best_before_date": "", "location_id": 2},
+                ],
+            })
+            assert rem.status_code == 200
+            assert rem.json()["updated"] == 1
+            assert post_calls == [
+                ("/stock/products/10/consume", {"amount": 2.0, "stock_entry_id": "s-101"})
+            ]
+
+            # 6. Empty name -> 400; negative amount or 0-amount new entry -> 422
             assert client.patch("/inventory/edit/10", json={"name": "   "}).status_code == 400
             assert client.patch("/inventory/edit/10", json={
-                "entries": [{"id": 101, "amount": 0, "best_before_date": "2027-01-26"}]
+                "entries": [{"id": 101, "amount": -1, "best_before_date": "2027-01-26"}]
+            }).status_code == 422
+            assert client.patch("/inventory/edit/10", json={
+                "entries": [{"id": None, "amount": 0, "best_before_date": "2027-01-26"}]
             }).status_code == 422
     finally:
         os.chdir(cwd)

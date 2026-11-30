@@ -4,6 +4,33 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Clean Tap-to-Edit Inventory Rows & In-Modal Move / Lot Removal
+
+### Summary
+Removed the 5 small unlabeled icon buttons from every row on `/ui/inventory` so each row is a clean, iPad-friendly tap target that opens the Edit modal—and added Location moving, per-lot Delete buttons (with Undo), stepper-to-zero removal, and a direct Remove button inside `#editModal`.
+
+### What Changed
+- **Backend (`service/app/services/grocy.py`, `service/app/routers/inventory.py`)**:
+  - Updated `PATCH /inventory/edit/{product_id}` to accept `amount: 0` on existing stock entries (`id != None`) while keeping `amount > 0` required for newly added entries.
+  - Updated `GrocyClient.edit_product()` so any existing stock entry sent with `amount <= 0` is cleanly removed via `consume_stock_entry(product_id, stock_id, old_amt)` (falling back to `consume_stock` if `stock_id` is absent).
+- **Clean Inventory Rows (`service/app/static/js/pages/inventory.js`, `service/app/static/css/inventory-sim.css`)**:
+  - Replaced per-row `Edit`, `Move`, `Open`, `Use 1`, `Use All`, and `Print` icon buttons with full-row tap-to-edit (`inv-row-tappable`, `min-height: 48px`, trailing chevron `›`, Enter key support) while preserving desktop drag-and-drop between storage buckets.
+- **Edit Modal Move & Removal (`service/app/templates/inventory.html`, `service/app/static/css/inventory-sim.css`, `service/app/static/js/pages/inventory.js`)**:
+  - Added a **Location** selector (`#editLocation`) populated from configured storage buckets; saving a changed location calls `POST /inventory/move/{product_id}` so expiry estimates update automatically when moving between Fridge, Freezer, and Pantry.
+  - Added a **Trash / Delete** button (`inv-edit-del-btn`) on every row of **Stock & expiry dates** and allowed the **`−`** stepper to go down to `0`—removing unsaved new lots immediately and marking existing lots as *"Will remove"* with a 1-tap **Undo** before Save.
+  - Added a direct **`Remove` / `Remove all`** button (`#editRemoveAllBtn`) in the modal footer (and optional `Print` button when label printing is enabled).
+
+### Files Added / Modified
+- Modified: `service/app/services/grocy.py`
+- Modified: `service/app/routers/inventory.py`
+- Modified: `service/app/templates/inventory.html`
+- Modified: `service/app/static/css/inventory-sim.css`
+- Modified: `service/app/static/js/pages/inventory.js`
+- Modified: `tests/test_inventory_edit_full.py`
+- Modified: `tests/test_ui_a11y.py`
+
+---
+
 ## 2026-11-30 — Scan Page Manual Product-Name Entry & Mode-Aware Autocomplete
 
 ### Summary

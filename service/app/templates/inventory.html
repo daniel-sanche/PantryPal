@@ -288,6 +288,16 @@
           <input type="text" class="form-control" id="editName" autocomplete="off" required>
         </div>
 
+        <div>
+          <label class="form-label small fw-semibold mb-1" for="editLocation">Location</label>
+          <select class="form-select" id="editLocation" data-on-change="editLocationChanged(this.value)">
+            {% for c in categories %}
+            <option value="{{ c.key }}">{{ c.label }}</option>
+            {% endfor %}
+          </select>
+          <div class="form-text d-none" id="editLocationHint">Moving between Fridge, Freezer, and Pantry updates expiry estimates automatically.</div>
+        </div>
+
         <div class="row g-2">
           <div class="col-6">
             <label class="form-label small fw-semibold mb-1" for="editCategory">Category</label>
@@ -331,6 +341,14 @@
         </div>
       </div>
       <div class="modal-footer py-2">
+        <button type="button" class="btn btn-outline-danger me-auto" id="editRemoveAllBtn" data-on-click="removeAllFromEditModal()">
+          <i class="bi bi-trash3 me-1"></i><span id="editRemoveAllLabel">Remove</span>
+        </button>
+        {% if printing_enabled %}
+        <button type="button" class="btn btn-outline-secondary" id="editPrintBtn" title="Print label" aria-label="Print label" data-on-click="printFromEditModal()">
+          <i class="bi bi-printer"></i>
+        </button>
+        {% endif %}
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
         <button type="button" class="btn btn-primary" id="editSaveBtn" data-on-click="saveEdit()">
           <i class="bi bi-check2 me-1"></i>Save

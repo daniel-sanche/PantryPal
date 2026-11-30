@@ -52,6 +52,39 @@
   gap: 0.25rem;
 }
 
+/* Clean tap-to-edit inventory rows (iPad-friendly touch targets, zero button clutter) */
+.item-row.inv-row-tappable {
+  min-height: 48px;
+  padding: 0.6rem 0.85rem;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.item-row.inv-row-tappable:hover {
+  background: rgba(var(--bs-secondary-rgb), 0.1);
+}
+
+.item-row.inv-row-tappable:active {
+  background: rgba(var(--bs-primary-rgb), 0.14);
+}
+
+.item-row.inv-row-tappable:focus-visible {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: -2px;
+}
+
+.inv-row-chevron {
+  color: var(--bs-secondary-color);
+  opacity: 0.55;
+  font-size: 0.85rem;
+  flex-shrink: 0;
+  margin-left: 0.1rem;
+}
+
+.item-row.inv-row-tappable:hover .inv-row-chevron {
+  opacity: 0.9;
+}
+
 /* Upgraded Inventory Edit Modal per-lot stock entries */
 .inv-edit-entry-row {
   border: 1px solid var(--bs-border-color);
@@ -64,6 +97,12 @@
   border-left: 3px solid var(--bs-primary);
 }
 
+.inv-edit-entry-row.inv-edit-entry-removed {
+  border-style: dashed;
+  border-color: rgba(var(--bs-danger-rgb), 0.45);
+  background: rgba(var(--bs-danger-rgb), 0.06);
+}
+
 .inv-edit-entry-controls {
   display: flex;
   align-items: center;
@@ -72,20 +111,30 @@
 }
 
 .inv-edit-amt-group {
-  width: 118px;
+  width: 112px;
   flex-shrink: 0;
 }
 
 .inv-edit-amt-group .btn,
 .inv-edit-amt-group .form-control,
 .inv-edit-date-group .form-control,
-.inv-edit-date-group .btn {
-  min-height: 38px;
+.inv-edit-date-group .btn,
+.inv-edit-del-btn {
+  min-height: 40px;
+}
+
+.inv-edit-del-btn {
+  min-width: 40px;
+  padding: 0.25rem 0.55rem;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .inv-edit-date-group {
-  flex: 1 1 155px;
-  min-width: 145px;
+  flex: 1 1 145px;
+  min-width: 140px;
 }
 
 .inv-date-picker-btn {

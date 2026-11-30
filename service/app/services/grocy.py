@@ -2121,7 +2121,8 @@ class GrocyClient:
 
         if entries is not None:
             updated = 0
-            # 1. Update existing entries first (e.g. amount reduced for a split, or date edited)
+            # 1. Update or remove existing entries first (e.g. amount reduced,
+            #    set to 0 to remove that lot, or date edited)
             for req in entries:
                 eid = req.get("id")
                 if eid is None:
@@ -2130,9 +2131,21 @@ class GrocyClient:
                 if fresh is None:
                     continue
                 new_amt = float(req["amount"])
+                old_amt = float(fresh.get("amount") or 0.0)
+                if new_amt <= 0:
+                    if old_amt > 0:
+                        stock_id = str(fresh.get("stock_id") or "").strip()
+                        if stock_id:
+                            await self.consume_stock_entry(product_id, stock_id, old_amt)
+                        else:
+                            await self.consume_stock(
+                                product_id, old_amt,
+                                location_id=_int_or_none(fresh.get("location_id")),
+                            )
+                        updated += 1
+                    continue
                 raw_bbd = str(req.get("best_before_date") or "").strip()[:10]
                 new_bbd = raw_bbd or "2999-12-31"
-                old_amt = float(fresh.get("amount") or 0.0)
                 old_bbd = str(fresh.get("best_before_date") or "").strip()[:10]
                 if abs(new_amt - old_amt) > 1e-6 or new_bbd != old_bbd:
                     body = stock_entry_edit_body(fresh, new_bbd)

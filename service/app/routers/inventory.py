@@ -280,8 +280,10 @@ async def edit_item(product_id: int, body: EditRequest):
     scoped = body.from_location_id is not None or body.from_best_before_date is not None
     if body.entries is not None:
         for e in body.entries:
-            if not math.isfinite(e.amount) or e.amount <= 0:
-                raise HTTPException(422, "Each stock entry amount must be greater than 0.")
+            if not math.isfinite(e.amount) or e.amount < 0:
+                raise HTTPException(422, "Each stock entry amount must be 0 or greater.")
+            if e.id is None and e.amount <= 0:
+                raise HTTPException(422, "Each new stock entry amount must be greater than 0.")
             ebbd = (e.best_before_date or "").strip()
             if ebbd and not _is_iso_date(ebbd):
                 raise HTTPException(422, "Each best_before_date must be a valid YYYY-MM-DD date.")
