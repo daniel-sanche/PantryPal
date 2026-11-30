@@ -2284,6 +2284,129 @@ async def suggest_ready_count(db: Session = Depends(get_db)):
     return {"count": len(tiers.get("ready", []))}
 
 
+@router.get("/shopping/all")
+async def get_all_shopping():
+    """Return every store shopping list with its items, in user-configured order."""
+    if _shopping_grocy():
+        try:
+            return await shopping_source.grocy_get_all_shopping()
+        except Exception as e:
+            return {"lists": [], "error": getattr(e, "detail", None) or str(e)}
+    try:
+        m = _client()
+        lists = await m.get_shopping_lists()
+        out_lists = []
+        for lst in lists:
+            detail = await m.get_shopping_list(lst["id"])
+            items = detail.get("listItems") or []
+            items.sort(key=lambda i: (bool(i.get("checked")), (i.get("note") or "").lower()))
+            out_lists.append({
+                "id": str(lst.get("id")),
+                "name": lst.get("name") or "Shopping list",
+                "items": items,
+            })
+        return {"lists": shopping_source.order_lists(out_lists)}
+    except Exception as e:
+        return {"lists": [], "error": getattr(e, "detail", None) or str(e)}
+
+
+class ShoppingListNamePayload(BaseModel):
+    name: str
+
+
+class ShoppingListOrderPayload(BaseModel):
+    order: list[str]
+
+
+class MoveShoppingItemPayload(BaseModel):
+    list_id: str
+
+
+class ShoppingItemOrderPayload(BaseModel):
+    list_id: str
+    order: list[str]
+
+
+@router.put("/shopping/items/order")
+async def reorder_shopping_items(payload: ShoppingItemOrderPayload):
+    if not (payload.list_id or "").strip():
+        raise HTTPException(400, "Store list id is required.")
+    saved = shopping_source.save_item_order(payload.list_id, payload.order)
+    return {"ok": True, "list_id": str(payload.list_id), "order": saved}
+
+
+@router.post("/shopping/lists")
+async def create_shopping_list(payload: ShoppingListNamePayload):
+    if not _shopping_grocy():
+        raise HTTPException(400, "Managing store lists is supported on the Grocy shopping list.")
+    name = (payload.name or "").strip()
+    if not name:
+        raise HTTPException(400, "Store name is required.")
+    try:
+        created = await GrocyClient().create_shopping_list(name)
+    except GrocyError as e:
+        raise HTTPException(502, str(e))
+    # Append the new store at the end of any custom order so it appears cleanly
+    cur_order = list(settings.shopping_list_order or [])
+    if cur_order and created["id"] not in cur_order:
+        cur_order.append(created["id"])
+        shopping_source.save_list_order(cur_order)
+    return {"ok": True, "list": created}
+
+
+@router.put("/shopping/lists/order")
+async def reorder_shopping_lists(payload: ShoppingListOrderPayload):
+    saved = shopping_source.save_list_order(payload.order)
+    return {"ok": True, "order": saved}
+
+
+@router.put("/shopping/lists/{list_id}")
+async def rename_shopping_list(list_id: str, payload: ShoppingListNamePayload):
+    if not _shopping_grocy():
+        raise HTTPException(400, "Managing store lists is supported on the Grocy shopping list.")
+    name = (payload.name or "").strip()
+    if not name:
+        raise HTTPException(400, "Store name is required.")
+    try:
+        await GrocyClient().rename_shopping_list(int(list_id), name)
+    except (GrocyError, ValueError) as e:
+        raise HTTPException(502, str(e))
+    return {"ok": True, "id": str(list_id), "name": name}
+
+
+@router.delete("/shopping/lists/{list_id}")
+async def delete_shopping_list(list_id: str):
+    if not _shopping_grocy():
+        raise HTTPException(400, "Managing store lists is supported on the Grocy shopping list.")
+    g = GrocyClient()
+    try:
+        existing = await g.get_shopping_lists()
+        if len(existing) <= 1:
+            raise HTTPException(400, "Keep at least one shopping list.")
+        await g.delete_shopping_list(int(list_id))
+    except HTTPException:
+        raise
+    except (GrocyError, ValueError) as e:
+        raise HTTPException(502, str(e))
+    cur_order = [lid for lid in (settings.shopping_list_order or []) if str(lid) != str(list_id)]
+    if settings.shopping_list_order:
+        shopping_source.save_list_order(cur_order)
+    return {"ok": True}
+
+
+@router.post("/shopping/items/{item_id}/move")
+async def move_shopping_item(item_id: str, payload: MoveShoppingItemPayload):
+    if not _shopping_grocy():
+        raise HTTPException(400, "Moving items between store lists is supported on the Grocy shopping list.")
+    if not (payload.list_id or "").strip():
+        raise HTTPException(400, "Target store list is required.")
+    try:
+        await GrocyClient().move_shopping_item(int(item_id), int(payload.list_id))
+    except (GrocyError, ValueError) as e:
+        raise HTTPException(502, str(e))
+    return {"ok": True}
+
+
 @router.get("/shopping")
 async def get_shopping(list_id: str = ""):
     if _shopping_grocy():
@@ -2381,9 +2504,32 @@ async def update_shopping_item(item_id: str, item: dict = Body(...)):
     ``done``, so the page and deck JS stay byte-identical.
     """
     if _shopping_grocy():
+        g = GrocyClient()
         try:
-            await GrocyClient().toggle_shopping_item(
-                int(item_id), bool(item.get("checked")))
+            has_checked = "checked" in item
+            wants_rename = ("note" in item and item.get("note") is not None) and (
+                not has_checked or bool(item.get("rename"))
+            )
+            if wants_rename:
+                clean_note = str(item.get("note") or "").strip()
+                if not clean_note:
+                    raise HTTPException(400, "Item text cannot be empty.")
+                pid = None
+                try:
+                    pid = await g.product_id_by_name(clean_note)
+                except Exception:  # noqa: BLE001
+                    pid = None
+                await g.update_shopping_item(
+                    int(item_id),
+                    done=bool(item.get("checked")) if has_checked else None,
+                    note=clean_note,
+                    product_id=pid,
+                    update_product=True,
+                )
+            elif has_checked:
+                await g.toggle_shopping_item(int(item_id), bool(item.get("checked")))
+        except HTTPException:
+            raise
         except (GrocyError, ValueError) as e:
             raise HTTPException(502, str(e))
         return {"ok": True}

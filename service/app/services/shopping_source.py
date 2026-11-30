@@ -94,7 +94,8 @@ def grocy_item_wire(row: dict, known_names: set[str] | None = None) -> dict:
         display = label
     has_pid = bool(row.get("product_id"))
     in_db = bool(has_pid or product or (known_names and label.lower() in known_names))
-    return {
+    list_id = row.get("shopping_list_id")
+    out = {
         "id": row.get("id"),
         "note": note or product,
         "display": display,
@@ -103,12 +104,66 @@ def grocy_item_wire(row: dict, known_names: set[str] | None = None) -> dict:
         "food": {"name": product} if product else None,
         "in_db": in_db,
     }
+    if list_id is not None:
+        out["list_id"] = str(list_id)
+    return out
 
 
-def sort_items_wire(items: list[dict]) -> list[dict]:
-    """Unchecked first, then alphabetical: the order the Shopping page shows."""
-    return sorted(items, key=lambda i: (bool(i.get("checked")),
-                                        str(i.get("note") or "").lower()))
+def order_lists(lists: list[dict], order: list[str] | None = None) -> list[dict]:
+    """Order wire shopping lists according to a saved list of string IDs. Pure.
+
+    Lists present in ``order`` come first in that order; any newly created or
+    unlisted lists follow in their original order.
+    """
+    if order is None:
+        from ..config import settings
+        order = list(settings.shopping_list_order or [])
+    pos = {str(lid): idx for idx, lid in enumerate(order or []) if str(lid).strip()}
+    return sorted(
+        lists,
+        key=lambda l: (0, pos[str(l["id"])]) if str(l["id"]) in pos else (1, int(l["id"]) if str(l["id"]).isdigit() else str(l["id"])),
+    )
+
+
+def sort_items_wire(items: list[dict], item_order: list[str] | None = None) -> list[dict]:
+    """Unchecked first, honoring saved per-list item order, then alphabetical."""
+    pos = {str(iid): idx for idx, iid in enumerate(item_order or []) if str(iid).strip()}
+    if not pos:
+        return sorted(items, key=lambda i: (bool(i.get("checked")),
+                                            str(i.get("note") or "").lower()))
+    return sorted(
+        items,
+        key=lambda i: (
+            bool(i.get("checked")),
+            0 if str(i.get("id")) in pos else 1,
+            pos.get(str(i.get("id")), 0),
+            str(i.get("note") or "").lower(),
+        ),
+    )
+
+
+def _saved_item_order(list_id: str) -> list[str]:
+    from ..config import settings
+    mapping = settings.shopping_item_order if isinstance(settings.shopping_item_order, dict) else {}
+    raw = mapping.get(str(list_id))
+    return [str(x) for x in raw] if isinstance(raw, list) else []
+
+
+def save_item_order(list_id: str, order: list[str]) -> list[str]:
+    """Persist the item order for one store list."""
+    from ..config import settings
+    lid = str(list_id or "").strip()
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in order or []:
+        s = str(raw or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            cleaned.append(s)
+    mapping = dict(settings.shopping_item_order) if isinstance(settings.shopping_item_order, dict) else {}
+    mapping[lid] = cleaned
+    settings.save({"shopping_item_order": mapping})
+    return cleaned
 
 
 async def grocy_get_shopping(list_id: str = "") -> dict:
@@ -122,8 +177,10 @@ async def grocy_get_shopping(list_id: str = "") -> dict:
     g = GrocyClient()
     default_id = await g.ensure_shopping_list()
     lists = await g.get_shopping_lists()
-    wire_lists = [{"id": str(l["id"]), "name": l.get("name") or "Shopping list"}
-                  for l in lists]
+    wire_lists = order_lists([
+        {"id": str(l["id"]), "name": l.get("name") or "Shopping list"}
+        for l in lists
+    ])
     selected = next((l for l in wire_lists if l["id"] == str(list_id)),
                     None) or next((l for l in wire_lists
                                    if l["id"] == str(default_id)), wire_lists[0])
@@ -135,8 +192,59 @@ async def grocy_get_shopping(list_id: str = "") -> dict:
                        for p in products if p.get("name")}
     except Exception:  # noqa: BLE001 - best-effort DB flag
         known_names = set()
-    items = sort_items_wire([grocy_item_wire(r, known_names=known_names) for r in rows])
+    items = sort_items_wire(
+        [grocy_item_wire(r, known_names=known_names) for r in rows],
+        item_order=_saved_item_order(selected["id"]),
+    )
     return {"lists": wire_lists, "list": selected, "items": items}
+
+
+async def grocy_get_all_shopping() -> dict:
+    """All Grocy store shopping lists in saved order, each with its sorted items."""
+    from .grocy import GrocyClient
+    g = GrocyClient()
+    await g.ensure_shopping_list()
+    lists = await g.get_shopping_lists()
+    wire_lists = order_lists([
+        {"id": str(l["id"]), "name": l.get("name") or "Shopping list"}
+        for l in lists
+    ])
+    all_rows = await g.get_all_shopping_items()
+    known_names: set[str] = set()
+    try:
+        products = await g.get_products()
+        known_names = {str(p.get("name") or "").strip().lower()
+                       for p in products if p.get("name")}
+    except Exception:  # noqa: BLE001
+        known_names = set()
+    by_list: dict[str, list[dict]] = {l["id"]: [] for l in wire_lists}
+    for row in all_rows:
+        lid = str(row.get("shopping_list_id") or "")
+        if lid in by_list:
+            by_list[lid].append(grocy_item_wire(row, known_names=known_names))
+    result_lists = [
+        {
+            "id": l["id"],
+            "name": l["name"],
+            "items": sort_items_wire(by_list[l["id"]], item_order=_saved_item_order(l["id"])),
+        }
+        for l in wire_lists
+    ]
+    return {"lists": result_lists}
+
+
+def save_list_order(order: list[str]) -> list[str]:
+    """Persist the display order of shopping lists (store IDs as strings)."""
+    from ..config import settings
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in order or []:
+        s = str(raw or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            cleaned.append(s)
+    settings.save({"shopping_list_order": cleaned})
+    return cleaned
 
 
 async def grocy_record_done_to_pending(list_id: str, db) -> dict:

@@ -42,15 +42,138 @@ def test_shopping_page_renders_autocomplete_record_checked_and_legend(monkeypatc
             r = client.get("/ui/shopping")
         assert r.status_code == 200
         html = r.text
-        assert 'id="new-item-dropdown"' in html
-        assert 'id="record-done-btn"' in html
-        assert 'id="clear-done-btn"' in html
+        assert 'id="store-tabs"' in html
+        assert 'id="edit-mode-btn"' in html
+        assert 'id="shopping-board"' in html
+        assert 'id="add-store-btn"' in html
+        assert 'id="storeModal"' in html
         assert 'id="freeform-legend"' in html
         assert "static/css/shopping.css" in html
 
         tpl = (SERVICE / "app" / "templates" / "shopping.html").read_text()
         assert "<style" not in tpl
         assert not re.search(r"<script\b(?![^>]*\bsrc=)(?![^>]*application/json)", tpl)
+    finally:
+        os.chdir(cwd)
+
+
+def test_order_lists_and_multi_store_api_crud_reorder_and_move(monkeypatch, tmp_path):
+    assert [l["id"] for l in ss.order_lists(
+        [{"id": "1", "name": "General"}, {"id": "2", "name": "Costco"}, {"id": "3", "name": "Trader Joe's"}],
+        order=["3", "1"],
+    )] == ["3", "1", "2"]
+
+    cwd = os.getcwd()
+    os.chdir(SERVICE)
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(settings, "auth_required", False, raising=False)
+    monkeypatch.setattr(settings, "shopping_backend", "grocy", raising=False)
+    monkeypatch.setattr(settings, "shopping_list_order", [], raising=False)
+
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.services import grocy as grocy_mod
+
+    fake_lists = [{"id": 1, "name": "Costco"}, {"id": 2, "name": "Trader Joe's"}]
+    fake_items = [
+        {"id": 10, "shopping_list_id": 1, "note": "Whole Milk", "product_id": 7, "product_name": "Whole Milk", "amount": 1, "done": 0},
+        {"id": 11, "shopping_list_id": 2, "note": "Mystery Snack", "product_id": None, "product_name": "", "amount": 1, "done": 0},
+    ]
+    fake_products = [{"id": 7, "name": "Whole Milk"}]
+    moves: list[tuple[int, int]] = []
+    renames: list[tuple[int, str]] = []
+    deleted_lists: list[int] = []
+
+    async def fake_create(self, name):
+        fake_lists.append({"id": 3, "name": name})
+        return {"id": "3", "name": name}
+
+    async def fake_rename(self, lid, name):
+        renames.append((int(lid), name))
+
+    async def fake_delete_list(self, lid):
+        deleted_lists.append(int(lid))
+        fake_lists[:] = [x for x in fake_lists if int(x["id"]) != int(lid)]
+
+    async def fake_move(self, item_id, target_list_id):
+        moves.append((int(item_id), int(target_list_id)))
+
+    try:
+        client = TestClient(app)
+        with patch.object(type(settings), "is_configured", lambda self: True), \
+             patch.object(grocy_mod.GrocyClient, "ensure_shopping_list", AsyncMock(return_value=1)), \
+             patch.object(grocy_mod.GrocyClient, "get_shopping_lists", AsyncMock(side_effect=lambda: list(fake_lists))), \
+             patch.object(grocy_mod.GrocyClient, "get_all_shopping_items", AsyncMock(return_value=fake_items)), \
+             patch.object(grocy_mod.GrocyClient, "get_products", AsyncMock(return_value=fake_products)), \
+             patch.object(grocy_mod.GrocyClient, "create_shopping_list", fake_create), \
+             patch.object(grocy_mod.GrocyClient, "rename_shopping_list", fake_rename), \
+             patch.object(grocy_mod.GrocyClient, "delete_shopping_list", fake_delete_list), \
+             patch.object(grocy_mod.GrocyClient, "move_shopping_item", fake_move):
+            # Reorder stores so Trader Joe's (2) is first
+            ro = client.put("/mealie/shopping/lists/order", json={"order": ["2", "1"]})
+            assert ro.status_code == 200
+            assert ro.json()["order"] == ["2", "1"]
+
+            # GET /mealie/shopping/all returns ordered stores with items & in_db flags
+            ra = client.get("/mealie/shopping/all")
+            assert ra.status_code == 200
+            lists_resp = ra.json()["lists"]
+            assert [l["name"] for l in lists_resp] == ["Trader Joe's", "Costco"]
+            assert lists_resp[0]["items"][0]["in_db"] is False
+            assert lists_resp[1]["items"][0]["in_db"] is True
+
+            # Create a third store
+            rc = client.post("/mealie/shopping/lists", json={"name": "Safeway"})
+            assert rc.status_code == 200
+            assert rc.json()["list"] == {"id": "3", "name": "Safeway"}
+
+            # Rename store
+            rr = client.put("/mealie/shopping/lists/3", json={"name": "Safeway Market"})
+            assert rr.status_code == 200
+            assert renames == [(3, "Safeway Market")]
+
+            # Move item between stores
+            rm = client.post("/mealie/shopping/items/11/move", json={"list_id": "1"})
+            assert rm.status_code == 200
+            assert moves == [(11, 1)]
+
+            # Reorder items within a store and verify sort_items_wire honors it
+            ri = client.put("/mealie/shopping/items/order", json={"list_id": "1", "order": ["12", "10"]})
+            assert ri.status_code == 200
+            assert ri.json()["order"] == ["12", "10"]
+            ordered = ss.sort_items_wire(
+                [
+                    {"id": 10, "note": "Apples", "checked": False},
+                    {"id": 11, "note": "Bananas", "checked": True},
+                    {"id": 12, "note": "Zucchini", "checked": False},
+                ],
+                item_order=["12", "10"],
+            )
+            assert [x["id"] for x in ordered] == [12, 10, 11]
+
+            # Rename item inline and verify product_id re-links when it matches DB
+            item_updates: list[dict] = []
+
+            async def fake_update_item(self, item_id, **kwargs):
+                item_updates.append({"id": int(item_id), **kwargs})
+
+            with patch.object(grocy_mod.GrocyClient, "product_id_by_name", AsyncMock(return_value=7)), \
+                 patch.object(grocy_mod.GrocyClient, "update_shopping_item", fake_update_item):
+                ru = client.put("/mealie/shopping/items/11", json={"note": "Whole Milk"})
+                assert ru.status_code == 200
+                assert item_updates == [{
+                    "id": 11,
+                    "done": None,
+                    "note": "Whole Milk",
+                    "product_id": 7,
+                    "update_product": True,
+                }]
+
+            # Delete store 3 succeeds; deleting down to 0 is refused
+            assert client.delete("/mealie/shopping/lists/3").status_code == 200
+            assert deleted_lists == [3]
+            assert client.delete("/mealie/shopping/lists/2").status_code == 200
+            assert client.delete("/mealie/shopping/lists/1").status_code == 400
     finally:
         os.chdir(cwd)
 

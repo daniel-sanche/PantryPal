@@ -2817,6 +2817,29 @@ class GrocyClient:
     async def get_shopping_lists(self) -> list[dict]:
         return await self._cached_list("/objects/shopping_lists")
 
+    async def create_shopping_list(self, name: str) -> dict:
+        clean = (name or "").strip()
+        if not clean:
+            raise GrocyError("Store name is required.")
+        result = await self._post("/objects/shopping_lists", {"name": clean})
+        self._cache.pop("/objects/shopping_lists", None)
+        return {"id": str(result["created_object_id"]), "name": clean}
+
+    async def rename_shopping_list(self, list_id: int, name: str) -> None:
+        clean = (name or "").strip()
+        if not clean:
+            raise GrocyError("Store name is required.")
+        await self._request("PUT", f"/objects/shopping_lists/{int(list_id)}", {"name": clean})
+        self._cache.pop("/objects/shopping_lists", None)
+
+    async def delete_shopping_list(self, list_id: int) -> None:
+        lid = int(list_id)
+        items = await self.get_shopping_items(lid)
+        for item in items:
+            await self.delete_shopping_item(int(item["id"]))
+        await self._request("DELETE", f"/objects/shopping_lists/{lid}")
+        self._cache.pop("/objects/shopping_lists", None)
+
     async def ensure_shopping_list(self) -> int:
         """Return the first shopping list id, creating one if none exist."""
         lists = await self.get_shopping_lists()
@@ -2827,6 +2850,14 @@ class GrocyClient:
         lists.append({"id": new_id, "name": "Shopping list"})
         return new_id
 
+    async def get_all_shopping_items(self) -> list[dict]:
+        items = await self._get("/objects/shopping_list")
+        products = {str(p["id"]): p["name"] for p in await self.get_products()}
+        for item in items or []:
+            pid = item.get("product_id")
+            item["product_name"] = products.get(str(pid), "") if pid else ""
+        return sorted(items or [], key=lambda x: int(x.get("id") or 0))
+
     async def get_shopping_items(self, list_id: int) -> list[dict]:
         items = await self._get(
             f"/objects/shopping_list?query%5B%5D=shopping_list_id%3D{list_id}"
@@ -2836,6 +2867,13 @@ class GrocyClient:
             pid = item.get("product_id")
             item["product_name"] = products.get(str(pid), "") if pid else ""
         return sorted(items, key=lambda x: int(x.get("id") or 0))
+
+    async def move_shopping_item(self, item_id: int, target_list_id: int) -> None:
+        await self._request(
+            "PUT",
+            f"/objects/shopping_list/{int(item_id)}",
+            {"shopping_list_id": int(target_list_id)},
+        )
 
     async def add_shopping_item(self, list_id: int, note: str, amount: float = 1.0,
                                 product_id: int | None = None) -> dict:
@@ -2858,6 +2896,21 @@ class GrocyClient:
         # rewrite row_created_timestamp.
         await self._request("PUT", f"/objects/shopping_list/{item_id}",
                             {"done": int(done)})
+
+    async def update_shopping_item(self, item_id: int, *,
+                                   done: bool | None = None,
+                                   note: str | None = None,
+                                   product_id: int | None = None,
+                                   update_product: bool = False) -> None:
+        body: dict = {}
+        if done is not None:
+            body["done"] = int(bool(done))
+        if note is not None:
+            body["note"] = note
+        if update_product:
+            body["product_id"] = product_id if product_id is not None else ""
+        if body:
+            await self._request("PUT", f"/objects/shopping_list/{int(item_id)}", body)
 
     async def delete_shopping_item(self, item_id: int) -> None:
         await self._request("DELETE", f"/objects/shopping_list/{item_id}")

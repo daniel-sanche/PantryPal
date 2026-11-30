@@ -1,13 +1,21 @@
 {% extends "base.html" %}
-{% block title %}Shopping List: Pantry Pal{% endblock %}
+{% block title %}Shopping Lists: {{ app_name }}{% endblock %}
 {% block content %}
 <link rel="stylesheet" href="static/css/shopping.css?v={{ app_version }}">
 
+<div class="shop-shell">
 <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mt-3 mb-3">
-  <h1 class="h4 mb-0 pr-page-title"><i class="bi bi-cart me-2"></i>Shopping List</h1>
-  <div class="d-flex gap-2 align-items-center">
-    <select class="form-select form-select-sm d-none" id="list-select" style="width:auto"
-            data-on-change="load(this.value)"></select>
+  <h1 class="h4 mb-0 pr-page-title"><i class="bi bi-cart me-2"></i>Shopping Lists</h1>
+  <div class="d-flex gap-2 align-items-center flex-wrap">
+    {% if shopping_backend == 'grocy' %}
+    <button type="button" class="btn btn-sm btn-outline-primary d-none" id="add-store-btn" data-on-click="openStoreModal()">
+      <i class="bi bi-shop me-1"></i>Add store
+    </button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="edit-mode-btn"
+            aria-pressed="false" data-on-click="toggleEditMode()">
+      <i class="bi bi-pencil me-1"></i>Edit
+    </button>
+    {% endif %}
     {% if ai_configured %}
     <button class="btn btn-sm btn-outline-primary" id="receipt-btn"
             data-on-click="PR.clickById('receipt-file')">
@@ -56,59 +64,73 @@
 </div>
 {% endif %}
 
-<div class="row">
-  <div class="col-lg-7 col-xl-6">
-    <div class="shopping-ac-wrap mb-3" id="new-item-wrap">
-      <form class="input-group" data-on-submit="addItem(event)">
-        <input type="text" class="form-control" id="new-item" placeholder="Add an item…"
-               autocomplete="off" role="combobox" aria-autocomplete="list"
-               aria-expanded="false" aria-controls="new-item-dropdown"
-               data-on-input="suggestItems(this.value)">
-        <button class="btn btn-primary" type="submit" aria-label="Add this item to the list"><i class="bi bi-plus-lg"></i></button>
-      </form>
-      <div id="new-item-dropdown" class="shopping-ac-menu list-group shadow d-none" role="listbox"></div>
-    </div>
+<div id="shopping-msg" class="alert alert-warning py-2 px-3 d-none" role="alert"></div>
 
-    <div id="shopping-msg" class="alert alert-warning py-2 px-3 d-none" role="alert"></div>
+<div id="store-tabs" class="shop-store-tabs mb-3 d-none" role="tablist" aria-label="Shopping stores"></div>
 
-    <div id="items" class="list-group">
-      <div class="text-secondary"><span class="spinner-border spinner-border-sm me-2"></span>Loading…</div>
-    </div>
-
-    {% if shopping_backend == 'grocy' %}
-    <div id="freeform-legend" class="small text-secondary mt-2 d-none">
-      <i class="bi bi-pencil-square text-warning me-1"></i>Not in your inventory database yet (still works fine — you can name/review it when recording).
-    </div>
-    <div class="d-flex flex-wrap gap-2 mt-2">
-      <button class="btn btn-sm btn-primary" id="record-done-btn" data-on-click="recordDone()"
-              title="Move checked items into Pending and clear them from this list">
-        <i class="bi bi-box-arrow-in-down me-1"></i>Record checked
-      </button>
-      <button class="btn btn-sm btn-outline-secondary" id="clear-done-btn" data-on-click="clearDone()">
-        <i class="bi bi-check2-all me-1"></i>Clear checked
-      </button>
-    </div>
-    {% endif %}
+<div id="shopping-board" class="shop-board">
+  <div class="text-secondary small py-3">
+    <span class="spinner-border spinner-border-sm me-2"></span>Loading shopping lists…
   </div>
-
-  {% if shopping_backend == 'grocy' %}
-  <div class="col-lg-5 col-xl-4 mt-3 mt-lg-0">
-    <div id="suggestions-card" class="d-none">
-      <h6 class="text-secondary mb-2">
-        <i class="bi bi-arrow-repeat me-1"></i>Restock suggestions
-      </h6>
-      <div id="suggestions" class="list-group"></div>
-    </div>
-    <div id="runout-card" class="d-none mt-3">
-      <h6 class="text-secondary mb-2">
-        <i class="bi bi-hourglass-split me-1"></i>Running low soon
-      </h6>
-      <div id="runout" class="list-group"></div>
-    </div>
-  </div>
-  {% endif %}
 </div>
 
+{% if shopping_backend == 'grocy' %}
+<div id="freeform-legend" class="small text-secondary mt-3 d-none">
+  <i class="bi bi-pencil text-secondary opacity-50 me-1"></i>Custom entry (not in your inventory database yet).
+</div>
+
+<div id="edit-mode-hint" class="small text-secondary mt-2 d-none">
+  Edit names inline, delete items, or drag <i class="bi bi-grip-vertical"></i> on the right to reorder or drop onto another store.
+</div>
+
+<div class="row g-3 mt-3">
+  <div class="col-md-6 d-none" id="suggestions-card">
+    <div class="card">
+      <div class="card-header py-2 d-flex align-items-center justify-content-between gap-2">
+        <span class="small fw-semibold text-secondary"><i class="bi bi-arrow-repeat me-1"></i>Restock suggestions</span>
+        <select class="form-select form-select-sm w-auto d-none" id="suggestions-store-select" aria-label="Target store for restock suggestions"></select>
+      </div>
+      <div id="suggestions" class="list-group list-group-flush"></div>
+    </div>
+  </div>
+  <div class="col-md-6 d-none" id="runout-card">
+    <div class="card">
+      <div class="card-header py-2 d-flex align-items-center justify-content-between gap-2">
+        <span class="small fw-semibold text-secondary"><i class="bi bi-hourglass-split me-1"></i>Running low soon</span>
+      </div>
+      <div id="runout" class="list-group list-group-flush"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Add / Rename Store Modal -->
+<div class="modal fade" id="storeModal" tabindex="-1" aria-labelledby="store-modal-title">
+  <div class="modal-dialog modal-dialog-centered modal-sm">
+    <div class="modal-content">
+      <form data-on-submit="saveStoreModal(event)">
+        <div class="modal-header">
+          <h5 class="modal-title" id="store-modal-title">Add Store</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div id="store-modal-err" class="alert alert-danger py-2 px-3 small d-none"></div>
+          <label class="form-label" for="store-name-input">Store or location name</label>
+          <input type="text" class="form-control" id="store-name-input"
+                 placeholder="e.g. Costco, Trader Joe's, Safeway" autocomplete="off" required>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="store-modal-save">
+            <i class="bi bi-check-lg me-1"></i>Save
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+</div>
 {% endblock %}
 
 {% block scripts %}

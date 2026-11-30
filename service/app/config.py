@@ -1370,6 +1370,10 @@ class Settings(BaseSettings):
     # Mealie, which keeps the Mealie list it is already using. Read through
     # services.shopping_source.active_backend(), never directly.
     shopping_backend: str = setting("", form=True, pull=True)
+    # Pantry Pal: user-chosen display order of Grocy shopping lists (store IDs as strings)
+    # and per-list item order ({list_id: [item_id_str, ...]}).
+    shopping_list_order: list = setting([], pull=True)
+    shopping_item_order: dict = setting({}, pull=True)
 
     # External recipe suggestions: themealdb | spoonacular | off.
     # TheMealDB's public test key "1" is free; a premium (supporter) key or

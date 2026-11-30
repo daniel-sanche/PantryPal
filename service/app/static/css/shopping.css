@@ -1,5 +1,140 @@
-/* Pantry Pal Shopping List enhancements */
+/* Pantry Pal Multi-Store Shopping Lists (/ui/shopping) */
 
+.shop-shell {
+  max-width: 1220px;
+  margin: 0 auto;
+  padding-bottom: 2.5rem;
+}
+
+/* Horizontal store pill bar (matches Recipes / Cook pill tabs) */
+.shop-store-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.45rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 0.2rem;
+}
+.shop-store-tabs::-webkit-scrollbar { display: none; }
+
+.shop-store-tab {
+  white-space: nowrap;
+  border-radius: 999px;
+  min-height: 38px;
+  padding: 0.3rem 0.95rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  touch-action: none;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.shop-store-tab.shop-drop-target {
+  box-shadow: 0 0 0 2px var(--bs-primary) !important;
+  transform: scale(1.04);
+}
+
+.shop-focused-wrap {
+  max-width: 780px;
+  margin: 0 auto;
+}
+
+.shop-all-wrap {
+  width: 100%;
+}
+
+.shop-store-card {
+  border-radius: 0.85rem;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+}
+
+.shop-store-card.shop-store-collapsed {
+  height: auto;
+}
+
+.shop-collapse-btn {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0.15rem 0.25rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  cursor: pointer;
+}
+.shop-collapse-btn .shop-chev {
+  transition: transform 0.16s ease;
+  font-size: 0.78rem;
+  color: var(--bs-secondary-color);
+}
+.shop-collapse-btn[aria-expanded="true"] .shop-chev {
+  transform: rotate(90deg);
+}
+
+.shop-store-card.shop-drop-target {
+  border-color: var(--bs-primary) !important;
+  box-shadow: 0 0 0 2px rgba(var(--bs-primary-rgb, 13, 110, 253), 0.35);
+}
+
+.shop-store-card.shop-dragging-card {
+  opacity: 0.5;
+}
+
+.shop-store-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.65rem 0.75rem;
+  background: var(--bs-tertiary-bg, rgba(255, 255, 255, 0.03));
+  border-bottom: 1px solid var(--bs-border-color);
+  border-top-left-radius: 0.85rem;
+  border-top-right-radius: 0.85rem;
+}
+
+.shop-list-grip {
+  cursor: grab;
+  touch-action: none;
+  color: var(--bs-secondary-color);
+  padding: 0.2rem 0.15rem;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.shop-list-grip:hover { color: var(--bs-body-color); }
+
+.shop-store-title {
+  font-weight: 700;
+  font-size: 0.98rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shop-store-body {
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  flex: 1 1 auto;
+}
+
+.shop-store-footer {
+  padding: 0.6rem 0.75rem;
+  border-top: 1px solid var(--bs-border-color);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+/* Autocomplete dropdown per store */
 .shopping-ac-wrap {
   position: relative;
 }
@@ -9,8 +144,8 @@
   top: calc(100% + 2px);
   left: 0;
   right: 0;
-  z-index: 1050;
-  max-height: 280px;
+  z-index: 1055;
+  max-height: 240px;
   overflow-y: auto;
   border-radius: 0.5rem;
 }
@@ -19,7 +154,7 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  min-height: 42px;
+  min-height: 40px;
   text-align: left;
   cursor: pointer;
 }
@@ -36,7 +171,181 @@
   color: #fff !important;
 }
 
+/* Item rows & drag handles */
+.shop-items-list {
+  min-height: 52px;
+  flex: 1 1 auto;
+}
+
+.shop-empty-drop {
+  border: 1px dashed var(--bs-border-color);
+  border-radius: 0.5rem;
+  padding: 0.85rem 0.75rem;
+  text-align: center;
+  color: var(--bs-secondary-color);
+  font-size: 0.82rem;
+}
+
+.shop-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.55rem 0.65rem;
+  position: relative;
+}
+
+.shop-item-row.shop-item-swipeable {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+}
+
+.shop-swipe-bg {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: stretch;
+  transition: width 0.18s ease;
+  pointer-events: none;
+}
+
+.shop-item-swipeable.shop-swiping .shop-swipe-bg {
+  transition: none;
+  pointer-events: auto;
+}
+
+.shop-item-swipeable.shop-swiped-open .shop-swipe-bg {
+  width: 84px;
+  pointer-events: auto;
+}
+
+.shop-swipe-del {
+  min-width: 84px;
+  width: 84px;
+  border: 0;
+  border-radius: 0;
+  background: var(--bs-danger);
+  color: #fff;
+  font-size: 0.82rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  cursor: pointer;
+}
+.shop-swipe-del:hover {
+  filter: brightness(1.08);
+}
+
+.shop-swipe-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  padding: 0.55rem 0.65rem;
+  touch-action: pan-y;
+  transition: transform 0.18s ease;
+  will-change: transform;
+}
+
+.shop-item-swipeable.shop-swiping .shop-swipe-content {
+  transition: none;
+}
+
+.shop-item-swipeable.shop-swiped-open .shop-swipe-content {
+  transform: translateX(-84px);
+}
+
+.shop-item-row.shop-dragging-item {
+  opacity: 0.4;
+}
+
+.shop-item-row.shop-drop-before {
+  box-shadow: inset 0 3px 0 0 var(--bs-primary);
+}
+
+.shop-item-row.shop-drop-after {
+  box-shadow: inset 0 -3px 0 0 var(--bs-primary);
+}
+
+.shop-item-grip {
+  cursor: grab;
+  touch-action: none;
+  color: var(--bs-secondary-color);
+  padding: 0.2rem 0.1rem;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.shop-item-grip:hover { color: var(--bs-body-color); }
+
+.shop-item-main {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.shop-item-main .form-check {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.shop-item-main .form-check-label {
+  word-break: break-word;
+}
+
 .shopping-freeform-icon {
-  font-size: 0.85em;
-  vertical-align: -1px;
+  font-size: 0.78em;
+  vertical-align: 0;
+  opacity: 0.5;
+}
+
+.shop-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.shop-rename-input {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* Floating drag ghost pill */
+.shop-drag-ghost {
+  position: fixed;
+  z-index: 2000;
+  pointer-events: none;
+  padding: 0.35rem 0.75rem;
+  border-radius: 0.5rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  background: var(--bs-primary);
+  color: #fff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  transform: translate(-50%, -130%);
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .shop-store-tab {
+    min-height: 42px;
+  }
+  .shop-item-row:not(.shop-item-swipeable),
+  .shop-swipe-content {
+    padding: 0.68rem 0.7rem;
+  }
+  .shop-list-grip,
+  .shop-item-grip {
+    padding: 0.35rem 0.25rem;
+  }
 }

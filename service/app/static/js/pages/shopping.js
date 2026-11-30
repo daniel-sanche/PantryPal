@@ -1,19 +1,20 @@
-// Shopping list page (templates/shopping.html). Server data arrives in the
-// #shopping-data JSON block: the list backend and whether AI is set up.
+// Multi-store Shopping Lists page (templates/shopping.html).
+// Server data arrives in #shopping-data: backend ('grocy' | 'mealie') and ai flag.
 
-// One implementation for both list backends: the /mealie/shopping API answers
-// the same shapes whether the list lives in Grocy (the default, next to the
-// inventory) or in Mealie (installs still running their recipes there).
 const SHOPPING_DATA = JSON.parse(document.getElementById('shopping-data').textContent);
 const SHOPPING_BACKEND = SHOPPING_DATA.backend;
-let currentListId = '';
-let itemsById = {};
+const IS_GROCY = SHOPPING_BACKEND === 'grocy';
 
-// The list lives in Grocy or Mealie, and when one of them refuses a change its
-// reply can be a status code, a JSON fragment or an exception name. That text
-// helps whoever is debugging, so it goes to the browser console; the page
-// keeps the app's own plain sentences (Mealie is not configured, the server
-// cannot be reached) and says something readable in place of anything raw.
+let storeLists = [];          // [{id, name, items: [...]}]
+let itemsById = {};           // id -> item (with list_id)
+let storeModalEditingId = null;
+let activeStoreTab = null;    // string listId (focused single store) or '__all__'
+let editMode = false;         // reveals inline rename, delete, drag handles & store controls
+const collapsedStores = new Set(); // store IDs collapsed in '__all__' view
+
+// Per-list autocomplete state
+const acState = {};           // listId -> { timer, seq, matches, idx }
+
 const SHOPPING_TROUBLE = 'The shopping list is not answering right now. Try again in a moment.';
 function shoppingLooksRaw(text) {
   return !text || text.length > 200
@@ -25,93 +26,6 @@ function shoppingReason(e) {
   return shoppingLooksRaw(text) ? SHOPPING_TROUBLE : text;
 }
 
-
-async function load(listId = '') {
-  const el = document.getElementById('items');
-  try {
-    const r = await fetch('mealie/shopping' + (listId ? '?list_id=' + listId : ''));
-    if (!r.ok) throw new Error(await prErrText(r));
-    const data = await r.json();
-    if (data.error) {
-      // Backend down or unconfigured: the API answers with an honest reason
-      // instead of an error status, so say that rather than "no lists yet".
-      const reason = shoppingLooksRaw(String(data.error)) ? SHOPPING_TROUBLE : String(data.error);
-      if (reason !== data.error) console.error('Shopping list:', data.error);
-      el.innerHTML = `<div class="alert alert-warning"><i class="bi bi-plug me-2"></i>${PR.esc(reason)}</div>`;
-      return;
-    }
-    if (!data.list) {
-      el.innerHTML = '<div class="alert alert-info">No shopping list yet: add an item above to start one.</div>';
-      return;
-    }
-    currentListId = data.list.id;
-    itemsById = Object.fromEntries(data.items.map(i => [i.id, i]));
-
-    const sel = document.getElementById('list-select');
-    if (data.lists.length > 1) {
-      sel.classList.remove('d-none');
-      sel.innerHTML = data.lists.map(l =>
-        `<option value="${l.id}" ${l.id === currentListId ? 'selected' : ''}>${PR.esc(l.name)}</option>`).join('');
-    }
-
-    const freeformLegend = document.getElementById('freeform-legend');
-    const updateDoneButtons = (checkedCount) => {
-      const recBtn = document.getElementById('record-done-btn');
-      const clrBtn = document.getElementById('clear-done-btn');
-      const suffix = checkedCount > 0 ? ` (${checkedCount})` : '';
-      if (recBtn) {
-        recBtn.disabled = checkedCount === 0;
-        recBtn.innerHTML = `<i class="bi bi-box-arrow-in-down me-1"></i>Record checked${suffix}`;
-      }
-      if (clrBtn) {
-        clrBtn.disabled = checkedCount === 0;
-        clrBtn.innerHTML = `<i class="bi bi-check2-all me-1"></i>Clear checked${suffix}`;
-      }
-    };
-
-    if (!data.items.length) {
-      el.innerHTML = '<div class="text-secondary small p-2">Your shopping list is empty. Type an item above to add it,'
-        + ' or pick Shopping list on the Manage page and scan what you are running low on.</div>';
-      if (freeformLegend) freeformLegend.classList.add('d-none');
-      updateDoneButtons(0);
-      return;
-    }
-    let hasFreeform = false;
-    let checkedCount = 0;
-    el.innerHTML = data.items.map(i => {
-      const label = i.display || ((i.quantity && i.quantity !== 1 ? i.quantity + ' \xd7 ' : '') + (i.note || (i.food && i.food.name) || ''));
-      const isFreeform = SHOPPING_BACKEND === 'grocy' && i.in_db === false;
-      if (isFreeform) hasFreeform = true;
-      if (i.checked) checkedCount += 1;
-      const freeformBadge = isFreeform
-        ? '<i class="bi bi-pencil-square text-warning ms-2 shopping-freeform-icon" title="Not in your inventory database yet" aria-label="Not in inventory database"></i>'
-        : '';
-      return `
-      <div class="list-group-item d-flex align-items-center justify-content-between ${i.checked ? 'opacity-50' : ''}">
-        <div class="form-check mb-0">
-          <input class="form-check-input" type="checkbox" ${i.checked ? 'checked' : ''}
-                 data-on-change="toggleItem('${i.id}', this.checked)" id="chk-${i.id}">
-          <label class="form-check-label ${i.checked ? 'text-decoration-line-through' : ''}" for="chk-${i.id}">
-            ${PR.esc(label)}${freeformBadge}
-          </label>
-        </div>
-        <button class="btn btn-sm btn-outline-danger btn-icon" data-on-click="removeItem('${i.id}')" title="Remove from the list"
-                aria-label="Remove ${PR.esc(label)} from the list">
-          <i class="bi bi-x-lg"></i>
-        </button>
-      </div>`;
-    }).join('');
-    if (freeformLegend) freeformLegend.classList.toggle('d-none', !hasFreeform);
-    updateDoneButtons(checkedCount);
-  } catch (e) {
-    el.innerHTML = `<div class="alert alert-danger">Could not load the shopping list. ${PR.esc(shoppingReason(e))}</div>`;
-  }
-}
-
-// Every list change used to be sent and forgotten: if it did not work, the
-// checkbox sprang back with no explanation and a typed item vanished. Now the
-// reason lands in its own slot above the list, and the box keeps what you
-// typed so you can just tap add again.
 function shoppingMsg(text, kind = 'warning', isHtml = false) {
   const el = document.getElementById('shopping-msg');
   if (!el) return;
@@ -122,149 +36,514 @@ function shoppingMsg(text, kind = 'warning', isHtml = false) {
   el.classList.remove('d-none');
 }
 
-async function toggleItem(id, checked) {
-  const item = {...itemsById[id], checked};
+function itemLabel(i) {
+  return i.display || ((i.quantity && i.quantity !== 1 ? i.quantity + ' \xd7 ' : '') + (i.note || (i.food && i.food.name) || ''));
+}
+
+function rebuildItemIndex() {
+  itemsById = {};
+  storeLists.forEach(lst => {
+    (lst.items || []).forEach(it => {
+      it.list_id = String(lst.id);
+      itemsById[String(it.id)] = it;
+    });
+  });
+}
+
+function syncSuggestionStoreSelect() {
+  const sel = document.getElementById('suggestions-store-select');
+  if (!sel) return;
+  if (storeLists.length <= 1) {
+    sel.classList.add('d-none');
+    return;
+  }
+  const prev = sel.value;
+  sel.innerHTML = storeLists.map(l =>
+    `<option value="${PR.esc(l.id)}">${PR.esc(l.name)}</option>`).join('');
+  if (prev && storeLists.some(l => String(l.id) === prev)) sel.value = prev;
+  sel.classList.remove('d-none');
+}
+
+function selectStoreTab(tab) {
+  activeStoreTab = String(tab);
+  renderBoard();
+}
+
+function toggleEditMode() {
+  editMode = !editMode;
+  syncEditModeChrome();
+  renderBoard();
+}
+
+function syncEditModeChrome() {
+  const btn = document.getElementById('edit-mode-btn');
+  const addStoreBtn = document.getElementById('add-store-btn');
+  const hint = document.getElementById('edit-mode-hint');
+  if (btn) {
+    btn.setAttribute('aria-pressed', editMode ? 'true' : 'false');
+    btn.className = editMode ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-outline-secondary';
+    btn.innerHTML = editMode
+      ? '<i class="bi bi-check-lg me-1"></i>Done'
+      : '<i class="bi bi-pencil me-1"></i>Edit';
+  }
+  if (addStoreBtn) addStoreBtn.classList.toggle('d-none', !editMode);
+  if (hint) hint.classList.toggle('d-none', !editMode);
+}
+
+function toggleStoreCollapse(listId) {
+  const k = String(listId);
+  if (collapsedStores.has(k)) collapsedStores.delete(k);
+  else collapsedStores.add(k);
+  renderBoard();
+}
+
+function renderStoreTabs() {
+  const el = document.getElementById('store-tabs');
+  if (!el) return;
+  if (storeLists.length <= 1) {
+    el.classList.add('d-none');
+    el.innerHTML = '';
+    return;
+  }
+  const pills = storeLists.map(lst => {
+    const lid = String(lst.id);
+    const active = activeStoreTab === lid;
+    const count = (lst.items || []).filter(i => !i.checked).length;
+    return `<button type="button" role="tab" aria-selected="${active ? 'true' : 'false'}"
+                    class="btn btn-sm shop-store-tab ${active ? 'btn-primary' : 'btn-outline-secondary'}"
+                    data-store-tab="${PR.esc(lid)}"
+                    data-on-click="selectStoreTab(${PR.escAttrJs(lid)})">
+              <i class="bi bi-shop"></i>
+              <span>${PR.esc(lst.name)}</span>
+              <span class="opacity-75">${count}</span>
+            </button>`;
+  });
+  const allActive = activeStoreTab === '__all__';
+  const totalUnchecked = storeLists.reduce((sum, l) => sum + (l.items || []).filter(i => !i.checked).length, 0);
+  pills.push(`<button type="button" role="tab" aria-selected="${allActive ? 'true' : 'false'}"
+                      class="btn btn-sm shop-store-tab ${allActive ? 'btn-primary' : 'btn-outline-secondary'}"
+                      data-on-click="selectStoreTab('__all__')">
+                <i class="bi bi-grid"></i>
+                <span>All stores</span>
+                <span class="opacity-75">${totalUnchecked}</span>
+              </button>`);
+  el.innerHTML = pills.join('');
+  el.classList.remove('d-none');
+}
+
+function renderStoreCard(lst, idx, totalStores, isAllMode) {
+  const lid = String(lst.id);
+  const lidArg = PR.escAttrJs(lid);
+  const nameArg = PR.escAttrJs(lst.name);
+  const items = lst.items || [];
+  const uncheckedCount = items.filter(i => !i.checked).length;
+  const checkedCount = items.length - uncheckedCount;
+  const canDelete = IS_GROCY && totalStores > 1;
+  const canMoveLeft = idx > 0;
+  const canMoveRight = idx < totalStores - 1;
+  const collapsed = isAllMode && collapsedStores.has(lid);
+
+  let cardHasFreeform = false;
+  const itemsHtml = items.length
+    ? '<div class="list-group list-group-flush">' + items.map(i => {
+        const idStr = String(i.id);
+        const idArg = PR.escAttrJs(idStr);
+        const lbl = itemLabel(i);
+        const rawNote = i.note || (i.food && i.food.name) || lbl;
+        const isFreeform = IS_GROCY && i.in_db === false;
+        if (isFreeform) cardHasFreeform = true;
+        const freeformIcon = isFreeform
+          ? '<i class="bi bi-pencil text-secondary ms-2 shopping-freeform-icon" title="Custom entry (not in your inventory database yet)" aria-label="Custom entry"></i>'
+          : '';
+        if (editMode) {
+          const grip = IS_GROCY
+            ? `<span class="shop-item-grip" data-drag-item="${PR.esc(idStr)}" title="Drag to reorder or move to another store" aria-label="Drag ${PR.esc(lbl)}"><i class="bi bi-grip-vertical"></i></span>`
+            : '';
+          return `
+            <div class="list-group-item shop-item-row" data-item-id="${PR.esc(idStr)}" data-list-id="${PR.esc(lid)}">
+              <div class="shop-item-main">
+                <input type="text" class="form-control form-control-sm shop-rename-input"
+                       value="${PR.esc(rawNote)}" aria-label="Rename ${PR.esc(lbl)}"
+                       data-on-change="renameItem(${idArg}, this)"
+                       data-on-enter="this.blur()">
+              </div>
+              <div class="shop-item-actions">
+                <button class="btn btn-sm btn-outline-danger btn-icon"
+                        data-on-click="removeItem(${idArg})" title="Remove from the list"
+                        aria-label="Remove ${PR.esc(lbl)}">
+                  <i class="bi bi-x-lg"></i>
+                </button>
+                ${grip}
+              </div>
+            </div>`;
+        }
+        return `
+          <div class="list-group-item shop-item-row shop-item-swipeable" data-item-id="${PR.esc(idStr)}" data-list-id="${PR.esc(lid)}">
+            <div class="shop-swipe-bg">
+              <button type="button" class="shop-swipe-del" data-on-click="removeItem(${idArg})"
+                      aria-label="Delete ${PR.esc(lbl)}">
+                <i class="bi bi-trash"></i><span>Delete</span>
+              </button>
+            </div>
+            <div class="shop-swipe-content">
+              <div class="shop-item-main ${i.checked ? 'opacity-50' : ''}">
+                <div class="form-check mb-0">
+                  <input class="form-check-input" type="checkbox" ${i.checked ? 'checked' : ''}
+                         data-on-change="toggleItem(${idArg}, this.checked)" id="chk-${PR.esc(idStr)}">
+                  <label class="form-check-label d-block ${i.checked ? 'text-decoration-line-through' : ''}" for="chk-${PR.esc(idStr)}">
+                    ${PR.esc(lbl)}${freeformIcon}
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>`;
+      }).join('') + '</div>'
+    : '<div class="shop-empty-drop">' + (editMode ? 'Drop items here or add one above.' : 'List is empty. Add an item above.') + '</div>';
+
+  const storeGrip = (editMode && isAllMode && totalStores > 1)
+    ? `<span class="shop-list-grip" data-drag-list="${PR.esc(lid)}" title="Drag to reorder stores" aria-label="Reorder ${PR.esc(lst.name)}"><i class="bi bi-grip-vertical"></i></span>`
+    : '';
+
+  const reorderBtns = (editMode && totalStores > 1)
+    ? `<button type="button" class="btn btn-sm btn-outline-secondary btn-icon" ${canMoveLeft ? '' : 'disabled'}
+               data-on-click="moveStore(${lidArg}, -1)" title="Move store earlier" aria-label="Move ${PR.esc(lst.name)} earlier">
+         <i class="bi bi-chevron-left"></i>
+       </button>
+       <button type="button" class="btn btn-sm btn-outline-secondary btn-icon" ${canMoveRight ? '' : 'disabled'}
+               data-on-click="moveStore(${lidArg}, 1)" title="Move store later" aria-label="Move ${PR.esc(lst.name)} later">
+         <i class="bi bi-chevron-right"></i>
+       </button>`
+    : '';
+
+  const focusBtn = isAllMode
+    ? `<button type="button" class="btn btn-sm btn-outline-primary btn-icon"
+               data-on-click="selectStoreTab(${lidArg})" title="Focus on ${PR.esc(lst.name)}" aria-label="Focus on ${PR.esc(lst.name)}">
+         <i class="bi bi-arrows-angle-expand"></i>
+       </button>`
+    : '';
+
+  const manageBtns = (editMode && IS_GROCY)
+    ? `<button type="button" class="btn btn-sm btn-outline-secondary btn-icon"
+               data-on-click="openStoreModal(${lidArg}, ${nameArg})" title="Rename store" aria-label="Rename ${PR.esc(lst.name)}">
+         <i class="bi bi-pencil"></i>
+       </button>`
+      + (canDelete
+        ? `<button type="button" class="btn btn-sm btn-outline-danger btn-icon"
+                   data-on-click="deleteStore(${lidArg}, ${nameArg})" title="Delete store" aria-label="Delete ${PR.esc(lst.name)}">
+             <i class="bi bi-trash"></i>
+           </button>`
+        : '')
+    : '';
+
+  const titleEl = isAllMode
+    ? `<button type="button" class="shop-collapse-btn" aria-expanded="${collapsed ? 'false' : 'true'}"
+               data-on-click="toggleStoreCollapse(${lidArg})">
+         <i class="bi bi-chevron-right shop-chev" aria-hidden="true"></i>
+         <i class="bi bi-shop text-secondary flex-shrink-0"></i>
+         <span class="shop-store-title" title="${PR.esc(lst.name)}">${PR.esc(lst.name)}</span>
+         <span class="badge rounded-pill text-bg-secondary ms-1">${uncheckedCount}</span>
+       </button>`
+    : `<i class="bi bi-shop text-secondary flex-shrink-0"></i>
+       <span class="shop-store-title" title="${PR.esc(lst.name)}">${PR.esc(lst.name)}</span>
+       <span class="badge rounded-pill text-bg-secondary ms-1">${uncheckedCount}</span>`;
+
+  const footerHtml = (IS_GROCY && !collapsed)
+    ? `<div class="shop-store-footer">
+         <button type="button" class="btn btn-sm btn-primary" ${checkedCount === 0 ? 'disabled' : ''}
+                 id="rec-btn-${PR.esc(lid)}" data-on-click="recordDone(${lidArg})"
+                 title="Move checked items from this store into Pending and clear them">
+           <i class="bi bi-box-arrow-in-down me-1"></i>Record checked${checkedCount ? ' (' + checkedCount + ')' : ''}
+         </button>
+         <button type="button" class="btn btn-sm btn-outline-secondary" ${checkedCount === 0 ? 'disabled' : ''}
+                 id="clr-btn-${PR.esc(lid)}" data-on-click="clearDone(${lidArg})">
+           <i class="bi bi-check2-all me-1"></i>Clear checked${checkedCount ? ' (' + checkedCount + ')' : ''}
+         </button>
+       </div>`
+    : '';
+
+  const bodyHtml = collapsed
+    ? ''
+    : `<div class="shop-store-body">
+         <div class="shopping-ac-wrap" data-ac-wrap="${PR.esc(lid)}">
+           <form class="input-group ${isAllMode ? 'input-group-sm' : ''}" data-on-submit="addItemToList(event, ${lidArg})">
+             <input type="text" class="form-control" id="add-input-${PR.esc(lid)}"
+                    placeholder="Add to ${PR.esc(lst.name)}…" autocomplete="off"
+                    role="combobox" aria-autocomplete="list" aria-expanded="false"
+                    aria-controls="ac-menu-${PR.esc(lid)}"
+                    data-ac-list="${PR.esc(lid)}"
+                    data-on-input="suggestForList(${lidArg}, this.value)">
+             <button class="btn btn-primary" type="submit" aria-label="Add item to ${PR.esc(lst.name)}">
+               <i class="bi bi-plus-lg"></i>
+             </button>
+           </form>
+           <div id="ac-menu-${PR.esc(lid)}" class="shopping-ac-menu list-group shadow d-none" role="listbox"></div>
+         </div>
+         <div class="shop-items-list">${itemsHtml}</div>
+       </div>`;
+
+  const html = `
+    <div class="card shop-store-card ${collapsed ? 'shop-store-collapsed' : ''}" data-store-card="${PR.esc(lid)}">
+      <div class="shop-store-header">
+        <div class="d-flex align-items-center gap-1 min-width-0">
+          ${storeGrip}
+          ${titleEl}
+        </div>
+        <div class="d-flex align-items-center gap-1 flex-shrink-0">
+          ${focusBtn}
+          ${reorderBtns}
+          ${manageBtns}
+        </div>
+      </div>
+      ${bodyHtml}
+      ${footerHtml}
+    </div>`;
+
+  return { html, hasFreeform: cardHasFreeform };
+}
+
+function renderBoard() {
+  const board = document.getElementById('shopping-board');
+  const legend = document.getElementById('freeform-legend');
+  if (!board) return;
+
+  rebuildItemIndex();
+  syncSuggestionStoreSelect();
+
+  if (!storeLists.length) {
+    renderStoreTabs();
+    board.innerHTML = '<div class="alert alert-info">No shopping lists yet. Click <strong>Add store</strong> to create one.</div>';
+    if (legend) legend.classList.add('d-none');
+    return;
+  }
+
+  // Default to All stores when multiple stores exist (tap any store pill to focus on one)
+  if (!activeStoreTab) {
+    activeStoreTab = storeLists.length > 1 ? '__all__' : String(storeLists[0].id);
+  } else if (activeStoreTab !== '__all__' && !storeLists.some(l => String(l.id) === activeStoreTab)) {
+    activeStoreTab = storeLists.length > 1 ? '__all__' : String(storeLists[0].id);
+  }
+
+  renderStoreTabs();
+
+  const totalStores = storeLists.length;
+  let hasFreeform = false;
+
+  if (activeStoreTab === '__all__' && totalStores > 1) {
+    const cols = storeLists.map((lst, idx) => {
+      const rendered = renderStoreCard(lst, idx, totalStores, true);
+      if (rendered.hasFreeform) hasFreeform = true;
+      return `<div class="col" data-store-col="${PR.esc(String(lst.id))}">${rendered.html}</div>`;
+    }).join('');
+    board.innerHTML = `<div class="shop-all-wrap"><div class="row g-3 row-cols-1 row-cols-lg-2">${cols}</div></div>`;
+  } else {
+    const idx = Math.max(0, storeLists.findIndex(l => String(l.id) === activeStoreTab));
+    const lst = storeLists[idx];
+    const rendered = renderStoreCard(lst, idx, totalStores, false);
+    if (rendered.hasFreeform) hasFreeform = true;
+    board.innerHTML = `<div class="shop-focused-wrap">${rendered.html}</div>`;
+  }
+
+  if (legend) legend.classList.toggle('d-none', !hasFreeform);
+}
+
+async function load() {
+  const board = document.getElementById('shopping-board');
   try {
-    const r = await fetch('mealie/shopping/items/' + id, {
-      method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(item),
+    const r = await fetch('mealie/shopping/all');
+    if (!r.ok) throw new Error(await prErrText(r));
+    const data = await r.json();
+    if (data.error) {
+      const reason = shoppingLooksRaw(String(data.error)) ? SHOPPING_TROUBLE : String(data.error);
+      if (reason !== data.error) console.error('Shopping list:', data.error);
+      board.innerHTML = `<div class="col-12"><div class="alert alert-warning"><i class="bi bi-plug me-2"></i>${PR.esc(reason)}</div></div>`;
+      return;
+    }
+    storeLists = data.lists || [];
+    renderBoard();
+  } catch (e) {
+    board.innerHTML = `<div class="col-12"><div class="alert alert-danger">Could not load the shopping lists. ${PR.esc(shoppingReason(e))}</div></div>`;
+  }
+}
+
+// ── Store CRUD & Reordering ──────────────────────────────────────────────────
+function openStoreModal(listId = null, currentName = '') {
+  storeModalEditingId = listId ? String(listId) : null;
+  document.getElementById('store-modal-title').textContent = storeModalEditingId ? 'Rename Store' : 'Add Store';
+  const err = document.getElementById('store-modal-err');
+  err.classList.add('d-none');
+  err.textContent = '';
+  const input = document.getElementById('store-name-input');
+  input.value = currentName || '';
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('storeModal')).show();
+  setTimeout(() => { input.focus(); input.select(); }, 180);
+}
+
+async function saveStoreModal(ev) {
+  ev.preventDefault();
+  const input = document.getElementById('store-name-input');
+  const err = document.getElementById('store-modal-err');
+  const btn = document.getElementById('store-modal-save');
+  const name = input.value.trim();
+  if (!name) {
+    err.textContent = 'Enter a store name.';
+    err.classList.remove('d-none');
+    return;
+  }
+  btn.disabled = true;
+  err.classList.add('d-none');
+  try {
+    const url = storeModalEditingId
+      ? 'mealie/shopping/lists/' + encodeURIComponent(storeModalEditingId)
+      : 'mealie/shopping/lists';
+    const r = await fetch(url, {
+      method: storeModalEditingId ? 'PUT' : 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({name}),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+    if (!storeModalEditingId && d.list && d.list.id) {
+      activeStoreTab = String(d.list.id);
+    }
+    bootstrap.Modal.getInstance(document.getElementById('storeModal')).hide();
+    shoppingMsg('');
+    await load();
+  } catch (e) {
+    err.textContent = shoppingReason(e);
+    err.classList.remove('d-none');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function deleteStore(listId, name) {
+  const ok = await PR.confirmBox(
+    `Delete "${name}" and any items currently on it?`,
+    { title: 'Delete store list?', ok: 'Delete', danger: true }
+  );
+  if (!ok) return;
+  try {
+    const r = await fetch('mealie/shopping/lists/' + encodeURIComponent(listId), { method: 'DELETE' });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+    shoppingMsg('');
+    await load();
+  } catch (e) {
+    shoppingMsg('Could not delete ' + name + '. ' + shoppingReason(e));
+  }
+}
+
+async function persistStoreOrder() {
+  const order = storeLists.map(l => String(l.id));
+  try {
+    const r = await fetch('mealie/shopping/lists/order', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({order}),
+    });
+    if (!r.ok) throw new Error(await prErrText(r));
+    shoppingMsg('');
+  } catch (e) {
+    shoppingMsg('Could not save store order. ' + shoppingReason(e));
+    await load();
+  }
+}
+
+async function moveStore(listId, delta) {
+  const idx = storeLists.findIndex(l => String(l.id) === String(listId));
+  const next = idx + delta;
+  if (idx < 0 || next < 0 || next >= storeLists.length) return;
+  const [moved] = storeLists.splice(idx, 1);
+  storeLists.splice(next, 0, moved);
+  renderBoard();
+  await persistStoreOrder();
+}
+
+// ── Item Actions ─────────────────────────────────────────────────────────────
+async function toggleItem(id, checked) {
+  const item = itemsById[String(id)];
+  if (!item) return;
+  const payload = IS_GROCY ? {checked} : {...item, checked};
+  try {
+    const r = await fetch('mealie/shopping/items/' + encodeURIComponent(id), {
+      method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
     });
     if (!r.ok) throw new Error(await prErrText(r));
     shoppingMsg('');
   } catch (e) {
     shoppingMsg('Could not check that off. ' + shoppingReason(e));
   }
-  load(currentListId);
+  load();
+}
+
+async function renameItem(id, inputEl) {
+  const item = itemsById[String(id)];
+  if (!item || !inputEl) return;
+  const nextNote = inputEl.value.trim();
+  const prevNote = (item.note || (item.food && item.food.name) || '').trim();
+  if (!nextNote) {
+    inputEl.value = prevNote;
+    return;
+  }
+  if (nextNote === prevNote) return;
+  inputEl.disabled = true;
+  try {
+    const payload = IS_GROCY ? {note: nextNote} : {...item, note: nextNote};
+    const r = await fetch('mealie/shopping/items/' + encodeURIComponent(id), {
+      method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+    });
+    if (!r.ok) throw new Error(await prErrText(r));
+    shoppingMsg('');
+    await load();
+  } catch (e) {
+    inputEl.disabled = false;
+    inputEl.value = prevNote;
+    shoppingMsg('Could not rename that item. ' + shoppingReason(e));
+  }
 }
 
 async function removeItem(id) {
   try {
-    const r = await fetch('mealie/shopping/items/' + id, {method: 'DELETE'});
+    const r = await fetch('mealie/shopping/items/' + encodeURIComponent(id), {method: 'DELETE'});
     if (!r.ok) throw new Error(await prErrText(r));
     shoppingMsg('');
   } catch (e) {
     shoppingMsg('Could not remove that item. ' + shoppingReason(e));
   }
-  load(currentListId);
+  load();
 }
 
-async function addItem(ev) {
-  ev.preventDefault();
-  closeSuggestions();
-  const input = document.getElementById('new-item');
-  const note = input.value.trim();
-  if (!note) return;
+async function addNoteToList(listId, note) {
+  const clean = String(note || '').trim();
+  if (!clean) return;
+  const input = document.getElementById('add-input-' + listId);
   try {
     const r = await fetch('mealie/shopping/items', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({list_id: currentListId || '', note}),
+      body: JSON.stringify({list_id: String(listId || ''), note: clean}),
     });
     if (!r.ok) throw new Error(await prErrText(r));
-    input.value = '';
+    if (input) input.value = '';
     shoppingMsg('');
   } catch (e) {
-    shoppingMsg('Could not add ' + note + '. ' + shoppingReason(e));
+    shoppingMsg('Could not add ' + clean + '. ' + shoppingReason(e));
   }
-  load(currentListId);
+  await load();
+  const nextInput = document.getElementById('add-input-' + listId);
+  if (nextInput) nextInput.focus();
 }
 
-// Interactive autocomplete dropdown for the add box: known product/food names
-// from the inventory DB. Works reliably on iPad Safari as well as desktop
-// keyboards (ArrowUp/ArrowDown/Enter/Escape). Fail-soft: no matches just leaves
-// free-form typing uninterrupted.
-let suggestTimer = null;
-let suggestReqSeq = 0;
-let currentSuggestions = [];
-let activeSuggestionIdx = -1;
-
-function closeSuggestions() {
-  clearTimeout(suggestTimer);
-  currentSuggestions = [];
-  activeSuggestionIdx = -1;
-  const menu = document.getElementById('new-item-dropdown');
-  const input = document.getElementById('new-item');
-  if (menu) { menu.classList.add('d-none'); menu.innerHTML = ''; }
-  if (input) input.setAttribute('aria-expanded', 'false');
+async function addItemToList(ev, listId) {
+  ev.preventDefault();
+  closeAc(listId);
+  const input = document.getElementById('add-input-' + listId);
+  const note = input ? input.value.trim() : '';
+  if (!note) return;
+  await addNoteToList(listId, note);
 }
 
-function renderSuggestions() {
-  const menu = document.getElementById('new-item-dropdown');
-  const input = document.getElementById('new-item');
-  if (!menu || !input) return;
-  if (!currentSuggestions.length) {
-    menu.classList.add('d-none');
-    menu.innerHTML = '';
-    input.setAttribute('aria-expanded', 'false');
-    return;
-  }
-  menu.innerHTML = currentSuggestions.map((name, idx) => `
-    <button type="button" role="option" aria-selected="${idx === activeSuggestionIdx ? 'true' : 'false'}"
-            class="list-group-item list-group-item-action shopping-ac-item ${idx === activeSuggestionIdx ? 'active' : ''}"
-            data-on-click="pickSuggestion(${PR.escAttrJs(name)})">
-      <i class="bi bi-box-seam text-info flex-shrink-0" aria-hidden="true"></i>
-      <span class="text-truncate">${PR.esc(name)}</span>
-    </button>`).join('');
-  menu.classList.remove('d-none');
-  input.setAttribute('aria-expanded', 'true');
-}
-
-function pickSuggestion(name) {
-  const input = document.getElementById('new-item');
-  if (input) {
-    input.value = name;
-    input.focus();
-  }
-  closeSuggestions();
-}
-
-function suggestItems(q) {
-  clearTimeout(suggestTimer);
-  q = (q || '').trim();
-  if (!q) { closeSuggestions(); return; }
-  const seq = ++suggestReqSeq;
-  suggestTimer = setTimeout(async () => {
-    try {
-      const r = await fetch('mealie/foods/suggest?limit=10&q=' + encodeURIComponent(q));
-      if (!r.ok || seq !== suggestReqSeq) return;
-      const d = await r.json();
-      if (seq !== suggestReqSeq) return;
-      currentSuggestions = (d.suggestions || []).filter(Boolean);
-      activeSuggestionIdx = -1;
-      renderSuggestions();
-    } catch (_) {}
-  }, 120);
-}
-
-(function bindShoppingAutocomplete() {
-  const input = document.getElementById('new-item');
-  const wrap = document.getElementById('new-item-wrap');
-  if (input) {
-    input.addEventListener('keydown', (e) => {
-      if (!currentSuggestions.length) return;
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        activeSuggestionIdx = (activeSuggestionIdx + 1) % currentSuggestions.length;
-        renderSuggestions();
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        activeSuggestionIdx = (activeSuggestionIdx <= 0 ? currentSuggestions.length : activeSuggestionIdx) - 1;
-        renderSuggestions();
-      } else if (e.key === 'Enter' && activeSuggestionIdx >= 0) {
-        e.preventDefault();
-        pickSuggestion(currentSuggestions[activeSuggestionIdx]);
-      } else if (e.key === 'Escape') {
-        closeSuggestions();
-      }
-    });
-  }
-  document.addEventListener('click', (e) => {
-    if (wrap && !wrap.contains(e.target)) closeSuggestions();
-  });
-})();
-
-// Grocy list only: recording checked items into Pending, clearing checked items,
-// and restock suggestions.
-async function recordDone() {
-  const btn = document.getElementById('record-done-btn');
+async function recordDone(listId) {
+  const btn = document.getElementById('rec-btn-' + listId);
   if (btn) {
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Recording…';
@@ -272,7 +551,7 @@ async function recordDone() {
   try {
     const r = await fetch('mealie/shopping/record-done', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({list_id: String(currentListId || '')}),
+      body: JSON.stringify({list_id: String(listId || '')}),
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
@@ -280,9 +559,11 @@ async function recordDone() {
     if (n === 0) {
       shoppingMsg('Check off the items you bought first, then tap Record checked.', 'info');
     } else {
+      const store = storeLists.find(l => String(l.id) === String(listId));
+      const storeLabel = store ? ` from ${store.name}` : '';
       const noun = n === 1 ? '1 item' : `${n} items`;
       shoppingMsg(
-        `<i class="bi bi-check-circle me-1"></i>Recorded <strong>${PR.esc(noun)}</strong> to Pending.`
+        `<i class="bi bi-check-circle me-1"></i>Recorded <strong>${PR.esc(noun)}</strong>${PR.esc(storeLabel)} to Pending.`
         + ' <a href="ui/pending" class="alert-link ms-2">Review Pending &rarr;</a>',
         'success',
         true,
@@ -291,24 +572,477 @@ async function recordDone() {
   } catch (e) {
     shoppingMsg('Could not record checked items. ' + shoppingReason(e));
   }
-  await load(currentListId);
+  await load();
 }
 
-async function clearDone() {
+async function clearDone(listId) {
   try {
     const r = await fetch('mealie/shopping/clear-done', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({list_id: String(currentListId || '')}),
+      body: JSON.stringify({list_id: String(listId || '')}),
     });
     if (!r.ok) throw new Error(await prErrText(r));
     shoppingMsg('');
   } catch (e) {
     shoppingMsg('Could not clear the checked items. ' + shoppingReason(e));
   }
-  load(currentListId);
+  load();
 }
 
-// Restock suggestions: products used up recently that are now out of stock.
+// ── Per-Store Interactive Autocomplete ───────────────────────────────────────
+function getAc(listId) {
+  const k = String(listId);
+  if (!acState[k]) acState[k] = { timer: null, seq: 0, matches: [], idx: -1 };
+  return acState[k];
+}
+
+function closeAc(listId) {
+  const st = getAc(listId);
+  clearTimeout(st.timer);
+  st.matches = [];
+  st.idx = -1;
+  const menu = document.getElementById('ac-menu-' + listId);
+  const input = document.getElementById('add-input-' + listId);
+  if (menu) { menu.classList.add('d-none'); menu.innerHTML = ''; }
+  if (input) input.setAttribute('aria-expanded', 'false');
+}
+
+function closeAllAc() {
+  Object.keys(acState).forEach(closeAc);
+}
+
+function renderAc(listId) {
+  const st = getAc(listId);
+  const menu = document.getElementById('ac-menu-' + listId);
+  const input = document.getElementById('add-input-' + listId);
+  if (!menu || !input) return;
+  if (!st.matches.length) {
+    menu.classList.add('d-none');
+    menu.innerHTML = '';
+    input.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  const lidArg = PR.escAttrJs(String(listId));
+  menu.innerHTML = st.matches.map((name, idx) => `
+    <button type="button" role="option" aria-selected="${idx === st.idx ? 'true' : 'false'}"
+            class="list-group-item list-group-item-action shopping-ac-item ${idx === st.idx ? 'active' : ''}"
+            data-on-click="pickForList(${lidArg}, ${PR.escAttrJs(name)})">
+      <i class="bi bi-box-seam text-info flex-shrink-0" aria-hidden="true"></i>
+      <span class="text-truncate">${PR.esc(name)}</span>
+    </button>`).join('');
+  menu.classList.remove('d-none');
+  input.setAttribute('aria-expanded', 'true');
+}
+
+function pickForList(listId, name) {
+  closeAc(listId);
+  addNoteToList(listId, name);
+}
+
+function suggestForList(listId, q) {
+  const st = getAc(listId);
+  clearTimeout(st.timer);
+  q = (q || '').trim();
+  if (!q) { closeAc(listId); return; }
+  const seq = ++st.seq;
+  st.timer = setTimeout(async () => {
+    try {
+      const r = await fetch('mealie/foods/suggest?limit=10&q=' + encodeURIComponent(q));
+      if (!r.ok || seq !== st.seq) return;
+      const d = await r.json();
+      if (seq !== st.seq) return;
+      st.matches = (d.suggestions || []).filter(Boolean);
+      st.idx = -1;
+      renderAc(listId);
+    } catch (_) {}
+  }, 120);
+}
+
+// Keyboard nav & outside-click close for all per-store autocomplete inputs
+document.addEventListener('keydown', (e) => {
+  const input = e.target && e.target.dataset && e.target.dataset.acList ? e.target : null;
+  if (!input) return;
+  const lid = input.dataset.acList;
+  const st = getAc(lid);
+  if (!st.matches.length) return;
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    st.idx = (st.idx + 1) % st.matches.length;
+    renderAc(lid);
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    st.idx = (st.idx <= 0 ? st.matches.length : st.idx) - 1;
+    renderAc(lid);
+  } else if (e.key === 'Enter' && st.idx >= 0) {
+    e.preventDefault();
+    pickForList(lid, st.matches[st.idx]);
+  } else if (e.key === 'Escape') {
+    closeAc(lid);
+  }
+});
+
+document.addEventListener('click', (e) => {
+  const wrap = e.target.closest ? e.target.closest('[data-ac-wrap]') : null;
+  if (!wrap) {
+    closeAllAc();
+  } else {
+    const keepId = wrap.dataset.acWrap;
+    Object.keys(acState).forEach(lid => { if (lid !== keepId) closeAc(lid); });
+  }
+});
+
+async function persistItemOrder(listId) {
+  const lst = storeLists.find(l => String(l.id) === String(listId));
+  if (!lst) return;
+  const order = (lst.items || []).map(i => String(i.id));
+  try {
+    const r = await fetch('mealie/shopping/items/order', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({list_id: String(listId), order}),
+    });
+    if (!r.ok) throw new Error(await prErrText(r));
+    shoppingMsg('');
+  } catch (e) {
+    shoppingMsg('Could not save item order. ' + shoppingReason(e));
+    await load();
+  }
+}
+
+// ── Unified Pointer Events Drag-and-Drop (Within-List Reorder + Cross-Store + Store Reorder) ─
+let drag = null;
+
+function hitUnderPoint(x, y, selector) {
+  const els = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [];
+  for (let i = 0; i < els.length; i++) {
+    const match = els[i].closest ? els[i].closest(selector) : null;
+    if (match) return match;
+  }
+  return null;
+}
+
+function clearDropTargets() {
+  document.querySelectorAll('.shop-drop-target').forEach(el => el.classList.remove('shop-drop-target'));
+  document.querySelectorAll('.shop-drop-before').forEach(el => el.classList.remove('shop-drop-before'));
+  document.querySelectorAll('.shop-drop-after').forEach(el => el.classList.remove('shop-drop-after'));
+}
+
+function ensureDragGhost() {
+  let g = document.querySelector('.shop-drag-ghost');
+  if (!g) {
+    g = document.createElement('div');
+    g.className = 'shop-drag-ghost';
+    document.body.appendChild(g);
+  }
+  return g;
+}
+
+function removeDragGhost() {
+  const g = document.querySelector('.shop-drag-ghost');
+  if (g) g.remove();
+}
+
+(function bindBoardDrag() {
+  const board = document.getElementById('shopping-board');
+  const tabsBar = document.getElementById('store-tabs');
+  if (!board) return;
+
+  function startPointerDrag(e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    const itemGrip = e.target.closest ? e.target.closest('[data-drag-item]') : null;
+    const listGrip = e.target.closest ? e.target.closest('[data-drag-list]') : null;
+    if (!itemGrip && !listGrip) return;
+
+    if (itemGrip) {
+      const itemId = itemGrip.dataset.dragItem;
+      const item = itemsById[String(itemId)];
+      if (!item) return;
+      const rowEl = itemGrip.closest('.shop-item-row');
+      drag = {
+        kind: 'item',
+        pointerId: e.pointerId,
+        itemId: String(itemId),
+        fromListId: String(item.list_id),
+        targetListId: String(item.list_id),
+        dropRowId: null,
+        dropAfter: false,
+        label: itemLabel(item),
+        sourceEl: rowEl,
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+      };
+    } else if (listGrip) {
+      const listId = listGrip.dataset.dragList;
+      const lst = storeLists.find(l => String(l.id) === String(listId));
+      if (!lst) return;
+      const cardEl = listGrip.closest('.shop-store-card');
+      drag = {
+        kind: 'list',
+        pointerId: e.pointerId,
+        listId: String(listId),
+        targetListId: String(listId),
+        label: lst.name,
+        sourceEl: cardEl,
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+      };
+    }
+    if (e.target.setPointerCapture) {
+      try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+    e.preventDefault();
+  }
+
+  board.addEventListener('pointerdown', startPointerDrag);
+
+  window.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    if (!drag.moved) {
+      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 6) return;
+      drag.moved = true;
+      if (drag.sourceEl) {
+        drag.sourceEl.classList.add(drag.kind === 'item' ? 'shop-dragging-item' : 'shop-dragging-card');
+      }
+    }
+
+    clearDropTargets();
+
+    if (drag.kind === 'item') {
+      drag.dropRowId = null;
+      drag.dropAfter = false;
+      // 1. Check store pill tabs first (lets you drag items across stores even in focused single-store mode!)
+      const tab = tabsBar ? hitUnderPoint(e.clientX, e.clientY, '[data-store-tab]') : null;
+      if (tab) {
+        const tabId = tab.dataset.storeTab;
+        drag.targetListId = tabId;
+        if (tabId !== drag.fromListId) tab.classList.add('shop-drop-target');
+      } else {
+        // 2. Check specific item row for within-list or cross-list insertion position
+        const row = hitUnderPoint(e.clientX, e.clientY, '.shop-item-row');
+        const card = hitUnderPoint(e.clientX, e.clientY, '[data-store-card]');
+        if (row && row.dataset.itemId !== drag.itemId) {
+          const rect = row.getBoundingClientRect();
+          const after = e.clientY >= (rect.top + rect.height / 2);
+          drag.targetListId = row.dataset.listId;
+          drag.dropRowId = row.dataset.itemId;
+          drag.dropAfter = after;
+          row.classList.add(after ? 'shop-drop-after' : 'shop-drop-before');
+          if (card && card.dataset.storeCard !== drag.fromListId) {
+            card.classList.add('shop-drop-target');
+          }
+        } else if (card) {
+          const overId = card.dataset.storeCard;
+          drag.targetListId = overId;
+          if (overId !== drag.fromListId) card.classList.add('shop-drop-target');
+        } else {
+          drag.targetListId = drag.fromListId;
+        }
+      }
+    } else if (drag.kind === 'list') {
+      const card = hitUnderPoint(e.clientX, e.clientY, '[data-store-card]');
+      if (card) {
+        const overId = card.dataset.storeCard;
+        drag.targetListId = overId;
+        if (overId !== drag.listId) card.classList.add('shop-drop-target');
+      } else {
+        drag.targetListId = drag.listId;
+      }
+    }
+
+    const ghost = ensureDragGhost();
+    ghost.textContent = drag.label;
+    ghost.style.left = e.clientX + 'px';
+    ghost.style.top = e.clientY + 'px';
+  });
+
+  async function finishDrag(e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const state = drag;
+    drag = null;
+
+    clearDropTargets();
+    removeDragGhost();
+    if (state.sourceEl) {
+      state.sourceEl.classList.remove('shop-dragging-item', 'shop-dragging-card');
+    }
+    if (!state.moved) return;
+
+    if (state.kind === 'item') {
+      const src = storeLists.find(l => String(l.id) === state.fromListId);
+      const dst = storeLists.find(l => String(l.id) === state.targetListId);
+      if (!src || !dst) return;
+      const fromIdx = src.items.findIndex(i => String(i.id) === state.itemId);
+      if (fromIdx < 0) return;
+
+      if (state.targetListId === state.fromListId) {
+        // Reorder within the same store
+        if (!state.dropRowId || state.dropRowId === state.itemId) return;
+        const [movedItem] = src.items.splice(fromIdx, 1);
+        let toIdx = src.items.findIndex(i => String(i.id) === state.dropRowId);
+        if (toIdx < 0) {
+          src.items.splice(fromIdx, 0, movedItem);
+          return;
+        }
+        if (state.dropAfter) toIdx += 1;
+        src.items.splice(toIdx, 0, movedItem);
+        renderBoard();
+        await persistItemOrder(state.fromListId);
+      } else {
+        // Move to a different store (at specific row position if dropped on one)
+        const [movedItem] = src.items.splice(fromIdx, 1);
+        movedItem.list_id = state.targetListId;
+        if (state.dropRowId) {
+          let toIdx = dst.items.findIndex(i => String(i.id) === state.dropRowId);
+          if (toIdx >= 0) {
+            if (state.dropAfter) toIdx += 1;
+            dst.items.splice(toIdx, 0, movedItem);
+          } else {
+            dst.items.push(movedItem);
+          }
+        } else {
+          dst.items.push(movedItem);
+        }
+        renderBoard();
+        try {
+          const r = await fetch('mealie/shopping/items/' + encodeURIComponent(state.itemId) + '/move', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({list_id: state.targetListId}),
+          });
+          if (!r.ok) throw new Error(await prErrText(r));
+          if (state.dropRowId) await persistItemOrder(state.targetListId);
+          shoppingMsg('');
+        } catch (err) {
+          shoppingMsg('Could not move ' + state.label + '. ' + shoppingReason(err));
+          await load();
+        }
+      }
+    } else if (state.kind === 'list' && state.targetListId && state.targetListId !== state.listId) {
+      const fromIdx = storeLists.findIndex(l => String(l.id) === state.listId);
+      const toIdx = storeLists.findIndex(l => String(l.id) === state.targetListId);
+      if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+        const [movedList] = storeLists.splice(fromIdx, 1);
+        storeLists.splice(toIdx, 0, movedList);
+        renderBoard();
+        await persistStoreOrder();
+      }
+    }
+  }
+
+  window.addEventListener('pointerup', finishDrag);
+  window.addEventListener('pointercancel', finishDrag);
+})();
+
+// ── Swipe-Left-to-Reveal-Delete in Shopping Mode (Touch + Mouse) ─────────────
+(function bindItemSwipe() {
+  const board = document.getElementById('shopping-board');
+  if (!board) return;
+  const REVEAL_W = 84;
+  let swipe = null;
+  let suppressClickUntil = 0;
+
+  function closeOtherSwipes(exceptRow) {
+    document.querySelectorAll('.shop-item-swipeable.shop-swiped-open').forEach(r => {
+      if (r !== exceptRow) {
+        r.classList.remove('shop-swiped-open');
+        const c = r.querySelector('.shop-swipe-content');
+        const bg = r.querySelector('.shop-swipe-bg');
+        if (c) c.style.transform = '';
+        if (bg) bg.style.width = '';
+      }
+    });
+  }
+
+  board.addEventListener('pointerdown', (e) => {
+    if (editMode) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    const content = e.target.closest ? e.target.closest('.shop-swipe-content') : null;
+    if (!content) return;
+    const row = content.closest('.shop-item-swipeable');
+    if (!row) return;
+    const bg = row.querySelector('.shop-swipe-bg');
+
+    const alreadyOpen = row.classList.contains('shop-swiped-open');
+    closeOtherSwipes(row);
+
+    swipe = {
+      pointerId: e.pointerId,
+      row,
+      content,
+      bg,
+      startX: e.clientX,
+      startY: e.clientY,
+      baseOffset: alreadyOpen ? -REVEAL_W : 0,
+      offset: alreadyOpen ? -REVEAL_W : 0,
+      locked: null, // 'x' | 'y'
+    };
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!swipe || e.pointerId !== swipe.pointerId) return;
+    const dx = e.clientX - swipe.startX;
+    const dy = e.clientY - swipe.startY;
+    if (!swipe.locked) {
+      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx)) {
+        // Vertical scroll: abort swipe immediately
+        swipe = null;
+        return;
+      }
+      swipe.locked = 'x';
+      swipe.row.classList.add('shop-swiping');
+    }
+    const next = Math.max(-REVEAL_W - 8, Math.min(0, swipe.baseOffset + dx));
+    swipe.offset = next;
+    swipe.content.style.transform = `translateX(${next}px)`;
+    if (swipe.bg) swipe.bg.style.width = `${Math.max(0, -next)}px`;
+  });
+
+  function endSwipe(e) {
+    if (!swipe || e.pointerId !== swipe.pointerId) return;
+    const st = swipe;
+    swipe = null;
+    st.row.classList.remove('shop-swiping');
+
+    if (st.locked !== 'x') {
+      // Quick tap on an already-open row closes it instead of toggling checkbox
+      if (st.baseOffset < 0) {
+        st.row.classList.remove('shop-swiped-open');
+        st.content.style.transform = '';
+        if (st.bg) st.bg.style.width = '';
+        suppressClickUntil = Date.now() + 300;
+      }
+      return;
+    }
+
+    suppressClickUntil = Date.now() + 300;
+    const open = st.offset <= -REVEAL_W * 0.42;
+    st.content.style.transform = '';
+    if (st.bg) st.bg.style.width = '';
+    st.row.classList.toggle('shop-swiped-open', open);
+  }
+
+  window.addEventListener('pointerup', endSwipe);
+  window.addEventListener('pointercancel', endSwipe);
+
+  // Prevent a finished swipe gesture from also triggering the checkbox click
+  board.addEventListener('click', (e) => {
+    if (Date.now() < suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+
+  document.addEventListener('pointerdown', (e) => {
+    if (!e.target.closest || !e.target.closest('.shop-item-swipeable')) {
+      closeOtherSwipes(null);
+    }
+  });
+})();
+
+// ── Restock Suggestions & Running Low ────────────────────────────────────────
 async function loadSuggestions() {
   const card = document.getElementById('suggestions-card');
   const el = document.getElementById('suggestions');
@@ -333,8 +1067,6 @@ async function loadSuggestions() {
   } catch (_) {}
 }
 
-// Running low: in-stock items that, at the rate this kitchen uses them, run
-// out within a week.
 function runoutText(days) {
   if (days <= 0) return 'about to run out';
   if (days === 1) return 'about 1 day left';
@@ -366,28 +1098,24 @@ async function loadRunout() {
 }
 
 async function addSuggestion(name) {
+  const sel = document.getElementById('suggestions-store-select');
+  const targetListId = (sel && sel.value) || (storeLists[0] && String(storeLists[0].id)) || '';
   try {
     const r = await fetch('mealie/shopping/items', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({list_id: String(currentListId || ''), note: name}),
+      body: JSON.stringify({list_id: targetListId, note: name}),
     });
     if (!r.ok) throw new Error(await prErrText(r));
     shoppingMsg('');
   } catch (e) {
     shoppingMsg('Could not add ' + name + '. ' + shoppingReason(e));
   }
-  load(currentListId);
+  load();
 }
 
-if (SHOPPING_BACKEND === 'grocy') { loadSuggestions(); loadRunout(); }
+if (IS_GROCY) { loadSuggestions(); loadRunout(); }
 
-// Needs an AI provider.
-// Receipt price capture: photo -> /receipt/analyze acks instantly and reads
-// the receipt in the background (it takes a minute or two, and the user is
-// free to leave the page). The finished result waits server-side, so this
-// page renders it on load, polls /receipt/status only while a read is
-// running, and /receipt/apply writes each confirmed price onto the matched
-// product's newest stock entry.
+// ── Receipt Price Capture (AI) ───────────────────────────────────────────────
 let receiptItems = [];
 let receiptPollTimer = null;
 
@@ -401,8 +1129,6 @@ function showReceiptDismiss(show) {
   document.getElementById('receipt-dismiss').classList.toggle('d-none', !show);
 }
 
-// The status poll goes through PR.poller: a slow answer never stacks a second
-// request, and the request is dropped when the page is left.
 let receiptTick = null;
 function startReceiptPolling() {
   if (receiptPollTimer) return;
@@ -447,8 +1173,6 @@ async function receiptSelected(input) {
   }
 }
 
-// On load, and on each poll tick while a read is running: render whatever the
-// server holds, so navigating away and back never loses the results.
 async function checkReceiptStatus(signal) {
   let data = null;
   try {
@@ -471,7 +1195,6 @@ async function checkReceiptStatus(signal) {
     receiptStatus(PR.esc(data.message || 'The receipt could not be read.'), 'warning');
     showReceiptDismiss(true);
   } else {
-    // Nothing stored (dismissed or applied elsewhere): put the card away.
     closeReceiptCard();
   }
 }
@@ -538,8 +1261,6 @@ async function applyReceiptPrices() {
   }
 }
 
-// Clears the stored result server-side too (and archives its Review inbox
-// note), so the card does not come back on the next visit.
 async function dismissReceipt() {
   stopReceiptPolling();
   try { await fetch('receipt/dismiss', { method: 'POST' }); } catch (_) {}
