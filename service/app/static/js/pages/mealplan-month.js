@@ -754,10 +754,34 @@
     var body = $('mp-trip-items-body');
     var heading = $('mp-trip-list-heading');
     var countEl = $('mp-trip-list-count');
+    var addWrap = $('mp-trip-add-wrap');
     var addInput = $('mp-trip-add-input');
     if (!body) return;
 
     var storeName = data.store_name || 'Shopping list';
+    if (data.is_past) {
+      if (addWrap) addWrap.classList.add('d-none');
+      var added = data.added_to_inventory || [];
+      if (heading) heading.textContent = 'Added to inventory on ' + prettyShortDate(data.date);
+      if (countEl) countEl.textContent = added.length === 1 ? '1 item' : added.length + ' items';
+      if (!added.length) {
+        body.innerHTML = '<div class="text-secondary small p-3 text-center">No items were added to inventory on '
+          + PR.esc(prettyShortDate(data.date)) + '.</div>';
+        return;
+      }
+      body.innerHTML = '<div class="list-group list-group-flush">' + added.map(function (it) {
+        var lbl = it.display || it.name || '';
+        return '<div class="list-group-item mp-trip-item-row">'
+          + '<div class="d-flex align-items-center gap-2 min-width-0">'
+          + '<i class="bi bi-box-seam text-success flex-shrink-0"></i>'
+          + '<span class="small text-truncate">' + PR.esc(lbl) + '</span>'
+          + '</div>'
+          + '</div>';
+      }).join('') + '</div>';
+      return;
+    }
+
+    if (addWrap) addWrap.classList.remove('d-none');
     if (heading) heading.textContent = storeName + ' list';
     if (addInput) addInput.placeholder = 'Add to ' + storeName + '…';
 

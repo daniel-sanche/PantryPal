@@ -141,6 +141,27 @@ def test_mealplan_shopping_trips_crud_preview_and_calendar_ui(monkeypatch, tmp_p
             assert moved["projected_count"] == 1
             assert moved["total_count"] == 3
 
+            # 6b. Past shopping trip omits current list and shows inventory purchases from that day
+            fake_log = [
+                {"id": 1, "timestamp": "2025-01-10 14:20:00", "product_name": "Bananas", "transaction_type": "purchase", "amount": 2.0, "note": "", "location_id": 1},
+                {"id": 2, "timestamp": "2025-01-10 14:25:00", "product_name": "Bananas", "transaction_type": "purchase", "amount": 1.0, "note": "", "location_id": 1},
+                {"id": 3, "timestamp": "2025-01-10 15:00:00", "product_name": "Milk", "transaction_type": "consume", "amount": -1.0, "note": "", "location_id": 1},
+                {"id": 4, "timestamp": "2025-01-11 09:00:00", "product_name": "Other Day", "transaction_type": "purchase", "amount": 1.0, "note": "", "location_id": 1},
+            ]
+            t_past = client.post("/mealie/mealplan/shopping-trips", json={"date": "2025-01-10", "list_id": "2"}).json()["trip"]
+            with patch.object(grocy_mod.GrocyClient, "get_stock_log", AsyncMock(return_value=fake_log)):
+                past_rng = client.get("/mealie/mealplan/shopping-trips?start=2025-01-01&end=2025-01-31").json()
+                past_entry = next(x for x in past_rng["trips"] if x["id"] == t_past["id"])
+                assert past_entry["is_past"] is True
+                assert past_entry["total_count"] == 0
+
+                past_prev = client.get("/mealie/mealplan/shopping-trips/preview?list_id=2&date=2025-01-10").json()
+                assert past_prev["is_past"] is True
+                assert past_prev["items"] == []
+                assert past_prev["projected"] == []
+                assert past_prev["added_to_inventory"] == [{"name": "Bananas", "amount": 3.0, "display": "3 x Bananas"}]
+
+            assert client.delete(f"/mealie/mealplan/shopping-trips/{t_past['id']}").status_code == 200
             assert client.delete(f"/mealie/mealplan/shopping-trips/{t1['id']}").status_code == 200
             assert client.delete(f"/mealie/mealplan/shopping-trips/{t2['id']}").status_code == 200
 

@@ -201,9 +201,21 @@ async def get_trips_for_range(db: Session, start: str, end: str) -> dict:
         except Exception as e:  # noqa: BLE001
             grocy_error = getattr(e, "detail", None) or str(e)
 
+    today_iso = date.today().isoformat()
     enriched: list[dict] = []
     for t in raw_trips:
         lid = t["list_id"]
+        is_past = bool(t["date"] and t["date"] < today_iso)
+        if is_past:
+            enriched.append({
+                **t,
+                "store_name": store_names.get(lid) or t["store_name"] or f"Store #{lid}",
+                "is_past": True,
+                "current_count": 0,
+                "projected_count": 0,
+                "total_count": 0,
+            })
+            continue
         rows = items_by_list.get(lid, [])
         existing_names: set[str] = set()
         unchecked = 0
@@ -217,6 +229,7 @@ async def get_trips_for_range(db: Session, start: str, end: str) -> dict:
         enriched.append({
             **t,
             "store_name": store_names.get(lid) or t["store_name"] or f"Store #{lid}",
+            "is_past": False,
             "current_count": unchecked,
             "projected_count": len(projected),
             "total_count": unchecked + len(projected),
@@ -231,7 +244,12 @@ async def get_trips_for_range(db: Session, start: str, end: str) -> dict:
 
 
 async def get_trip_preview(db: Session, list_id: str, trip_date: str) -> dict:
-    """Return the embedded shopping list for (list_id, trip_date): live items + projected automations."""
+    """Return the embedded view for (list_id, trip_date).
+
+    - Today or future dates: live store shopping list + projected automations due <= trip_date.
+    - Past dates (< today): omits the current shopping list and instead returns items
+      logged as purchased into inventory on ``trip_date`` from Grocy's stock log.
+    """
     from . import shopping_automations, shopping_source
     from .grocy import GrocyClient
 
@@ -242,8 +260,7 @@ async def get_trip_preview(db: Session, list_id: str, trip_date: str) -> dict:
     if parsed is None:
         raise ValueError("Invalid date; expected YYYY-MM-DD.")
     iso_date = parsed.isoformat()
-
-    rules = await run_in_threadpool(shopping_automations.list_rules, db)
+    is_past = parsed < date.today()
 
     g = GrocyClient()
     raw_lists = await g.get_shopping_lists()
@@ -251,6 +268,50 @@ async def get_trip_preview(db: Session, list_id: str, trip_date: str) -> dict:
         (str(l.get("name") or "Shopping list") for l in raw_lists or [] if str(l.get("id")) == lid),
         f"Store #{lid}",
     )
+
+    if is_past:
+        added_totals: dict[str, tuple[str, float]] = {}
+        try:
+            log_rows = await g.get_stock_log(limit=500)
+        except Exception:  # noqa: BLE001
+            log_rows = []
+        for row in log_rows or []:
+            if (row.get("transaction_type") or "").lower() != "purchase":
+                continue
+            ts = str(row.get("timestamp") or "")[:10]
+            if ts != iso_date:
+                continue
+            amt = float(row.get("amount") or 0)
+            if amt <= 0:
+                continue
+            pname = str(row.get("product_name") or "").strip()
+            if not pname:
+                continue
+            key = pname.lower()
+            if key in added_totals:
+                prev_name, prev_amt = added_totals[key]
+                added_totals[key] = (prev_name, prev_amt + amt)
+            else:
+                added_totals[key] = (pname, amt)
+        added_list = [
+            {
+                "name": nm,
+                "amount": round(amt, 2),
+                "display": _format_display(nm, round(amt, 2)),
+            }
+            for nm, amt in sorted(added_totals.values(), key=lambda x: x[0].lower())
+        ]
+        return {
+            "list_id": lid,
+            "store_name": store_name,
+            "date": iso_date,
+            "is_past": True,
+            "items": [],
+            "projected": [],
+            "added_to_inventory": added_list,
+        }
+
+    rules = await run_in_threadpool(shopping_automations.list_rules, db)
     rows = await g.get_shopping_items(int(lid))
 
     known_names: set[str] = set()
@@ -290,6 +351,8 @@ async def get_trip_preview(db: Session, list_id: str, trip_date: str) -> dict:
         "list_id": lid,
         "store_name": store_name,
         "date": iso_date,
+        "is_past": False,
         "items": wire_items,
         "projected": projected,
+        "added_to_inventory": [],
     }
