@@ -144,6 +144,7 @@ function renderStoreCard(lst, idx, totalStores, isAllMode) {
   const collapsed = isAllMode && collapsedStores.has(lid);
 
   let cardHasFreeform = false;
+  let cardHasAutomated = false;
   const itemsHtml = items.length
     ? '<div class="list-group list-group-flush">' + items.map(i => {
         const idStr = String(i.id);
@@ -151,9 +152,14 @@ function renderStoreCard(lst, idx, totalStores, isAllMode) {
         const lbl = itemLabel(i);
         const rawNote = i.note || (i.food && i.food.name) || lbl;
         const isFreeform = IS_GROCY && i.in_db === false;
+        const isAutomated = IS_GROCY && i.automated === true;
         if (isFreeform) cardHasFreeform = true;
+        if (isAutomated) cardHasAutomated = true;
         const freeformIcon = isFreeform
           ? '<i class="bi bi-pencil text-secondary ms-2 shopping-freeform-icon" title="Custom entry (not in your inventory database yet)" aria-label="Custom entry"></i>'
+          : '';
+        const autoIcon = isAutomated
+          ? '<i class="bi bi-arrow-repeat text-info ms-2 shopping-auto-icon" title="Added automatically by Shopping Automations" aria-label="Automated entry"></i>'
           : '';
         if (editMode) {
           const grip = IS_GROCY
@@ -191,7 +197,7 @@ function renderStoreCard(lst, idx, totalStores, isAllMode) {
                   <input class="form-check-input" type="checkbox" ${i.checked ? 'checked' : ''}
                          data-on-change="toggleItem(${idArg}, this.checked)" id="chk-${PR.esc(idStr)}">
                   <label class="form-check-label d-block ${i.checked ? 'text-decoration-line-through' : ''}" for="chk-${PR.esc(idStr)}">
-                    ${PR.esc(lbl)}${freeformIcon}
+                    ${PR.esc(lbl)}${autoIcon}${freeformIcon}
                   </label>
                 </div>
               </div>
@@ -298,12 +304,13 @@ function renderStoreCard(lst, idx, totalStores, isAllMode) {
       ${footerHtml}
     </div>`;
 
-  return { html, hasFreeform: cardHasFreeform };
+  return { html, hasFreeform: cardHasFreeform, hasAutomated: cardHasAutomated };
 }
 
 function renderBoard() {
   const board = document.getElementById('shopping-board');
   const legend = document.getElementById('freeform-legend');
+  const autoLegend = document.getElementById('automated-legend');
   if (!board) return;
 
   rebuildItemIndex();
@@ -311,8 +318,9 @@ function renderBoard() {
 
   if (!storeLists.length) {
     renderStoreTabs();
-    board.innerHTML = '<div class="alert alert-info">No shopping lists yet. Click <strong>Add store</strong> to create one.</div>';
+    board.innerHTML = '<div class="alert alert-info">No shopping lists yet. Click <strong>Edit</strong> → <strong>Add store</strong> to create one.</div>';
     if (legend) legend.classList.add('d-none');
+    if (autoLegend) autoLegend.classList.add('d-none');
     return;
   }
 
@@ -327,11 +335,13 @@ function renderBoard() {
 
   const totalStores = storeLists.length;
   let hasFreeform = false;
+  let hasAutomated = false;
 
   if (activeStoreTab === '__all__' && totalStores > 1) {
     const cols = storeLists.map((lst, idx) => {
       const rendered = renderStoreCard(lst, idx, totalStores, true);
       if (rendered.hasFreeform) hasFreeform = true;
+      if (rendered.hasAutomated) hasAutomated = true;
       return `<div class="col" data-store-col="${PR.esc(String(lst.id))}">${rendered.html}</div>`;
     }).join('');
     board.innerHTML = `<div class="shop-all-wrap"><div class="row g-3 row-cols-1 row-cols-lg-2">${cols}</div></div>`;
@@ -340,10 +350,12 @@ function renderBoard() {
     const lst = storeLists[idx];
     const rendered = renderStoreCard(lst, idx, totalStores, false);
     if (rendered.hasFreeform) hasFreeform = true;
+    if (rendered.hasAutomated) hasAutomated = true;
     board.innerHTML = `<div class="shop-focused-wrap">${rendered.html}</div>`;
   }
 
   if (legend) legend.classList.toggle('d-none', !hasFreeform);
+  if (autoLegend) autoLegend.classList.toggle('d-none', !hasAutomated);
 }
 
 async function load() {

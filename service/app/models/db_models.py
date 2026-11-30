@@ -341,3 +341,35 @@ class IntakeLog(Base):
     created_at = Column(
         String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )
+
+
+class ShoppingAutomation(Base):
+    """A recurring rule that automatically adds an item to a store shopping list
+    every N days or weeks (Pantry Pal)."""
+    __tablename__ = "shopping_automations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    item_name = Column(String, nullable=False)
+    list_id = Column(String, nullable=False, index=True)
+    quantity = Column(Float, nullable=False, default=1.0)
+    interval_value = Column(Integer, nullable=False, default=1)
+    interval_unit = Column(String, nullable=False, default="weeks")  # days | weeks
+    enabled = Column(Integer, nullable=False, default=1)
+    last_added_at = Column(String, nullable=True)   # local YYYY-MM-DD
+    next_run_date = Column(String, nullable=True, index=True)  # local YYYY-MM-DD
+    created_at = Column(
+        String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
+    )
+
+
+class AutomatedShoppingEntry(Base):
+    """Tracks Grocy shopping_list item IDs created by ShoppingAutomation rules
+    so the Shopping UI can mark automated entries with an icon."""
+    __tablename__ = "automated_shopping_entries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shopping_item_id = Column(String, nullable=False, unique=True, index=True)
+    automation_id = Column(Integer, nullable=True)
+    created_at = Column(
+        String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
+    )

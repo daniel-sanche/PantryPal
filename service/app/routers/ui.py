@@ -1039,6 +1039,16 @@ async def shopping_page(request: Request):
     })
 
 
+@router.get("/shopping-automations", response_class=HTMLResponse)
+async def shopping_automations_page(request: Request):
+    from ..services import shopping_source
+    return templates.TemplateResponse(request, "shopping_automations.html", {
+        "request": request,
+        "active": "shopping_automations",
+        "shopping_backend": shopping_source.active_backend(),
+    })
+
+
 def _best_by_words(best_before_date: str | None) -> str:
     """"best by Oct 25" for an Expiring row's questions, written the way the
     Inventory page writes a row's date (the year only when it is far off),

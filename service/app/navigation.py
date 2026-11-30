@@ -42,6 +42,7 @@ NAV_TABS = [
     {"key": "current_recipe", "label": "On the Line", "icon": "bi-card-checklist", "href": "ui/current-recipe"},
     {"key": "mealplan",  "label": "Meal Plan", "icon": "bi-calendar-week",   "href": "ui/mealplan"},
     {"key": "shopping",  "label": "Shopping",  "icon": "bi-cart",            "href": "ui/shopping"},
+    {"key": "shopping_automations", "label": "Automations", "icon": "bi-arrow-repeat", "href": "ui/shopping-automations"},
     # Kitchen Guide (top) -> Kitchen Guide, Nutrition, Convert, Shop.
     {"key": "guide",     "label": "Kitchen Guide", "icon": "bi-book",        "href": "ui/kitchen-guide"},
     {"key": "nutrition", "label": "Nutrition", "icon": "bi-heart-pulse",     "href": "ui/nutrition"},
@@ -83,6 +84,7 @@ DEFAULT_NAV_PARENTS = {
     "recipes": "cook",
     "current_recipe": "cook",
     "mealplan": "cook",
+    "shopping_automations": "shopping",
     "nutrition": "guide",
     "convert": "guide",
     "shop": "guide",

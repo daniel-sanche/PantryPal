@@ -308,6 +308,12 @@
   opacity: 0.5;
 }
 
+.shopping-auto-icon {
+  font-size: 0.85em;
+  vertical-align: 0;
+  opacity: 0.85;
+}
+
 .shop-item-actions {
   display: inline-flex;
   align-items: center;

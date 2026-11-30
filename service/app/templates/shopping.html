@@ -75,8 +75,13 @@
 </div>
 
 {% if shopping_backend == 'grocy' %}
-<div id="freeform-legend" class="small text-secondary mt-3 d-none">
-  <i class="bi bi-pencil text-secondary opacity-50 me-1"></i>Custom entry (not in your inventory database yet).
+<div class="d-flex flex-wrap gap-3 mt-3">
+  <div id="freeform-legend" class="small text-secondary d-none">
+    <i class="bi bi-pencil text-secondary opacity-50 me-1"></i>Custom entry (not in your inventory database yet).
+  </div>
+  <div id="automated-legend" class="small text-secondary d-none">
+    <i class="bi bi-arrow-repeat text-info me-1"></i>Added automatically by a shopping automation.
+  </div>
 </div>
 
 <div id="edit-mode-hint" class="small text-secondary mt-2 d-none">

@@ -4,6 +4,41 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Shopping Automations Page & Automated Entry Indicator (`/ui/shopping-automations`)
+
+### Summary
+Added a **Shopping Automations** page (`/ui/shopping-automations`, nested under **Shopping** in the nav) where you can configure recurring items to be added automatically to specific store lists every N days or weeks. If an item is already on that store's list, the automation skips it without duplicating, and newly added items display a subtle automated-entry icon (`bi-arrow-repeat`) on `/ui/shopping`.
+
+### What Changed
+- **Models & Runner (`service/app/models/db_models.py`, `service/app/services/shopping_automations.py`, `service/app/services/shopping_source.py`, `service/app/main.py`)**:
+  - Added `shopping_automations` and `automated_shopping_entries` SQLite tables.
+  - Built `run_due_automations()` (runs hourly in the background lifespan loop, automatically on `/ui/shopping` load when rules are due, and optionally per-rule via the row play button). Skips items already present on the target store list (case-insensitive match on note or product name), advances `next_run_date`, and records created item IDs so `grocy_item_wire()` exposes `"automated": true` (auto-pruning stale IDs).
+- **Routes & Navigation (`service/app/routers/mealie.py`, `service/app/routers/ui.py`, `service/app/navigation.py`, `service/app/services/url_safety.py`, `tests/data/route_families.json`)**:
+  - Added `GET /ui/shopping-automations`, `GET /mealie/shopping/automations`, `POST /mealie/shopping/automations`, `PUT /mealie/shopping/automations/{rule_id}`, `DELETE /mealie/shopping/automations/{rule_id}`, and `POST /mealie/shopping/automations/run`.
+- **UI (`service/app/templates/shopping_automations.html`, `service/app/static/css/shopping-automations.css`, `service/app/static/js/pages/shopping-automations.js`, `service/app/templates/shopping.html`, `service/app/static/js/pages/shopping.js`)**:
+  - Built a clean centered Shopping Automations page with DB autocomplete on both the Add Rule input and every inline-editable rule row, store selector, `Every N days/weeks`, next-run date picker, store filter tabs, enable/pause switches, and per-rule quick-add trigger.
+  - Added a subtle `bi-arrow-repeat` icon + legend on `/ui/shopping` for automated entries.
+
+### Files Added / Modified
+- Added: `service/app/services/shopping_automations.py`
+- Added: `service/app/templates/shopping_automations.html`
+- Added: `service/app/static/css/shopping-automations.css`
+- Added: `service/app/static/js/pages/shopping-automations.js`
+- Added: `tests/test_shopping_automations.py`
+- Modified: `service/app/models/db_models.py`
+- Modified: `service/app/services/shopping_source.py`
+- Modified: `service/app/routers/mealie.py`
+- Modified: `service/app/routers/ui.py`
+- Modified: `service/app/navigation.py`
+- Modified: `service/app/services/url_safety.py`
+- Modified: `service/app/main.py`
+- Modified: `service/app/templates/shopping.html`
+- Modified: `service/app/static/css/shopping.css`
+- Modified: `service/app/static/js/pages/shopping.js`
+- Modified: `tests/data/route_families.json`
+
+---
+
 ## 2026-11-30 — Multi-Store Shopping Lists Board, Reordering & Drag-Between-Stores (`/ui/shopping`)
 
 ### Summary

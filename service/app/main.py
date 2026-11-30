@@ -156,6 +156,8 @@ async def lifespan(app: FastAPI):
     if not settings.is_satellite():
         app.state.kitchen_history_task = asyncio.create_task(
             _periodic_kitchen_history())
+        app.state.shopping_automations_task = asyncio.create_task(
+            _periodic_shopping_automations())
     # Home Assistant thermometer source (FoodAssistant-mnks): read configured
     # HA temperature entities into the gadgets state so probes work without a
     # host Bluetooth reader. Runs on every mode; the loop sits idle until the
@@ -581,6 +583,22 @@ async def _periodic_kitchen_history():
         try:
             if settings.use_kitchen_history and kitchen_history.is_stale():
                 await kitchen_history.refresh()
+        except Exception:
+            pass
+        await asyncio.sleep(3600)
+
+
+async def _periodic_shopping_automations():
+    """Evaluate due recurring shopping-list automations hourly (Pantry Pal)."""
+    from .database import SessionLocal
+    from .services import shopping_automations, shopping_source
+    await asyncio.sleep(20)
+    while True:
+        try:
+            if shopping_source.active_backend() == shopping_source.BACKEND_GROCY:
+                with SessionLocal() as db:
+                    if shopping_automations.has_due_rules(db):
+                        await shopping_automations.run_due_automations(db)
         except Exception:
             pass
         await asyncio.sleep(3600)

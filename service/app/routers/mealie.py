@@ -2285,11 +2285,11 @@ async def suggest_ready_count(db: Session = Depends(get_db)):
 
 
 @router.get("/shopping/all")
-async def get_all_shopping():
+async def get_all_shopping(db: Session = Depends(get_db)):
     """Return every store shopping list with its items, in user-configured order."""
     if _shopping_grocy():
         try:
-            return await shopping_source.grocy_get_all_shopping()
+            return await shopping_source.grocy_get_all_shopping(db=db)
         except Exception as e:
             return {"lists": [], "error": getattr(e, "detail", None) or str(e)}
     try:
@@ -2405,6 +2405,121 @@ async def move_shopping_item(item_id: str, payload: MoveShoppingItemPayload):
     except (GrocyError, ValueError) as e:
         raise HTTPException(502, str(e))
     return {"ok": True}
+
+
+class ShoppingAutomationPayload(BaseModel):
+    item_name: str
+    list_id: str
+    quantity: float = 1.0
+    interval_value: int = 1
+    interval_unit: str = "weeks"
+    next_run_date: str | None = None
+    enabled: bool = True
+
+
+class ShoppingAutomationUpdatePayload(BaseModel):
+    item_name: str | None = None
+    list_id: str | None = None
+    quantity: float | None = None
+    interval_value: int | None = None
+    interval_unit: str | None = None
+    next_run_date: str | None = None
+    enabled: bool | None = None
+
+
+class RunAutomationsPayload(BaseModel):
+    ids: list[int] | None = None
+
+
+@router.get("/shopping/automations")
+async def get_shopping_automations(db: Session = Depends(get_db)):
+    from ..services import shopping_automations
+    rules = await run_in_threadpool(shopping_automations.list_rules, db)
+    lists: list[dict] = []
+    grocy_error = None
+    if _shopping_grocy():
+        try:
+            g = GrocyClient()
+            await g.ensure_shopping_list()
+            raw_lists = await g.get_shopping_lists()
+            lists = shopping_source.order_lists([
+                {"id": str(l["id"]), "name": l.get("name") or "Shopping list"}
+                for l in raw_lists
+            ])
+        except Exception as e:
+            grocy_error = getattr(e, "detail", None) or str(e)
+    return {"rules": rules, "lists": lists, "error": grocy_error}
+
+
+@router.post("/shopping/automations")
+async def create_shopping_automation(payload: ShoppingAutomationPayload, db: Session = Depends(get_db)):
+    from ..services import shopping_automations
+    try:
+        rule = await run_in_threadpool(
+            lambda: shopping_automations.create_rule(
+                db,
+                item_name=payload.item_name,
+                list_id=payload.list_id,
+                quantity=payload.quantity,
+                interval_value=payload.interval_value,
+                interval_unit=payload.interval_unit,
+                next_run_date=payload.next_run_date,
+                enabled=payload.enabled,
+            )
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "rule": rule}
+
+
+@router.put("/shopping/automations/{rule_id}")
+async def update_shopping_automation(
+    rule_id: int,
+    payload: ShoppingAutomationUpdatePayload,
+    db: Session = Depends(get_db),
+):
+    from ..services import shopping_automations
+    try:
+        rule = await run_in_threadpool(
+            lambda: shopping_automations.update_rule(
+                db,
+                rule_id,
+                item_name=payload.item_name,
+                list_id=payload.list_id,
+                quantity=payload.quantity,
+                interval_value=payload.interval_value,
+                interval_unit=payload.interval_unit,
+                next_run_date=payload.next_run_date,
+                enabled=payload.enabled,
+            )
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if rule is None:
+        raise HTTPException(404, "That automation rule could not be found.")
+    return {"ok": True, "rule": rule}
+
+
+@router.delete("/shopping/automations/{rule_id}")
+async def delete_shopping_automation(rule_id: int, db: Session = Depends(get_db)):
+    from ..services import shopping_automations
+    if not await run_in_threadpool(shopping_automations.delete_rule, db, rule_id):
+        raise HTTPException(404, "That automation rule is already gone.")
+    return {"ok": True}
+
+
+@router.post("/shopping/automations/run")
+async def run_shopping_automations(
+    payload: RunAutomationsPayload = Body(default_factory=RunAutomationsPayload),
+    db: Session = Depends(get_db),
+):
+    if not _shopping_grocy():
+        raise HTTPException(400, "Shopping automations require the Grocy shopping list.")
+    from ..services import shopping_automations
+    try:
+        return await shopping_automations.run_due_automations(db, force_ids=payload.ids)
+    except GrocyError as e:
+        raise HTTPException(502, str(e))
 
 
 @router.get("/shopping")

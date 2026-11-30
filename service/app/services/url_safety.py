@@ -123,7 +123,8 @@ NAV_PAGES = frozenset({
     "ui/", "setup",
     "ui/scan", "ui/start", "ui/split", "ui/inventory", "ui/expiring", "ui/add",
     "ui/pending", "ui/audit", "ui/journal", "ui/cook", "ui/recipes",
-    "ui/current-recipe", "ui/mealplan", "ui/shopping", "ui/kitchen-guide",
+    "ui/current-recipe", "ui/mealplan", "ui/shopping", "ui/shopping-automations",
+    "ui/kitchen-guide",
     "ui/nutrition", "ui/convert", "ui/shop", "ui/timers", "ui/weather",
     "ui/camera", "ui/defaults", "ui/about", "ui/scanner-setup", "ui/cubs",
 })

@@ -65,7 +65,11 @@ def shopping_available() -> bool:
 
 # ── Grocy rows in the Mealie wire shape ──────────────────────────────────────
 
-def grocy_item_wire(row: dict, known_names: set[str] | None = None) -> dict:
+def grocy_item_wire(
+    row: dict,
+    known_names: set[str] | None = None,
+    automated_ids: set[str] | None = None,
+) -> dict:
     """One Grocy shopping_list row as a Mealie listItems entry. Pure.
 
     The Shopping page, the deck quick-check keys, and the HA summary all read
@@ -76,7 +80,8 @@ def grocy_item_wire(row: dict, known_names: set[str] | None = None) -> dict:
 
     ``in_db`` reports whether the entry maps to an existing Grocy product
     (either via ``product_id`` or a case-insensitive match against
-    ``known_names``), so the Shopping UI can gently flag free-form entries.
+    ``known_names``), and ``automated`` reports whether a recurring automation
+    rule added it.
     """
     note = str(row.get("note") or "").strip()
     product = str(row.get("product_name") or "").strip()
@@ -95,14 +100,16 @@ def grocy_item_wire(row: dict, known_names: set[str] | None = None) -> dict:
     has_pid = bool(row.get("product_id"))
     in_db = bool(has_pid or product or (known_names and label.lower() in known_names))
     list_id = row.get("shopping_list_id")
+    item_id = row.get("id")
     out = {
-        "id": row.get("id"),
+        "id": item_id,
         "note": note or product,
         "display": display,
         "quantity": quantity,
         "checked": bool(int(row.get("done") or 0)),
         "food": {"name": product} if product else None,
         "in_db": in_db,
+        "automated": bool(automated_ids and str(item_id) in automated_ids),
     }
     if list_id is not None:
         out["list_id"] = str(list_id)
@@ -199,9 +206,20 @@ async def grocy_get_shopping(list_id: str = "") -> dict:
     return {"lists": wire_lists, "list": selected, "items": items}
 
 
-async def grocy_get_all_shopping() -> dict:
+async def grocy_get_all_shopping(db=None) -> dict:
     """All Grocy store shopping lists in saved order, each with its sorted items."""
+    from fastapi.concurrency import run_in_threadpool
     from .grocy import GrocyClient
+    from . import shopping_automations
+
+    # Automatically apply any due shopping automations when opening the list
+    if db is not None:
+        try:
+            if await run_in_threadpool(shopping_automations.has_due_rules, db):
+                await shopping_automations.run_due_automations(db)
+        except Exception:  # noqa: BLE001 - never block loading the shopping list
+            pass
+
     g = GrocyClient()
     await g.ensure_shopping_list()
     lists = await g.get_shopping_lists()
@@ -217,11 +235,22 @@ async def grocy_get_all_shopping() -> dict:
                        for p in products if p.get("name")}
     except Exception:  # noqa: BLE001
         known_names = set()
+    automated_ids: set[str] = set()
+    if db is not None:
+        try:
+            active_ids = {str(r.get("id")) for r in all_rows if r.get("id") is not None}
+            automated_ids = await run_in_threadpool(
+                shopping_automations.get_automated_item_ids, db, active_ids
+            )
+        except Exception:  # noqa: BLE001
+            automated_ids = set()
     by_list: dict[str, list[dict]] = {l["id"]: [] for l in wire_lists}
     for row in all_rows:
         lid = str(row.get("shopping_list_id") or "")
         if lid in by_list:
-            by_list[lid].append(grocy_item_wire(row, known_names=known_names))
+            by_list[lid].append(
+                grocy_item_wire(row, known_names=known_names, automated_ids=automated_ids)
+            )
     result_lists = [
         {
             "id": l["id"],
