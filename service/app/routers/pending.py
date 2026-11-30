@@ -648,61 +648,111 @@ async def enrich_pending_item(item_id: int, barcode: str) -> None:
         if row is None:
             return  # deleted before enrichment finished; nothing to do
         known = await grocy_barcode_item(barcode, db)
+        placeholder_name = f"Unknown ({barcode})"
         if known is not None:
             item, match = known
 
             def _fill_from_grocy() -> None:
-                # Re-read the row: scans of the same barcode may have merged
-                # into it while Grocy answered, and each counts as one
-                # barcode amount.
-                db.refresh(row)
-                scans = row.quantity or 1.0
-                row.quantity = scans * match["amount"]
-                row.scan_amount = match["amount"]
-                row.grocy_product_id = match["product_id"]
-                row.grocy_location_id = match.get("location_id")
-                row.grocy_location = match.get("location") or None
-                row.name = item.name
-                row.unit = item.unit
-                row.category = item.category.value
-                row.storage_type = item.storage_type.value
-                row.best_by_date = (item.best_by_date.isoformat()
-                                    if item.best_by_date else None)
-                row.best_by_source = item.best_by_source
-                row.lookup_failed = 0
-                row.enriching = 0
+                # Re-query the row: scans of the same barcode may have merged
+                # into it, the user may have renamed/dated it inline on the
+                # Scan home screen, or it may have been discarded/committed
+                # while Grocy answered.
+                cur = db.query(PendingItem).filter(PendingItem.id == item_id).first()
+                if cur is None:
+                    return
+                scans = cur.quantity or 1.0
+                cur.quantity = scans * match["amount"]
+                cur.scan_amount = match["amount"]
+                user_renamed = cur.name != placeholder_name
+                user_dated = cur.suggested_source is not None
+                if not user_renamed:
+                    cur.grocy_product_id = match["product_id"]
+                    cur.grocy_location_id = match.get("location_id")
+                    cur.grocy_location = match.get("location") or None
+                    cur.name = item.name
+                cur.unit = item.unit
+                cur.category = item.category.value
+                cur.storage_type = item.storage_type.value
+                if not user_dated:
+                    cur.best_by_date = (item.best_by_date.isoformat()
+                                        if item.best_by_date else None)
+                    cur.best_by_source = item.best_by_source
+                cur.lookup_failed = 0
+                cur.enriching = 0
                 db.commit()
 
             await run_in_threadpool(_fill_from_grocy)
             return
         try:
             item = await lookup_barcode(barcode, db)
-            row.name = item.name
-            row.unit = item.unit
-            row.category = item.category.value
-            row.storage_type = item.storage_type.value
-            row.best_by_date = (item.best_by_date.isoformat()
-                                if item.best_by_date else None)
-            # Where the date came from ("llm"/"default"), kept so the commit can
-            # record provenance and the label badges honestly (FoodAssistant-vb60).
-            row.best_by_source = item.best_by_source
-            row.brand = item.brand
-            row.lookup_name = item.name
-            row.lookup_brand = item.brand
-            row.lookup_category = item.category.value
-            row.lookup_failed = 0
+
+            def _fill_from_lookup() -> None:
+                cur = db.query(PendingItem).filter(PendingItem.id == item_id).first()
+                if cur is None:
+                    return
+                user_renamed = cur.name != placeholder_name
+                user_dated = cur.suggested_source is not None
+                if not user_renamed:
+                    cur.name = item.name
+                cur.unit = item.unit
+                cur.category = item.category.value
+                cur.storage_type = item.storage_type.value
+                if not user_dated:
+                    cur.best_by_date = (item.best_by_date.isoformat()
+                                        if item.best_by_date else None)
+                    # Where the date came from ("llm"/"default"), kept so the commit can
+                    # record provenance and the label badges honestly (FoodAssistant-vb60).
+                    cur.best_by_source = item.best_by_source
+                cur.brand = item.brand
+                cur.lookup_name = item.name
+                cur.lookup_brand = item.brand
+                cur.lookup_category = item.category.value
+                cur.lookup_failed = 0
+                cur.enriching = 0
+                db.commit()
+
+            await run_in_threadpool(_fill_from_lookup)
+            return
         except BarcodeStoreLocal:
-            # A store-assigned/random-weight code can never be resolved: label
-            # it plainly and prompt for a photo instead of guessing a product.
-            row.name = f"Store barcode ({barcode}) - take a photo instead"
-            row.lookup_failed = 1
+            def _mark_store_local() -> None:
+                cur = db.query(PendingItem).filter(PendingItem.id == item_id).first()
+                if cur is None:
+                    return
+                if cur.name == placeholder_name:
+                    # A store-assigned/random-weight code can never be resolved: label
+                    # it plainly and prompt for a photo instead of guessing a product.
+                    cur.name = f"Store barcode ({barcode}) - take a photo instead"
+                    cur.lookup_failed = 1
+                cur.enriching = 0
+                db.commit()
+
+            await run_in_threadpool(_mark_store_local)
+            return
         except (BarcodeNotFound, BarcodeServiceError):
-            # Keep the "Unknown (barcode)" placeholder name; the user fixes it.
-            row.lookup_failed = 1
+            def _mark_not_found() -> None:
+                cur = db.query(PendingItem).filter(PendingItem.id == item_id).first()
+                if cur is None:
+                    return
+                if cur.name == placeholder_name:
+                    # Keep the "Unknown (barcode)" placeholder name; the user fixes it.
+                    cur.lookup_failed = 1
+                cur.enriching = 0
+                db.commit()
+
+            await run_in_threadpool(_mark_not_found)
+            return
         except Exception:  # noqa: BLE001 - a lookup crash must never poison the row
-            row.lookup_failed = 1
-        row.enriching = 0
-        await run_in_threadpool(db.commit)
+            def _mark_error() -> None:
+                cur = db.query(PendingItem).filter(PendingItem.id == item_id).first()
+                if cur is None:
+                    return
+                if cur.name == placeholder_name:
+                    cur.lookup_failed = 1
+                cur.enriching = 0
+                db.commit()
+
+            await run_in_threadpool(_mark_error)
+            return
     except Exception:  # noqa: BLE001 - the background task must never crash the app
         try:
             db.rollback()

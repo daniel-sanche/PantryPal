@@ -11,6 +11,9 @@
 // page. Off when the "Scan from any page" setting is disabled. Only a rapid
 // burst counts, and never while a field is focused, so typing is untouched.
 (function () {
+  // The Scan home page (/ui/scan) runs its own keyboard-wedge handler so scans
+  // update the inline card in place without navigating away.
+  if (document.getElementById('scan-home-config')) return;
   // Inter-keystroke gap that starts a fresh scan. A USB HID scanner types a
   // burst, but on a slower box (a Pi Remote) keystrokes can jitter, and a
   // tight gap split a single scan so only the tail survived ("035483" is the

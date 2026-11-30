@@ -197,6 +197,7 @@
  "GET /ui/qr/url": "kitchen",
  "GET /ui/recipes": "kitchen",
  "GET /ui/recipes-in-progress": "kitchen",
+ "GET /ui/scan": "kitchen",
  "GET /ui/scanner-setup": "kitchen",
  "GET /ui/screensaver/photo": "kitchen",
  "GET /ui/screensaver/photo/immich": "kitchen",

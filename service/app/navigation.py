@@ -20,9 +20,11 @@ from .services.url_safety import safe_href
 # no own page and land on their first child; the sub-pill is just the children.
 # Registration order is the default nav order (Glance first = home).
 NAV_TABS = [
-    # Glance: the app home. It is the Start page in "glance" mode (auto grid of
-    # top-level buttons + notification pills); the same tab in custom mode is the
-    # arrangeable launcher. Gated by start_page (on by default now).
+    # Scan: PantryPal's Barcode-Buddy-inspired scanner home screen. Leads the
+    # default nav so /ui/ opens straight into "Ready to scan" with the normal
+    # top navigation bar.
+    {"key": "scan",      "label": "Scan",      "icon": "bi-upc-scan",        "href": "ui/scan"},
+    # Glance: upstream Start page (still reachable via /ui/start or nav_order).
     {"key": "start",     "label": "Glance",    "icon": "bi-grid-3x3-gap",    "href": "ui/start", "requires": "start_page"},
     # Inventory (top) -> Inventory, Expiring. Audit is intentionally not a nav
     # tab: it is reached from Manage. The /ui/audit page still works by URL.
@@ -213,13 +215,9 @@ def _custom_key(raw_id: str, seen: set[str]) -> str:
 
 
 def _start_first(keys: list[str]) -> list[str]:
-    """Default the Start tab to the top of the nav when the Start Page is enabled
-    and the user has not set their own order (Pantry Raider). Once the user saves
-    a nav_order, that wins and this no-ops."""
-    if (getattr(settings, "start_page_enabled", False)
-            and not (settings.nav_order or "").strip()
-            and "start" in keys):
-        return ["start"] + [k for k in keys if k != "start"]
+    """Keep Scan as the default home page when the user has not saved a custom
+    nav_order. Upstream promoted Start (Glance) ahead of Inventory here, but
+    PantryPal leads with the Scan home screen instead."""
     return keys
 
 

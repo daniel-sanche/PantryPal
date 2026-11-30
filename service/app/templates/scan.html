@@ -1,0 +1,282 @@
+{% extends "base.html" %}
+{% block title %}Scan: {{ app_name }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="static/css/scan.css?v={{ app_version }}">
+
+<div class="scan-shell" id="scan-home-config" data-mode="inventory"
+     data-printing="{{ '1' if printing_enabled else '0' }}"
+     data-demo="{{ '1' if demo_mode else '0' }}">
+
+  {% if demo_mode %}
+  <div class="alert alert-secondary py-2 small d-flex align-items-center mb-3">
+    <i class="bi bi-eye me-2"></i>
+    You are browsing the demo. Scanning and inventory changes are turned off here.
+  </div>
+  {% endif %}
+
+  <!-- Ready-to-Scan Status Hero -->
+  <section class="scan-hero mb-3" id="scanHero" aria-live="polite">
+    <div class="scan-hero-top">
+      <div class="scan-hero-status">
+        <span class="scan-live-dot" aria-hidden="true"></span>
+        <h1 class="scan-hero-title" id="scanHeroTitle">Ready to scan</h1>
+        <span class="scan-mode-pill" id="scanModePill">
+          <i class="bi bi-plus-circle" id="scanModePillIcon" aria-hidden="true"></i>
+          <span id="scanModePillText">Add to stock</span>
+        </span>
+      </div>
+      <div class="scan-hero-meta">
+        <span class="scan-uart-badge d-none" id="scanner-live-banner">
+          <i class="bi bi-upc-scan" aria-hidden="true"></i>
+          <span>Scanner live</span>
+        </span>
+        <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal"
+                data-bs-target="#qrModal" id="openOnPhoneBtn"
+                title="Show a QR code to open on your phone">
+          <i class="bi bi-qr-code me-1"></i>Phone
+        </button>
+      </div>
+    </div>
+    <p class="scan-hero-sub" id="scanHeroSub">
+      Scan with a barcode scanner, open the camera, or type a code below. Items save to Pending so you can rename and set expiration dates right here.
+    </p>
+  </section>
+
+  <!-- 4-Mode Segmented Toggle (synced with shared /pending/scanner-mode) -->
+  <div class="scan-mode-bar mb-3" id="modeSelector" role="radiogroup" aria-label="Scanner mode">
+    <button type="button" class="scan-mode-btn active" id="mode-tab-inventory" data-mode="inventory"
+            role="radio" aria-checked="true" data-on-click="selectScanMode('inventory')">
+      <i class="bi bi-plus-circle" aria-hidden="true"></i>
+      <span>Add</span>
+      <i class="bi bi-check-circle-fill scan-mode-check" aria-hidden="true"></i>
+    </button>
+    <button type="button" class="scan-mode-btn" id="mode-tab-consume" data-mode="consume"
+            role="radio" aria-checked="false" data-on-click="selectScanMode('consume')">
+      <i class="bi bi-dash-circle" aria-hidden="true"></i>
+      <span>Remove</span>
+      <i class="bi bi-check-circle-fill scan-mode-check" aria-hidden="true"></i>
+    </button>
+    <button type="button" class="scan-mode-btn" id="mode-tab-shopping" data-mode="shopping"
+            role="radio" aria-checked="false" data-on-click="selectScanMode('shopping')">
+      <i class="bi bi-cart-plus" aria-hidden="true"></i>
+      <span>Shopping</span>
+      <i class="bi bi-check-circle-fill scan-mode-check" aria-hidden="true"></i>
+    </button>
+    <button type="button" class="scan-mode-btn" id="mode-tab-audit" data-mode="audit"
+            role="radio" aria-checked="false" data-on-click="selectScanMode('audit')">
+      <i class="bi bi-clipboard-check" aria-hidden="true"></i>
+      <span>Audit</span>
+      <i class="bi bi-check-circle-fill scan-mode-check" aria-hidden="true"></i>
+    </button>
+  </div>
+
+  <!-- Unified Scan Input Bar -->
+  <section class="scan-input-card mb-3">
+    <div id="reader" class="d-none"></div>
+    <div class="scan-input-row">
+      <div class="input-group scan-input-group">
+        <span class="input-group-text"><i class="bi bi-upc-scan" id="scanInputIcon" aria-hidden="true"></i></span>
+        <input type="text" id="scanInput" class="form-control form-control-lg"
+               placeholder="Scan or type barcode..." autocomplete="off"
+               list="shoppingNameSuggestions"
+               data-on-input="onScanInput(this.value)"
+               data-on-enter="submitScanInput()">
+        <datalist id="shoppingNameSuggestions"></datalist>
+        <button type="button" class="btn btn-primary px-3" id="scanSubmitBtn"
+                data-on-click="submitScanInput()">
+          <i class="bi bi-arrow-return-left me-1" aria-hidden="true"></i><span id="scanSubmitLabel">Add</span>
+        </button>
+      </div>
+      <div class="scan-camera-actions" id="camera-scan-controls">
+        <button type="button" class="btn btn-outline-primary scan-camera-btn" id="startScanBtn"
+                data-on-click="startScanCamera()">
+          <i class="bi bi-camera-video me-1" aria-hidden="true"></i>Camera
+        </button>
+        <button type="button" class="btn btn-outline-secondary" id="snapBarcodeBtn"
+                title="Snap a photo of a barcode (works on HTTP too)"
+                aria-label="Snap barcode photo"
+                data-on-click="PR.clickById('barcodePhotoInput')">
+          <i class="bi bi-camera" aria-hidden="true"></i>
+        </button>
+        <input type="file" id="barcodePhotoInput" accept="image/*" capture="environment"
+               class="d-none" data-on-change="decodeScanPhoto(this)">
+      </div>
+    </div>
+
+    <!-- Audit status bar (only shown in Audit mode) -->
+    <div id="auditSummaryBar" class="alert alert-secondary py-2 px-3 mt-3 mb-0 d-none d-flex align-items-center justify-content-between flex-wrap gap-2">
+      <div class="small">
+        <i class="bi bi-clipboard-check me-1" aria-hidden="true"></i>
+        <span id="auditSummaryText">No audit running yet. Scan any item to count the whole pantry, or pick a location.</span>
+      </div>
+      <a class="btn btn-sm btn-outline-primary" href="ui/audit" id="auditViewLink">
+        Open audit view
+      </a>
+    </div>
+
+    <!-- Live scan status feedback (consume, link-and-consume, nutrition log, errors) -->
+    <div id="scanStatus" class="mt-2"></div>
+
+    <div class="scan-secondary-links">
+      <span id="scanInputHint">Hardware &amp; Bluetooth scanners work anywhere on this page.</span>
+      <span class="d-flex gap-3">
+        {% if ai_configured %}
+        <a href="ui/add" class="text-decoration-none"><i class="bi bi-camera me-1"></i>Photo / Receipt</a>
+        {% endif %}
+        <a href="ui/add" class="text-decoration-none"><i class="bi bi-pencil me-1"></i>Full Manage</a>
+      </span>
+    </div>
+  </section>
+
+  <!-- Just Scanned / Inline Quick-Edit Card (Add / Pending mode) -->
+  <section class="just-scanned-card mb-3 d-none" id="justScannedCard" aria-label="Edit scanned item">
+    <div class="just-scanned-header">
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <span class="fw-semibold" id="quickEditHeading">Just scanned</span>
+        <span class="badge text-bg-secondary" id="quickEditStateBadge">Pending</span>
+        <span class="small text-secondary" id="quickEditBarcode"></span>
+      </div>
+      <button type="button" class="btn-close" aria-label="Close quick editor"
+              data-on-click="closeQuickEdit()"></button>
+    </div>
+
+    <div class="just-scanned-body">
+      <div id="quickEditNotice" class="alert alert-warning py-2 px-3 small mb-3 d-none"></div>
+
+      <div class="row g-3">
+        <div class="col-12">
+          <label class="form-label fw-semibold mb-1" for="quickEditName">Item name</label>
+          <input type="text" id="quickEditName" class="form-control form-control-lg"
+                 placeholder="Enter product name"
+                 data-on-change="saveQuickEditField('name', this.value, this)"
+                 data-on-enter="saveQuickEditField('name', this.value, this)">
+        </div>
+
+        <div class="col-12">
+          <label class="form-label fw-semibold mb-1" for="quickEditDate">Expiration / Best-by date</label>
+          <div class="d-flex gap-2 align-items-center flex-wrap">
+            <input type="date" id="quickEditDate" class="form-control" style="max-width: 220px;"
+                   data-on-change="saveQuickEditField('best_by_date', this.value, this)">
+            <span class="small text-secondary" id="quickEditDateOrigin"></span>
+          </div>
+          <div class="expiry-chips" role="group" aria-label="Quick expiration presets">
+            <button type="button" class="btn btn-outline-secondary expiry-chip" data-on-click="applyExpiryOffset(3)">+3 days</button>
+            <button type="button" class="btn btn-outline-secondary expiry-chip" data-on-click="applyExpiryOffset(7)">+1 week</button>
+            <button type="button" class="btn btn-outline-secondary expiry-chip" data-on-click="applyExpiryOffset(14)">+2 weeks</button>
+            <button type="button" class="btn btn-outline-secondary expiry-chip" data-on-click="applyExpiryOffset(30)">+1 month</button>
+            <button type="button" class="btn btn-outline-secondary expiry-chip" data-on-click="applyExpiryOffset(90)">+3 months</button>
+            <button type="button" class="btn btn-outline-secondary expiry-chip" data-on-click="applyExpiryOffset(180)">+6 months</button>
+            <button type="button" class="btn btn-outline-secondary expiry-chip" data-on-click="clearQuickEditDate()">Clear</button>
+          </div>
+        </div>
+
+        <div class="col-sm-5">
+          <label class="form-label fw-semibold mb-1" for="quickEditQty">Quantity</label>
+          <div class="input-group qty-stepper">
+            <button type="button" class="btn btn-outline-secondary" aria-label="Decrease quantity"
+                    data-on-click="stepQuickEditQty(-1)">&minus;</button>
+            <input type="number" id="quickEditQty" class="form-control" min="0.1" step="0.5" value="1"
+                   data-on-change="saveQuickEditField('quantity', parseFloat(this.value), this)">
+            <button type="button" class="btn btn-outline-secondary" aria-label="Increase quantity"
+                    data-on-click="stepQuickEditQty(1)">+</button>
+          </div>
+        </div>
+
+        <div class="col-sm-7">
+          <label class="form-label fw-semibold mb-1" for="quickEditStorage">Storage</label>
+          <select id="quickEditStorage" class="form-select" style="min-height: 42px;"
+                  data-on-change="saveQuickEditField('storage_type', this.value, this)">
+            <option value="refrigerated">Refrigerated</option>
+            <option value="frozen">Frozen</option>
+            <option value="room_temp">Room Temp</option>
+            <option value="dry">Dry</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="just-scanned-footer">
+        <span class="small text-secondary">
+          <i class="bi bi-check2-circle me-1" aria-hidden="true"></i>Edits save automatically to Pending
+        </span>
+        <div class="d-flex gap-2 flex-wrap">
+          {% if not demo_mode %}
+          <button type="button" class="btn btn-outline-danger" id="quickEditDiscardBtn"
+                  data-on-click="discardQuickEditItem()">
+            <i class="bi bi-trash me-1" aria-hidden="true"></i>Discard
+          </button>
+          <button type="button" class="btn btn-success" id="quickEditCommitBtn"
+                  data-on-click="commitQuickEditItem()">
+            <i class="bi bi-cloud-upload me-1" aria-hidden="true"></i>Add to Inventory
+          </button>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Pending Queue (visible in Add mode) -->
+  <section class="scan-queue-card mb-3" id="pendingQueueSection">
+    <div class="scan-queue-header">
+      <div class="d-flex align-items-center gap-2">
+        <h2 class="h6 mb-0 fw-semibold">
+          <i class="bi bi-inbox me-1" aria-hidden="true"></i>Pending Queue
+        </h2>
+        <span class="badge rounded-pill text-bg-warning" id="scanPendingCount">0</span>
+      </div>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <button type="button" class="btn btn-outline-secondary btn-sm" title="Refresh pending queue"
+                aria-label="Refresh pending queue" data-on-click="loadScanPending()">
+          <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+        </button>
+        {% if not demo_mode %}
+        <button type="button" class="btn btn-success btn-sm" id="scanCommitAllBtn" disabled
+                data-on-click="commitAllScanPending()">
+          <i class="bi bi-cloud-upload me-1" aria-hidden="true"></i>Add All to Inventory
+        </button>
+        {% endif %}
+        <a href="ui/pending" class="btn btn-outline-secondary btn-sm">
+          Full Review
+        </a>
+      </div>
+    </div>
+    <div id="scanPendingStatus" class="px-3 pt-2 d-none"></div>
+    <div id="scanPendingList"></div>
+    <div id="scanPendingEmpty" class="text-center text-secondary py-4 small">
+      <i class="bi bi-upc-scan d-block fs-3 mb-1 opacity-50" aria-hidden="true"></i>
+      No pending items yet. Scan a barcode above to get started.
+    </div>
+  </section>
+
+  <!-- Recent Activity (visible in Remove / Shopping / Audit modes) -->
+  <section class="scan-queue-card mb-3 d-none" id="recentActivitySection">
+    <div class="scan-queue-header">
+      <h2 class="h6 mb-0 fw-semibold">
+        <i class="bi bi-clock-history me-1" aria-hidden="true"></i>Recent Scans
+      </h2>
+      <a href="ui/inventory" class="btn btn-outline-secondary btn-sm" id="recentModeLink">
+        Open Inventory
+      </a>
+    </div>
+    <ul class="list-group list-group-flush" id="recentActivityList"></ul>
+    <div id="recentActivityEmpty" class="text-center text-secondary py-4 small">
+      Scans from this session will appear here.
+    </div>
+  </section>
+
+</div>
+
+<!-- Toast for quick feedback -->
+<div class="position-fixed bottom-0 end-0 p-3" style="z-index: 1080;">
+  <div id="scanToast" class="toast align-items-center text-bg-success border-0" role="status" aria-live="polite" aria-atomic="true">
+    <div class="d-flex">
+      <div class="toast-body" id="scanToastMsg"></div>
+      <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% include "_camera_barcode_scanner.html" %}
+<script src="static/js/pages/scan.js?v={{ app_version }}" defer></script>
+{% endblock %}

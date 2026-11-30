@@ -368,27 +368,26 @@ def test_navbar_renders_heading_dropdown_label_only(monkeypatch, tmp_path):
         os.chdir(cwd)
 
 
-def test_first_visible_href_default_is_inventory(monkeypatch):
+def test_first_visible_href_default_is_scan(monkeypatch):
     monkeypatch.setattr(settings, "nav_order", "", raising=False)
     monkeypatch.setattr(settings, "nav_hidden", "", raising=False)
     monkeypatch.setattr(settings, "nav_parents", {}, raising=False)
     monkeypatch.setattr(settings, "custom_nav_tabs", [], raising=False)
     monkeypatch.setattr(settings, "start_page_enabled", False, raising=False)
-    # Inventory leads the default nav; its href is the explicit route (not the
-    # bare "ui/" root, which redirects to whatever leads the nav and would loop
-    # back to the Start Page when Glance is home). FoodAssistant-2e0f.
-    assert navigation.first_visible_href() == "ui/inventory"
+    # PantryPal leads the default nav with the Scan home screen (/ui/scan).
+    assert navigation.first_visible_href() == "ui/scan"
 
 
-def test_start_page_defaults_to_top_when_enabled(monkeypatch):
+def test_scan_stays_default_home_when_start_page_enabled(monkeypatch):
     monkeypatch.setattr(settings, "nav_order", "", raising=False)
     monkeypatch.setattr(settings, "nav_hidden", "", raising=False)
     monkeypatch.setattr(settings, "nav_parents", {}, raising=False)
     monkeypatch.setattr(settings, "custom_nav_tabs", [], raising=False)
     monkeypatch.setattr(settings, "start_page_enabled", True, raising=False)
-    # Start is first in the visible order and leads the nav, so /ui lands there.
-    assert navigation.visible_tabs()[0]["key"] == "start"
-    assert navigation.first_visible_href() == "ui/start"
+    # Scan remains first by default even when Start Page is enabled, unless a
+    # custom nav_order moves another tab ahead.
+    assert navigation.visible_tabs()[0]["key"] == "scan"
+    assert navigation.first_visible_href() == "ui/scan"
 
 
 def test_saved_nav_order_overrides_start_first(monkeypatch):
