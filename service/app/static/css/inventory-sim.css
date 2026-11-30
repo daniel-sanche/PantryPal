@@ -51,3 +51,67 @@
   align-items: center;
   gap: 0.25rem;
 }
+
+/* Upgraded Inventory Edit Modal per-lot stock entries */
+.inv-edit-entry-row {
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.6rem;
+  padding: 0.55rem 0.7rem;
+  background: rgba(var(--bs-secondary-rgb), 0.06);
+}
+
+.inv-edit-entry-row.inv-edit-entry-focus {
+  border-left: 3px solid var(--bs-primary);
+}
+
+.inv-edit-entry-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.inv-edit-amt-group {
+  width: 118px;
+  flex-shrink: 0;
+}
+
+.inv-edit-amt-group .btn,
+.inv-edit-amt-group .form-control,
+.inv-edit-date-group .form-control,
+.inv-edit-date-group .btn {
+  min-height: 38px;
+}
+
+.inv-edit-date-group {
+  flex: 1 1 155px;
+  min-width: 145px;
+}
+
+.inv-date-picker-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.inv-date-native-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.inv-date-native-overlay::-webkit-calendar-picker-indicator {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+}

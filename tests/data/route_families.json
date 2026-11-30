@@ -82,6 +82,7 @@
  "GET /ha/state": "ha",
  "GET /health": "public",
  "GET /inventory/dashboard": "kitchen",
+ "GET /inventory/product/{product_id}/details": "kitchen",
  "GET /inventory/simulate": "kitchen",
  "GET /inventory/stock": "kitchen",
  "GET /kiosk/status": "kitchen",

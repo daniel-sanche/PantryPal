@@ -274,28 +274,58 @@
 
 <!-- Edit-item modal -->
 <div class="modal fade" id="editModal" tabindex="-1" aria-labelledby="editModal-title">
-  <div class="modal-dialog modal-sm modal-dialog-centered">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content">
       <div class="modal-header py-2">
         <h6 class="modal-title" id="editModal-title"><i class="bi bi-pencil me-1"></i><span id="editModalName"></span></h6>
         <button type="button" class="btn-close" aria-label="Close" data-bs-dismiss="modal"></button>
       </div>
-      <div class="modal-body">
-        <div class="mb-3">
-          <label class="form-label fw-semibold" for="editCategory">Category</label>
-          <select class="form-select" id="editCategory" aria-describedby="editCategoryHelp">
-            <option value="">(unchanged)</option>
-            <option>Poultry</option><option>Meat</option><option>Seafood</option>
-            <option>Dairy</option><option>Produce</option><option>Grains</option>
-            <option>Condiments</option><option>Beverages</option><option>Snacks</option>
-            <option>Frozen</option><option>Canned</option><option>Other</option>
-          </select>
-          {# A category belongs to the Grocy product, not to its stock, so it is
-             the same on every row of the product, one per place or date. #}
-          <div class="form-text" id="editCategoryHelp">Applies to the whole product, on every row.</div>
+      <div class="modal-body vstack gap-3">
+        <div id="editModalErr" class="alert alert-danger py-2 px-3 small d-none mb-0"></div>
+
+        <div>
+          <label class="form-label small fw-semibold mb-1" for="editName">Name</label>
+          <input type="text" class="form-control" id="editName" autocomplete="off" required>
         </div>
-        <div class="mb-1">
-          <label class="form-label fw-semibold" for="editBestBy">Best By Date</label>
+
+        <div class="row g-2">
+          <div class="col-6">
+            <label class="form-label small fw-semibold mb-1" for="editCategory">Category</label>
+            <select class="form-select" id="editCategory" aria-describedby="editCategoryHelp">
+              <option value="">(unchanged)</option>
+              <option>Poultry</option><option>Meat</option><option>Seafood</option>
+              <option>Dairy</option><option>Produce</option><option>Grains</option>
+              <option>Condiments</option><option>Beverages</option><option>Snacks</option>
+              <option>Frozen</option><option>Canned</option><option>Other</option>
+            </select>
+          </div>
+          <div class="col-6">
+            <label class="form-label small fw-semibold mb-1" for="editUnit">Unit</label>
+            <select class="form-select" id="editUnit" data-on-change="editUnitChanged(this.value)">
+              <option value="Unit">Unit</option>
+            </select>
+            <input type="text" class="form-control form-control-sm mt-2 d-none" id="editUnitCustom"
+                   placeholder="e.g. Carton, Can, Bottle…" autocomplete="off"
+                   data-on-input="updateEditEntriesTotal()">
+          </div>
+        </div>
+        <div class="form-text mt-n2" id="editCategoryHelp">Name, category, and unit apply to the whole item.</div>
+
+        <!-- Per-lot stock entries & expiry dates -->
+        <div id="editEntriesSection" class="border-top pt-3">
+          <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+            <span class="small fw-semibold">Stock &amp; expiry dates</span>
+            <span class="badge rounded-pill text-bg-secondary" id="editEntriesTotal"></span>
+          </div>
+          <div id="editEntriesList" class="vstack gap-2"></div>
+          <button type="button" class="btn btn-sm btn-outline-secondary w-100 mt-2" id="editAddEntryBtn" data-on-click="editEntryAdd()">
+            <i class="bi bi-plus-lg me-1"></i><span id="editAddEntryLabel">Add another Unit</span>
+          </button>
+        </div>
+
+        <!-- Fallback single date input (used only if per-entry details cannot be fetched) -->
+        <div id="editFallbackDateWrap" class="mb-1 d-none">
+          <label class="form-label small fw-semibold mb-1" for="editBestBy">Best By Date</label>
           <input type="date" class="form-control" id="editBestBy" aria-describedby="editBestByHelp">
           <div class="form-text" id="editBestByHelp">Applies to all open stock entries for this product.</div>
         </div>

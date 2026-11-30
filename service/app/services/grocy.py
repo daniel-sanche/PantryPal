@@ -1975,36 +1975,191 @@ class GrocyClient:
                     r["location_id"] or 0))
         return result
 
+    async def get_product_edit_details(self, product_id: int) -> dict:
+        """Load product metadata, available quantity units, and every open stock
+        entry for ``product_id`` so the Inventory Edit modal can edit product name,
+        unit, category, and individual lot quantities & expiry dates."""
+        product = await self._get(f"/objects/products/{int(product_id)}")
+        if not isinstance(product, dict) or not product.get("id"):
+            raise GrocyError("Product not found.", kind="gone")
+        raw_entries = await self._get(f"/stock/products/{int(product_id)}/entries") or []
+        units_rows = await self._cached_list("/objects/quantity_units") or []
+        groups_rows = await self._cached_list("/objects/product_groups") or []
+        locs_rows = await self._cached_list("/objects/locations") or []
+
+        units_by_id = {
+            int(u["id"]): u for u in units_rows if u.get("id") is not None
+        }
+        groups_by_id = {
+            int(g["id"]): str(g.get("name") or "")
+            for g in groups_rows if g.get("id") is not None
+        }
+        locs_by_id = {
+            int(l["id"]): str(l.get("name") or "")
+            for l in locs_rows if l.get("id") is not None
+        }
+
+        qu_id = int(product["qu_id_stock"]) if product.get("qu_id_stock") else None
+        unit_row = units_by_id.get(qu_id) if qu_id else None
+        unit_name = str(unit_row.get("name") or "") if unit_row else ""
+        unit_plural = str(unit_row.get("name_plural") or unit_name) if unit_row else unit_name
+
+        grp_id = int(product["product_group_id"]) if product.get("product_group_id") else None
+        cat_name = groups_by_id.get(grp_id, "") if grp_id else ""
+
+        entries: list[dict] = []
+        for e in raw_entries:
+            if not e.get("id"):
+                continue
+            try:
+                amt = float(e.get("amount") or 0)
+            except (TypeError, ValueError):
+                amt = 0.0
+            if amt <= 0:
+                continue
+            raw_bbd = str(e.get("best_before_date") or "").strip()[:10]
+            bbd = "" if (not raw_bbd or raw_bbd == "2999-12-31") else raw_bbd
+            loc_id = int(e["location_id"]) if e.get("location_id") else None
+            entries.append({
+                "id": int(e["id"]),
+                "amount": amt,
+                "best_before_date": bbd,
+                "location_id": loc_id,
+                "location_name": locs_by_id.get(loc_id, "") if loc_id else "",
+                "open": bool(int(e.get("open") or 0)),
+                "purchased_date": str(e.get("purchased_date") or "")[:10],
+            })
+        entries.sort(key=lambda x: (x["best_before_date"] == "", x["best_before_date"], x["id"]))
+
+        units_wire = [
+            {
+                "id": int(u["id"]),
+                "name": str(u.get("name") or ""),
+                "name_plural": str(u.get("name_plural") or u.get("name") or ""),
+            }
+            for u in sorted(units_rows, key=lambda r: str(r.get("name") or "").lower())
+            if u.get("id") is not None and u.get("name")
+        ]
+
+        try:
+            default_bbd_days = int(product.get("default_best_before_days") or 0)
+        except (TypeError, ValueError):
+            default_bbd_days = 0
+        default_loc_id = int(product["location_id"]) if product.get("location_id") else None
+        default_loc_name = locs_by_id.get(default_loc_id, "") if default_loc_id else ""
+
+        return {
+            "product_id": int(product["id"]),
+            "name": str(product.get("name") or ""),
+            "category": cat_name,
+            "unit": unit_name,
+            "unit_plural": unit_plural,
+            "default_best_before_days": default_bbd_days,
+            "default_location_name": default_loc_name,
+            "units": units_wire,
+            "entries": entries,
+        }
+
     async def edit_product(self, product_id: int,
                            category: str | None = None,
                            best_before_date: str | None = None, *,
+                           name: str | None = None,
+                           unit: str | None = None,
+                           entries: list[dict] | None = None,
                            from_location_id: int | None = None,
                            from_best_before_date: str | None = None) -> dict:
-        """Update category (product group) and/or best-by date for every open stock entry.
+        """Update product metadata (name, category, stock unit) and/or stock entries.
 
-        ``from_location_id`` with ``from_best_before_date`` ("none" for stock
-        with no date) moves the date of one row's entries only, a per-date
-        row's or a plain row's whose place holds that single date, and says
-        how many were ``updated``; the category is the whole product's either
-        way. The row's entries are picked before anything is written,
-        so a row whose stock has gone answers kind "gone" and changes nothing.
+        Supports:
+        - ``entries``: explicit per-entry updates (existing ``id`` updates amount
+          and/or best-by date; ``id=None`` adds a split-off lot via Grocy's
+          ``/stock/products/{id}/add``).
+        - ``from_location_id`` with ``from_best_before_date`` ("none" for stock
+          with no date): moves the date of one row's entries only.
+        - ``best_before_date`` without scope or ``entries``: sets every entry's
+          best-by date.
         """
         scoped = from_location_id is not None or from_best_before_date is not None
         if scoped and (not from_location_id or from_best_before_date is None):
             # Half a scope must never fall back to dating every entry.
             raise GrocyError("A per-date edit needs both the place and the best-by date.")
         group_ids = None
-        if scoped and best_before_date is not None:
-            entries = await self._get(f"/stock/products/{product_id}/entries") or []
-            group_ids = [e.get("id") for e in entries if e.get("id") and in_best_by_group(
+        if entries is None and scoped and best_before_date is not None:
+            raw_entries = await self._get(f"/stock/products/{product_id}/entries") or []
+            group_ids = [e.get("id") for e in raw_entries if e.get("id") and in_best_by_group(
                 e, from_location_id, from_best_before_date)]
             if not group_ids:
                 raise GrocyError(BEST_BY_ROW_GONE, kind="gone")
 
+        product_patch: dict = {}
+        if name is not None:
+            clean_name = name.strip()
+            if not clean_name:
+                raise GrocyError("Item name cannot be empty.", kind="bad_request")
+            existing_products = await self.get_products()
+            for p in existing_products or []:
+                try:
+                    pid = int(p.get("id") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if pid != int(product_id) and str(p.get("name") or "").strip().lower() == clean_name.lower():
+                    raise GrocyError(f'Another item is already named "{clean_name}".', kind="conflict")
+            product_patch["name"] = clean_name
+
         if category is not None:
             group_id = await self.ensure_product_group(category)
-            await self._request("PUT", f"/objects/products/{product_id}",
-                                {"product_group_id": group_id})
+            product_patch["product_group_id"] = group_id
+
+        if unit is not None and unit.strip():
+            qu_id = await self.ensure_quantity_unit(unit.strip())
+            product_patch["qu_id_stock"] = qu_id
+            product_patch["qu_id_purchase"] = qu_id
+
+        if product_patch:
+            await self._request("PUT", f"/objects/products/{product_id}", product_patch)
+            self._cache.pop("/objects/products", None)
+
+        if entries is not None:
+            updated = 0
+            # 1. Update existing entries first (e.g. amount reduced for a split, or date edited)
+            for req in entries:
+                eid = req.get("id")
+                if eid is None:
+                    continue
+                fresh = await self._fresh_entry(product_id, eid)
+                if fresh is None:
+                    continue
+                new_amt = float(req["amount"])
+                raw_bbd = str(req.get("best_before_date") or "").strip()[:10]
+                new_bbd = raw_bbd or "2999-12-31"
+                old_amt = float(fresh.get("amount") or 0.0)
+                old_bbd = str(fresh.get("best_before_date") or "").strip()[:10]
+                if abs(new_amt - old_amt) > 1e-6 or new_bbd != old_bbd:
+                    body = stock_entry_edit_body(fresh, new_bbd)
+                    body["amount"] = new_amt
+                    await self._request("PUT", f"/stock/entry/{fresh['id']}", body)
+                    updated += 1
+            # 2. Add any split-off new entries
+            for req in entries:
+                if req.get("id") is not None:
+                    continue
+                new_amt = float(req["amount"])
+                if new_amt <= 0:
+                    continue
+                raw_bbd = str(req.get("best_before_date") or "").strip()[:10]
+                new_bbd = raw_bbd or "2999-12-31"
+                add_body: dict = {
+                    "amount": new_amt,
+                    "best_before_date": new_bbd,
+                    "transaction_type": "inventory-correction",
+                }
+                if req.get("location_id"):
+                    add_body["location_id"] = int(req["location_id"])
+                if req.get("purchased_date"):
+                    add_body["purchased_date"] = str(req["purchased_date"])[:10]
+                await self._post(f"/stock/products/{product_id}/add", add_body)
+                updated += 1
+            return {"product_id": product_id, "updated": updated}
 
         if group_ids is not None:
             # Each entry is read again just before its write (see
@@ -2023,8 +2178,8 @@ class GrocyClient:
             # One target date for every entry, so a write can only merge a row
             # into one that already carries it, and the fresh read skips that
             # row: no stale amount is ever written back.
-            entries = await self._get(f"/stock/products/{product_id}/entries") or []
-            for entry_id in [e.get("id") for e in entries if e.get("id")]:
+            raw_entries = await self._get(f"/stock/products/{product_id}/entries") or []
+            for entry_id in [e.get("id") for e in raw_entries if e.get("id")]:
                 await self._set_entry_best_by(product_id, entry_id, best_before_date)
 
         if scoped:

@@ -325,7 +325,11 @@ function rowIsStale(e, bestBy) {
 }
 
 // Edit modal
-let editTarget = null;  // { productId, locationId, fromBestBy, shownBestBy }
+let editTarget = null;  // { productId, locationId, fromBestBy, shownBestBy, origName, origUnit, origCategory, entriesLoaded }
+let editDetailsSeq = 0;
+let editEntries = [];   // [{ clientKey, id, amount, best_before_date, location_id, location_name, open, purchased_date, parentKey }]
+let editEntrySeq = 0;
+let editUnitsList = []; // [{ id, name, name_plural }]
 
 // The template's built-in categories, read once so they stay on offer even
 // before a Grocy group of that name exists (saving one creates it).
@@ -350,56 +354,383 @@ function fillEditCategories(groupNames) {
     + names.map(n => `<option value="${PR.esc(n)}">${PR.esc(n)}</option>`).join('');
 }
 
-function openEditModal(productId, locationId, bestBy) {
+function setEditError(msg) {
+  const el = document.getElementById('editModalErr');
+  if (!el) return;
+  if (!msg) { el.classList.add('d-none'); el.textContent = ''; return; }
+  el.textContent = msg;
+  el.classList.remove('d-none');
+}
+
+function populateEditUnits(units, currentUnit) {
+  const sel = document.getElementById('editUnit');
+  const customEl = document.getElementById('editUnitCustom');
+  if (!sel) return;
+  const seen = new Map();
+  (units || []).forEach(u => {
+    const nm = String(u.name || '').trim();
+    if (nm && !seen.has(nm.toLowerCase())) seen.set(nm.toLowerCase(), nm);
+  });
+  const cur = String(currentUnit || '').trim();
+  if (cur && !seen.has(cur.toLowerCase())) seen.set(cur.toLowerCase(), cur);
+  if (!seen.size) seen.set('unit', 'Unit');
+  const sorted = [...seen.values()].sort((a, b) => a.localeCompare(b));
+  sel.innerHTML = sorted.map(n => `<option value="${PR.esc(n)}">${PR.esc(n)}</option>`).join('')
+    + '<option value="__custom__">+ Custom unit…</option>';
+  const matched = sorted.find(n => n.toLowerCase() === cur.toLowerCase());
+  sel.value = matched || sorted[0];
+  if (customEl) {
+    customEl.value = '';
+    customEl.classList.add('d-none');
+  }
+}
+
+function editUnitChanged(val) {
+  const customEl = document.getElementById('editUnitCustom');
+  if (!customEl) return;
+  const isCustom = val === '__custom__';
+  customEl.classList.toggle('d-none', !isCustom);
+  if (isCustom) customEl.focus();
+  updateEditEntriesTotal();
+}
+
+function resolvedEditUnitName() {
+  const sel = document.getElementById('editUnit');
+  const customEl = document.getElementById('editUnitCustom');
+  if (!sel) return 'Unit';
+  if (sel.value === '__custom__') {
+    return (customEl && customEl.value.trim()) || 'Unit';
+  }
+  return sel.value || 'Unit';
+}
+
+function updateEditEntriesTotal() {
+  const el = document.getElementById('editEntriesTotal');
+  const addLbl = document.getElementById('editAddEntryLabel');
+  const uName = resolvedEditUnitName();
+  if (addLbl) addLbl.textContent = `Add another ${uName}`;
+  if (!el) return;
+  const total = editEntries.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const unitObj = editUnitsList.find(u => String(u.name || '').toLowerCase() === uName.toLowerCase());
+  const plural = unitObj ? (unitObj.name_plural || uName) : (uName.endsWith('s') ? uName : uName + 's');
+  const lbl = Number(amountText(total)) === 1 ? uName : plural;
+  el.textContent = `${amountText(total)} ${lbl} total`;
+}
+
+function renderEditEntries() {
+  const listEl = document.getElementById('editEntriesList');
+  if (!listEl) return;
+  updateEditEntriesTotal();
+  if (!editEntries.length) {
+    listEl.innerHTML = '<div class="text-secondary small text-center py-2">No open stock entries.</div>';
+    return;
+  }
+
+  const focusLoc = editTarget && editTarget.locationId ? Number(editTarget.locationId) : null;
+  const focusBbd = editTarget && editTarget.fromBestBy ? String(editTarget.fromBestBy) : null;
+  const distinctLocs = new Set(editEntries.map(e => e.location_name).filter(Boolean));
+  const showLocOnAll = distinctLocs.size > 1;
+
+  listEl.innerHTML = editEntries.map((e, idx) => {
+    const isNew = e.id == null;
+    const normBbd = e.best_before_date || 'none';
+    const isFocused = !isNew && focusLoc && focusBbd
+      && Number(e.location_id || 0) === focusLoc && normBbd === focusBbd;
+    const amt = Number(e.amount) || 0;
+
+    const metaBits = [];
+    if (showLocOnAll && e.location_name) {
+      metaBits.push(`<span class="text-secondary"><i class="bi bi-geo-alt me-1"></i>${PR.esc(e.location_name)}</span>`);
+    }
+    if (e.open) {
+      metaBits.push('<span class="badge text-bg-info text-dark">Opened</span>');
+    }
+    if (isNew) {
+      metaBits.push('<span class="badge text-bg-primary">New</span>');
+    }
+    const metaHtml = metaBits.length
+      ? `<div class="d-flex align-items-center justify-content-between gap-2 mb-2 small">`
+        + `<div class="d-flex align-items-center gap-2 flex-wrap">${metaBits.join('')}</div>`
+        + (isNew
+          ? `<button type="button" class="btn btn-sm btn-link text-secondary p-0 px-1" data-on-click="editEntryRemoveNew(${idx})" title="Remove" aria-label="Remove new entry"><i class="bi bi-x-lg"></i></button>`
+          : '')
+        + `</div>`
+      : '';
+
+    return `<div class="inv-edit-entry-row${isFocused ? ' inv-edit-entry-focus' : ''}" data-edit-idx="${idx}">`
+      + metaHtml
+      + `<div class="inv-edit-entry-controls">`
+      + `<div class="input-group input-group-sm inv-edit-amt-group">`
+      + `<button type="button" class="btn btn-outline-secondary" data-on-click="editEntryStepAmount(${idx}, -1)" aria-label="Decrease quantity"><i class="bi bi-dash-lg"></i></button>`
+      + `<input type="number" class="form-control text-center" min="0.1" step="any" inputmode="decimal" value="${amountText(amt)}" aria-label="Quantity" data-on-input="editEntryAmountInput(${idx}, this.value)">`
+      + `<button type="button" class="btn btn-outline-secondary" data-on-click="editEntryStepAmount(${idx}, 1)" aria-label="Increase quantity"><i class="bi bi-plus-lg"></i></button>`
+      + `</div>`
+      + `<div class="input-group input-group-sm inv-edit-date-group">`
+      + `<input type="text" class="form-control font-monospace" id="editEntryDateText-${idx}" value="${PR.esc(e.best_before_date || '')}" placeholder="YYYY-MM-DD" autocomplete="off" aria-label="Best by date" data-on-change="editEntryDateTextChange(${idx}, this)">`
+      + `<span class="btn btn-outline-secondary inv-date-picker-btn" title="Pick from calendar">`
+      + `<i class="bi bi-calendar3" aria-hidden="true"></i>`
+      + `<input type="date" class="inv-date-native-overlay" id="editEntryDateNative-${idx}" value="${PR.esc(e.best_before_date || '')}" aria-label="Pick best by date from calendar" data-on-change="editEntryDatePickerChange(${idx}, this.value)">`
+      + `</span>`
+      + `</div>`
+      + `</div>`
+      + `</div>`;
+  }).join('');
+}
+
+function editEntryStepAmount(idx, delta) {
+  const e = editEntries[idx];
+  if (!e) return;
+  const cur = Number(e.amount) || 1;
+  const next = Math.max(0.5, Math.round((cur + delta) * 100) / 100);
+  e.amount = next >= 1 ? Math.round(next * 100) / 100 : next;
+  renderEditEntries();
+}
+
+function editEntryAmountInput(idx, val) {
+  const e = editEntries[idx];
+  if (!e) return;
+  const parsed = parseFloat(val);
+  if (!Number.isFinite(parsed) || parsed <= 0) return;
+  e.amount = parsed;
+  updateEditEntriesTotal();
+}
+
+function editEntryDateChange(idx, val) {
+  const e = editEntries[idx];
+  if (!e) return;
+  e.best_before_date = String(val || '').trim();
+}
+
+function editEntryDateTextChange(idx, inputEl) {
+  const e = editEntries[idx];
+  if (!e || !inputEl) return;
+  const raw = String(inputEl.value || '').trim();
+  if (!raw) {
+    e.best_before_date = '';
+    const nativeEl = document.getElementById(`editEntryDateNative-${idx}`);
+    if (nativeEl) nativeEl.value = '';
+    inputEl.classList.remove('is-invalid');
+    return;
+  }
+  const iso = parsePastedIsoDate(raw);
+  if (!iso) {
+    inputEl.classList.add('is-invalid');
+    return;
+  }
+  inputEl.classList.remove('is-invalid');
+  inputEl.value = iso;
+  e.best_before_date = iso;
+  const nativeEl = document.getElementById(`editEntryDateNative-${idx}`);
+  if (nativeEl) nativeEl.value = iso;
+}
+
+function editEntryDatePickerChange(idx, val) {
+  const e = editEntries[idx];
+  if (!e) return;
+  const iso = String(val || '').trim();
+  e.best_before_date = iso;
+  const textEl = document.getElementById(`editEntryDateText-${idx}`);
+  if (textEl) {
+    textEl.value = iso;
+    textEl.classList.remove('is-invalid');
+  }
+}
+
+function editEntryAdd() {
+  const ref = editEntries[editEntries.length - 1] || null;
+  const locId = (ref && ref.location_id) || (editTarget && editTarget.locationId) || null;
+  const locName = (ref && ref.location_name) || '';
+  const defaultBbd = (editTarget && editTarget.defaultNewBestBy) || '';
+  editEntries.push({
+    clientKey: 'n-' + (++editEntrySeq),
+    id: null,
+    amount: 1,
+    best_before_date: defaultBbd,
+    location_id: locId,
+    location_name: locName,
+    open: false,
+    purchased_date: localTodayIso(),
+  });
+  renderEditEntries();
+}
+
+function editEntryRemoveNew(idx) {
+  const e = editEntries[idx];
+  if (!e || e.id != null) return;
+  editEntries.splice(idx, 1);
+  renderEditEntries();
+}
+
+async function openEditModal(productId, locationId, bestBy) {
   const item = itemsByRow.get(rowId(productId, locationId, bestBy));
   if (!item) return;
-  // A changed date only reaches the row's own stock when that stock has one
-  // best-by date in one place: a row of one date, or a place that holds a
-  // single date. A row listing several dates still sets all of the product's.
+  setEditError('');
   const oneDate = !(item.best_by_dates && item.best_by_dates.length > 1);
   const scope = bestBy || (locationId && oneDate ? (item.best_before_date || 'none') : null);
-  // A row of one best-by date says which date the window is for.
-  document.getElementById('editModalName').textContent =
-    bestBy ? `${item.name}, ${bestByWords(bestBy)}` : item.name;
-  document.getElementById('editBestByHelp').textContent =
-    scope ? 'Changes the best-by date of just these items.' : EDIT_DATE_HELP;
+
+  document.getElementById('editModalName').textContent = item.name;
+  const nameInput = document.getElementById('editName');
+  if (nameInput) nameInput.value = item.name || '';
 
   const catSel = document.getElementById('editCategory');
   catSel.value = item.category || '';
   if (!catSel.value && item.category) {
-    // category exists but wasn't in the list, so add a temporary option
     const opt = new Option(item.category, item.category, true, true);
     catSel.add(opt);
   }
 
-  // Remembered as shown, so Save can tell whether the date was changed.
+  populateEditUnits(editUnitsList, item.unit || 'Unit');
+
   const dateInput = document.getElementById('editBestBy');
   dateInput.value = item.best_before_date || '';
-  editTarget = { productId, locationId, fromBestBy: scope, shownBestBy: dateInput.value };
-  new bootstrap.Modal(document.getElementById('editModal')).show();
+  document.getElementById('editBestByHelp').textContent =
+    scope ? 'Changes the best-by date of just these items.' : EDIT_DATE_HELP;
+
+  const entriesSec = document.getElementById('editEntriesSection');
+  const entriesList = document.getElementById('editEntriesList');
+  const fallbackWrap = document.getElementById('editFallbackDateWrap');
+  const totalBadge = document.getElementById('editEntriesTotal');
+  if (entriesSec) entriesSec.classList.remove('d-none');
+  if (fallbackWrap) fallbackWrap.classList.add('d-none');
+  if (totalBadge) totalBadge.textContent = '';
+  if (entriesList) {
+    entriesList.innerHTML = '<div class="text-secondary small text-center py-2">'
+      + '<span class="spinner-border spinner-border-sm me-2"></span>Loading stock entries…</div>';
+  }
+
+  editEntries = [];
+  editTarget = {
+    productId,
+    locationId,
+    fromBestBy: scope,
+    shownBestBy: dateInput.value,
+    origName: item.name || '',
+    origUnit: item.unit || 'Unit',
+    origCategory: item.category || '',
+    entriesLoaded: false,
+  };
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('editModal')).show();
+
+  const seq = ++editDetailsSeq;
+  try {
+    const r = await fetch(`inventory/product/${productId}/details`);
+    if (seq !== editDetailsSeq || !editTarget || editTarget.productId !== productId) return;
+    if (!r.ok) throw new Error(await prErrText(r));
+    const d = await r.json();
+    if (seq !== editDetailsSeq || !editTarget || editTarget.productId !== productId) return;
+
+    editUnitsList = d.units || [];
+    if (nameInput && d.name) {
+      nameInput.value = d.name;
+      editTarget.origName = d.name;
+    }
+    if (d.category) {
+      catSel.value = d.category;
+      if (!catSel.value) catSel.add(new Option(d.category, d.category, true, true));
+      editTarget.origCategory = d.category;
+    }
+    populateEditUnits(editUnitsList, d.unit || editTarget.origUnit);
+    editTarget.origUnit = d.unit || editTarget.origUnit;
+    editTarget.defaultNewBestBy = d.default_new_best_before_date || '';
+
+    editEntries = (d.entries || []).map(e => ({
+      clientKey: 'e-' + (++editEntrySeq),
+      id: e.id,
+      amount: Number(e.amount) || 1,
+      best_before_date: e.best_before_date || '',
+      location_id: e.location_id || null,
+      location_name: e.location_name || '',
+      open: !!e.open,
+      purchased_date: e.purchased_date || '',
+      parentKey: null,
+    }));
+    editTarget.entriesLoaded = true;
+    renderEditEntries();
+  } catch (_) {
+    if (seq !== editDetailsSeq) return;
+    // Degrade cleanly to the single date input if details cannot be fetched
+    if (entriesSec) entriesSec.classList.add('d-none');
+    if (fallbackWrap) fallbackWrap.classList.remove('d-none');
+  }
 }
 
 async function saveEdit() {
-  // The row this Save is for. The window can be opened on another row while
-  // the list reloads after this one, so only this row's target is let go.
   const target = editTarget;
   if (target == null) return;
+  setEditError('');
+
+  const nameInput = document.getElementById('editName');
+  const newName = nameInput ? nameInput.value.trim() : '';
+  if (nameInput && !newName) {
+    setEditError('Item name cannot be empty.');
+    nameInput.focus();
+    return;
+  }
+
+  const unitSel = document.getElementById('editUnit');
+  const unitCustom = document.getElementById('editUnitCustom');
+  let newUnit = unitSel ? unitSel.value : '';
+  if (newUnit === '__custom__') {
+    newUnit = unitCustom ? unitCustom.value.trim() : '';
+    if (!newUnit) {
+      setEditError('Enter a custom unit name (e.g. Carton, Can, Bottle).');
+      if (unitCustom) unitCustom.focus();
+      return;
+    }
+  }
+
   const btn = document.getElementById('editSaveBtn');
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving…';
 
   const category = document.getElementById('editCategory').value || null;
-  // A best-by date is written onto every stock entry of the product, so it is
-  // sent only when it was changed, and null leaves every date as it is. The
-  // pre-filled one, re-sent with a category change, wiped out all the others.
-  const picked = document.getElementById('editBestBy').value;
-  const bestBy = picked !== target.shownBestBy ? (picked || null) : null;
-  const body = { category, best_before_date: bestBy };
-  // On a row whose stock has one best-by date in one place, the date changes
-  // for that stock only, so the product's other places keep their dates.
-  if (target.fromBestBy) {
-    body.from_location_id = target.locationId;
-    body.from_best_before_date = target.fromBestBy;
+  const body = {};
+  if (newName && newName !== target.origName) body.name = newName;
+  if (newUnit && newUnit.toLowerCase() !== String(target.origUnit || '').toLowerCase()) {
+    body.unit = newUnit;
+  }
+  if (category) body.category = category;
+
+  if (target.entriesLoaded) {
+    // Sync any typed dates in case Save was clicked before blur
+    for (let i = 0; i < editEntries.length; i++) {
+      const textEl = document.getElementById(`editEntryDateText-${i}`);
+      if (textEl) {
+        const raw = textEl.value.trim();
+        if (!raw) {
+          editEntries[i].best_before_date = '';
+          textEl.classList.remove('is-invalid');
+        } else {
+          const iso = parsePastedIsoDate(raw);
+          if (!iso) {
+            textEl.classList.add('is-invalid');
+            setEditError(`"${raw}" is not a valid date (use YYYY-MM-DD or MM/DD/YYYY).`);
+            textEl.focus();
+            btn.disabled = false;
+            btn.innerHTML = '<i class="bi bi-check2 me-1"></i>Save';
+            return;
+          }
+          textEl.classList.remove('is-invalid');
+          textEl.value = iso;
+          editEntries[i].best_before_date = iso;
+        }
+      }
+    }
+    body.entries = editEntries.map(e => ({
+      id: e.id,
+      amount: Number(e.amount) || 1,
+      best_before_date: e.best_before_date || '',
+      location_id: e.location_id || null,
+      purchased_date: e.purchased_date || null,
+    }));
+  } else {
+    const picked = document.getElementById('editBestBy').value;
+    const bestBy = picked !== target.shownBestBy ? (picked || null) : null;
+    body.best_before_date = bestBy;
+    if (target.fromBestBy) {
+      body.from_location_id = target.locationId;
+      body.from_best_before_date = target.fromBestBy;
+    }
   }
 
   try {
@@ -413,9 +744,8 @@ async function saveEdit() {
     if (editTarget === target) editTarget = null;
     showToast('✓ Item updated');
     await loadDashboard();
-  } catch(e) {
-    // The window stays open with its row, so Save can simply be tried again,
-    // unless that row is stale: then it closes on the fresh list.
+  } catch (e) {
+    setEditError(e.message || 'Save failed.');
     showToast(`Save failed: ${e.message}`, true);
     if (rowIsStale(e, target.fromBestBy)) {
       bootstrap.Modal.getInstance(document.getElementById('editModal')).hide();
@@ -1087,6 +1417,63 @@ function restoreCollapsed() {
 // Panel headers and move buttons carry their bucket id as data, never as code
 // spliced into an inline handler.
 // The headers are buttons for the keyboard too: Enter or Space toggles one.
+// Allow copying/pasting a full YYYY-MM-DD (or MM/DD/YYYY) date on native date
+// inputs inside #editModal instead of only one segment (MM / DD / YYYY) at a time.
+function parsePastedIsoDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (m) {
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/);
+  if (m) {
+    const mo = Number(m[1]), d = Number(m[2]);
+    let y = Number(m[3]);
+    if (y < 100) y += 2000;
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && y >= 2000 && y <= 2100) {
+      return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    if (y >= 2000 && y <= 2100) {
+      return `${y}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+    }
+  }
+  return null;
+}
+
+document.addEventListener('copy', function (ev) {
+  const el = ev.target;
+  if (!el || el.tagName !== 'INPUT' || el.type !== 'date') return;
+  if (!el.closest('#editModal') || !el.value) return;
+  if (ev.clipboardData) {
+    ev.preventDefault();
+    ev.clipboardData.setData('text/plain', el.value);
+  }
+});
+
+document.addEventListener('paste', function (ev) {
+  const el = ev.target;
+  if (!el || el.tagName !== 'INPUT' || el.type !== 'date') return;
+  if (!el.closest('#editModal') || !ev.clipboardData) return;
+  const iso = parsePastedIsoDate(ev.clipboardData.getData('text/plain'));
+  if (!iso) return;
+  ev.preventDefault();
+  el.value = iso;
+  const row = el.closest('[data-edit-idx]');
+  if (row) {
+    editEntryDateChange(parseInt(row.dataset.editIdx, 10), iso);
+  } else {
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+});
+
 document.addEventListener('keydown', function (ev) {
   if (ev.key !== 'Enter' && ev.key !== ' ') return;
   const header = ev.target.closest('[data-toggle-panel]');

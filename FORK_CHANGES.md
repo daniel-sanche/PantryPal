@@ -4,6 +4,29 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Upgraded Inventory Edit Modal (Name, Unit, Category, Per-Lot Quantities & Split Expiry Dates)
+
+### Summary
+Upgraded the `/ui/inventory` Edit modal so you can edit an item's **Name**, **Unit type** (including custom units), **Category**, and **every individual stock entry's quantity and expiry date** in one spacious, touch-friendly dialog—including a **Split 1** button to split a multi-unit lot onto separate expiry dates.
+
+### What Changed
+- **Backend (`service/app/services/grocy.py`, `service/app/routers/inventory.py`, `tests/data/route_families.json`)**:
+  - Added `GrocyClient.get_product_edit_details()` and `GET /inventory/product/{product_id}/details` (registered under `kitchen` in `route_families.json`) returning product metadata, all available Grocy quantity units, and every open stock entry across all dates & locations.
+  - Extended `GrocyClient.edit_product()` and `PATCH /inventory/edit/{product_id}` with optional `name` (with duplicate-name `409` guard and empty-name `400` guard), `unit` (updating `qu_id_stock` / `qu_id_purchase` via `ensure_quantity_unit()`), and `entries` (updating modified existing entries via `PUT /stock/entry/{id}` and adding split-off lots via `POST /stock/products/{id}/add` with `inventory-correction`), while staying 100% backwards-compatible with existing scoped single-date callers.
+- **Inventory Edit Modal UI (`service/app/templates/inventory.html`, `service/app/static/css/inventory-sim.css`, `service/app/static/js/pages/inventory.js`)**:
+  - Expanded `#editModal` (`modal-dialog-scrollable`) with **Name**, **Category**, **Unit** (existing Grocy units + **`+ Custom unit…`**), and a **Stock & expiry dates** list showing every open lot with touch-friendly `- / amount / +` steppers, plain selectable `YYYY-MM-DD` date text inputs paired with a native calendar picker button (so full dates can be visibly selected, copied, pasted, or picked), location & opened badges, and an **`+ Add another <Unit>`** button underneath that pre-fills the default expiration date (`default_new_best_before_date`) as if bought today.
+
+### Files Added / Modified
+- Added: `tests/test_inventory_edit_full.py`
+- Modified: `service/app/services/grocy.py`
+- Modified: `service/app/routers/inventory.py`
+- Modified: `service/app/templates/inventory.html`
+- Modified: `service/app/static/css/inventory-sim.css`
+- Modified: `service/app/static/js/pages/inventory.js`
+- Modified: `tests/data/route_families.json`
+
+---
+
 ## 2026-11-30 — Inline `[consumes]` Recipe Markup for Strict 0/1 Inventory Deduction & Meal Simulation
 
 ### Summary

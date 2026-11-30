@@ -22,7 +22,7 @@ router = APIRouter(prefix="/inventory", tags=["inventory"])
 # answers 409, and one whose stock is gone answers 404, both with nothing
 # changed. A row that no longer holds what the page showed answers 409 too.
 # They are caught before the catch-all, which would make them 500s.
-_ROW_STATUS = {"group": 409, "gone": 404, "changed": 409}
+_ROW_STATUS = {"group": 409, "gone": 404, "changed": 409, "bad_request": 400, "conflict": 409}
 
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -200,21 +200,92 @@ class MoveRequest(BaseModel):
     amount: float | None = None
 
 
+class EditEntryRequest(BaseModel):
+    id: int | None = None
+    amount: float
+    best_before_date: str | None = None  # YYYY-MM-DD or "" for no date
+    location_id: int | None = None
+    purchased_date: str | None = None
+
+
 class EditRequest(BaseModel):
+    name: str | None = None
+    unit: str | None = None
     category: str | None = None
     best_before_date: str | None = None  # YYYY-MM-DD or empty string to clear
+    entries: list[EditEntryRequest] | None = None
     # A per-date row's own place and best-by date (YYYY-MM-DD, or "none"),
     # both or neither: the new date then lands on that row's stock only.
     from_location_id: int | None = None
     from_best_before_date: str | None = None
 
 
+@router.get("/product/{product_id}/details")
+async def get_product_details(product_id: int, db: Session = Depends(get_db)):
+    """Return product metadata, available units, default best-by for a new unit
+    bought today, and every open stock entry for editing."""
+    from datetime import timedelta
+    from ..models.food import FoodCategory, StorageType
+    from ..storage_categories import classify_location
+
+    grocy = GrocyClient()
+    try:
+        details = await grocy.get_product_edit_details(product_id)
+    except GrocyError as e:
+        raise HTTPException(_ROW_STATUS.get(e.kind, 500), str(e))
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+    def _compute_default_bbd() -> str:
+        days = int(details.get("default_best_before_days") or 0)
+        if days > 0:
+            return (date.today() + timedelta(days=days)).isoformat()
+        loc_name = details.get("default_location_name") or (
+            details["entries"][0].get("location_name") if details.get("entries") else ""
+        )
+        storage_type = None
+        if loc_name:
+            bucket = classify_location(loc_name)
+            st_key = "dry" if bucket == "pantry" else bucket
+            if st_key in StorageType._value2member_map_:
+                storage_type = StorageType(st_key)
+        cat = None
+        cat_name = str(details.get("category") or "").strip().lower()
+        if cat_name:
+            for c in FoodCategory:
+                if c.value.lower() == cat_name:
+                    cat = c
+                    break
+        fi_kwargs: dict = {"name": details.get("name") or ""}
+        if cat is not None:
+            fi_kwargs["category"] = cat
+        if storage_type is not None:
+            fi_kwargs["storage_type"] = storage_type
+        fi = apply_defaults(
+            FoodItem(**fi_kwargs),
+            db,
+            infer_storage=(storage_type is None),
+            grocy_product_id=product_id,
+        )
+        return fi.best_by_date.isoformat() if fi.best_by_date else ""
+
+    details["default_new_best_before_date"] = await run_in_threadpool(_compute_default_bbd)
+    return details
+
+
 @router.patch("/edit/{product_id}")
 async def edit_item(product_id: int, body: EditRequest):
-    """Update category and/or best-by date for a product's stock entries."""
+    """Update product name, unit, category, and/or per-entry stock dates & amounts."""
     bbd = body.best_before_date if body.best_before_date else None
     scoped = body.from_location_id is not None or body.from_best_before_date is not None
-    if scoped:
+    if body.entries is not None:
+        for e in body.entries:
+            if not math.isfinite(e.amount) or e.amount <= 0:
+                raise HTTPException(422, "Each stock entry amount must be greater than 0.")
+            ebbd = (e.best_before_date or "").strip()
+            if ebbd and not _is_iso_date(ebbd):
+                raise HTTPException(422, "Each best_before_date must be a valid YYYY-MM-DD date.")
+    elif scoped:
         problem = ("from_best_before_date and from_location_id go together"
                    if body.from_best_before_date is None
                    else _best_by_scope_error(body.from_best_before_date,
@@ -228,12 +299,21 @@ async def edit_item(product_id: int, body: EditRequest):
             raise HTTPException(422, problem)
     grocy = GrocyClient()
     try:
+        extra: dict = {}
+        if body.name is not None:
+            extra["name"] = body.name
+        if body.unit is not None:
+            extra["unit"] = body.unit
+        if body.entries is not None:
+            extra["entries"] = [e.model_dump() for e in body.entries]
+            return await grocy.edit_product(product_id, body.category, None, **extra)
         if scoped:
             return await grocy.edit_product(
                 product_id, body.category, bbd,
                 from_location_id=body.from_location_id,
-                from_best_before_date=body.from_best_before_date)
-        return await grocy.edit_product(product_id, body.category, bbd)
+                from_best_before_date=body.from_best_before_date,
+                **extra)
+        return await grocy.edit_product(product_id, body.category, bbd, **extra)
     except GrocyError as e:
         raise HTTPException(_ROW_STATUS.get(e.kind, 500), str(e))
     except Exception as e:
