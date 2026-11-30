@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Shopping List: Pantry Pal{% endblock %}
 {% block content %}
+<link rel="stylesheet" href="static/css/shopping.css?v={{ app_version }}">
 
 <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mt-3 mb-3">
   <h1 class="h4 mb-0 pr-page-title"><i class="bi bi-cart me-2"></i>Shopping List</h1>
@@ -57,12 +58,16 @@
 
 <div class="row">
   <div class="col-lg-7 col-xl-6">
-    <form class="input-group mb-3" data-on-submit="addItem(event)">
-      <input type="text" class="form-control" id="new-item" placeholder="Add an item…"
-             list="new-item-suggestions" autocomplete="off" data-on-input="suggestItems(this.value)">
-      <datalist id="new-item-suggestions"></datalist>
-      <button class="btn btn-primary" type="submit" aria-label="Add this item to the list"><i class="bi bi-plus-lg"></i></button>
-    </form>
+    <div class="shopping-ac-wrap mb-3" id="new-item-wrap">
+      <form class="input-group" data-on-submit="addItem(event)">
+        <input type="text" class="form-control" id="new-item" placeholder="Add an item…"
+               autocomplete="off" role="combobox" aria-autocomplete="list"
+               aria-expanded="false" aria-controls="new-item-dropdown"
+               data-on-input="suggestItems(this.value)">
+        <button class="btn btn-primary" type="submit" aria-label="Add this item to the list"><i class="bi bi-plus-lg"></i></button>
+      </form>
+      <div id="new-item-dropdown" class="shopping-ac-menu list-group shadow d-none" role="listbox"></div>
+    </div>
 
     <div id="shopping-msg" class="alert alert-warning py-2 px-3 d-none" role="alert"></div>
 
@@ -71,8 +76,15 @@
     </div>
 
     {% if shopping_backend == 'grocy' %}
-    <div class="mt-2">
-      <button class="btn btn-sm btn-outline-secondary" data-on-click="clearDone()">
+    <div id="freeform-legend" class="small text-secondary mt-2 d-none">
+      <i class="bi bi-pencil-square text-warning me-1"></i>Not in your inventory database yet (still works fine — you can name/review it when recording).
+    </div>
+    <div class="d-flex flex-wrap gap-2 mt-2">
+      <button class="btn btn-sm btn-primary" id="record-done-btn" data-on-click="recordDone()"
+              title="Move checked items into Pending and clear them from this list">
+        <i class="bi bi-box-arrow-in-down me-1"></i>Record checked
+      </button>
+      <button class="btn btn-sm btn-outline-secondary" id="clear-done-btn" data-on-click="clearDone()">
         <i class="bi bi-check2-all me-1"></i>Clear checked
       </button>
     </div>

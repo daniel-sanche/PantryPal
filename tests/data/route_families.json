@@ -319,6 +319,7 @@
  "POST /mealie/shopping/add-items": "kitchen",
  "POST /mealie/shopping/clear-done": "kitchen",
  "POST /mealie/shopping/items": "kitchen",
+ "POST /mealie/shopping/record-done": "kitchen",
  "POST /mealie/suggest/add-missing": "kitchen",
  "POST /mealie/suggest/llm": "kitchen",
  "POST /mealie/use-it-up": "kitchen",

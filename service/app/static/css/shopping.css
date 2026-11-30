@@ -1,0 +1,42 @@
+/* Pantry Pal Shopping List enhancements */
+
+.shopping-ac-wrap {
+  position: relative;
+}
+
+.shopping-ac-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  z-index: 1050;
+  max-height: 280px;
+  overflow-y: auto;
+  border-radius: 0.5rem;
+}
+
+.shopping-ac-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 42px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.shopping-ac-item.active,
+.shopping-ac-item:focus {
+  background-color: var(--bs-primary);
+  border-color: var(--bs-primary);
+  color: #fff;
+}
+
+.shopping-ac-item.active .text-info,
+.shopping-ac-item:focus .text-info {
+  color: #fff !important;
+}
+
+.shopping-freeform-icon {
+  font-size: 0.85em;
+  vertical-align: -1px;
+}

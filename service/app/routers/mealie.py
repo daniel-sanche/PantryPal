@@ -2373,3 +2373,17 @@ async def clear_done_shopping(payload: ClearDonePayload = Body(default_factory=C
     except (GrocyError, ValueError) as e:
         raise HTTPException(502, str(e))
     return {"ok": True, "removed": removed}
+
+
+@router.post("/shopping/record-done")
+async def record_done_shopping(
+    payload: ClearDonePayload = Body(default_factory=ClearDonePayload),
+    db: Session = Depends(get_db),
+):
+    """Queue every checked-off shopping item into Pending and clear it from the list."""
+    if not _shopping_grocy():
+        raise HTTPException(400, "Recording checked items to Pending requires the Grocy shopping list.")
+    try:
+        return await shopping_source.grocy_record_done_to_pending(payload.list_id, db)
+    except (GrocyError, ValueError) as e:
+        raise HTTPException(502, str(e))

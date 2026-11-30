@@ -54,20 +54,45 @@ async function load(listId = '') {
         `<option value="${l.id}" ${l.id === currentListId ? 'selected' : ''}>${PR.esc(l.name)}</option>`).join('');
     }
 
+    const freeformLegend = document.getElementById('freeform-legend');
+    const updateDoneButtons = (checkedCount) => {
+      const recBtn = document.getElementById('record-done-btn');
+      const clrBtn = document.getElementById('clear-done-btn');
+      const suffix = checkedCount > 0 ? ` (${checkedCount})` : '';
+      if (recBtn) {
+        recBtn.disabled = checkedCount === 0;
+        recBtn.innerHTML = `<i class="bi bi-box-arrow-in-down me-1"></i>Record checked${suffix}`;
+      }
+      if (clrBtn) {
+        clrBtn.disabled = checkedCount === 0;
+        clrBtn.innerHTML = `<i class="bi bi-check2-all me-1"></i>Clear checked${suffix}`;
+      }
+    };
+
     if (!data.items.length) {
       el.innerHTML = '<div class="text-secondary small p-2">Your shopping list is empty. Type an item above to add it,'
         + ' or pick Shopping list on the Manage page and scan what you are running low on.</div>';
+      if (freeformLegend) freeformLegend.classList.add('d-none');
+      updateDoneButtons(0);
       return;
     }
+    let hasFreeform = false;
+    let checkedCount = 0;
     el.innerHTML = data.items.map(i => {
       const label = i.display || ((i.quantity && i.quantity !== 1 ? i.quantity + ' \xd7 ' : '') + (i.note || (i.food && i.food.name) || ''));
+      const isFreeform = SHOPPING_BACKEND === 'grocy' && i.in_db === false;
+      if (isFreeform) hasFreeform = true;
+      if (i.checked) checkedCount += 1;
+      const freeformBadge = isFreeform
+        ? '<i class="bi bi-pencil-square text-warning ms-2 shopping-freeform-icon" title="Not in your inventory database yet" aria-label="Not in inventory database"></i>'
+        : '';
       return `
       <div class="list-group-item d-flex align-items-center justify-content-between ${i.checked ? 'opacity-50' : ''}">
         <div class="form-check mb-0">
           <input class="form-check-input" type="checkbox" ${i.checked ? 'checked' : ''}
                  data-on-change="toggleItem('${i.id}', this.checked)" id="chk-${i.id}">
           <label class="form-check-label ${i.checked ? 'text-decoration-line-through' : ''}" for="chk-${i.id}">
-            ${PR.esc(label)}
+            ${PR.esc(label)}${freeformBadge}
           </label>
         </div>
         <button class="btn btn-sm btn-outline-danger btn-icon" data-on-click="removeItem('${i.id}')" title="Remove from the list"
@@ -76,6 +101,8 @@ async function load(listId = '') {
         </button>
       </div>`;
     }).join('');
+    if (freeformLegend) freeformLegend.classList.toggle('d-none', !hasFreeform);
+    updateDoneButtons(checkedCount);
   } catch (e) {
     el.innerHTML = `<div class="alert alert-danger">Could not load the shopping list. ${PR.esc(shoppingReason(e))}</div>`;
   }
@@ -85,11 +112,13 @@ async function load(listId = '') {
 // checkbox sprang back with no explanation and a typed item vanished. Now the
 // reason lands in its own slot above the list, and the box keeps what you
 // typed so you can just tap add again.
-function shoppingMsg(text) {
+function shoppingMsg(text, kind = 'warning', isHtml = false) {
   const el = document.getElementById('shopping-msg');
   if (!el) return;
   if (!text) { el.classList.add('d-none'); el.textContent = ''; return; }
-  el.textContent = text;
+  el.className = `alert alert-${kind} py-2 px-3`;
+  if (isHtml) el.innerHTML = text;
+  else el.textContent = text;
   el.classList.remove('d-none');
 }
 
@@ -120,6 +149,7 @@ async function removeItem(id) {
 
 async function addItem(ev) {
   ev.preventDefault();
+  closeSuggestions();
   const input = document.getElementById('new-item');
   const note = input.value.trim();
   if (!note) return;
@@ -137,25 +167,133 @@ async function addItem(ev) {
   load(currentListId);
 }
 
-// Typeahead for the add box: known product/food names from the list's backend.
-// Fail-soft: no suggestions just leaves a plain text box.
+// Interactive autocomplete dropdown for the add box: known product/food names
+// from the inventory DB. Works reliably on iPad Safari as well as desktop
+// keyboards (ArrowUp/ArrowDown/Enter/Escape). Fail-soft: no matches just leaves
+// free-form typing uninterrupted.
 let suggestTimer = null;
+let suggestReqSeq = 0;
+let currentSuggestions = [];
+let activeSuggestionIdx = -1;
+
+function closeSuggestions() {
+  clearTimeout(suggestTimer);
+  currentSuggestions = [];
+  activeSuggestionIdx = -1;
+  const menu = document.getElementById('new-item-dropdown');
+  const input = document.getElementById('new-item');
+  if (menu) { menu.classList.add('d-none'); menu.innerHTML = ''; }
+  if (input) input.setAttribute('aria-expanded', 'false');
+}
+
+function renderSuggestions() {
+  const menu = document.getElementById('new-item-dropdown');
+  const input = document.getElementById('new-item');
+  if (!menu || !input) return;
+  if (!currentSuggestions.length) {
+    menu.classList.add('d-none');
+    menu.innerHTML = '';
+    input.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  menu.innerHTML = currentSuggestions.map((name, idx) => `
+    <button type="button" role="option" aria-selected="${idx === activeSuggestionIdx ? 'true' : 'false'}"
+            class="list-group-item list-group-item-action shopping-ac-item ${idx === activeSuggestionIdx ? 'active' : ''}"
+            data-on-click="pickSuggestion(${PR.escAttrJs(name)})">
+      <i class="bi bi-box-seam text-info flex-shrink-0" aria-hidden="true"></i>
+      <span class="text-truncate">${PR.esc(name)}</span>
+    </button>`).join('');
+  menu.classList.remove('d-none');
+  input.setAttribute('aria-expanded', 'true');
+}
+
+function pickSuggestion(name) {
+  const input = document.getElementById('new-item');
+  if (input) {
+    input.value = name;
+    input.focus();
+  }
+  closeSuggestions();
+}
+
 function suggestItems(q) {
   clearTimeout(suggestTimer);
   q = (q || '').trim();
-  if (q.length < 2) return;
+  if (!q) { closeSuggestions(); return; }
+  const seq = ++suggestReqSeq;
   suggestTimer = setTimeout(async () => {
     try {
-      const r = await fetch('mealie/foods/suggest?q=' + encodeURIComponent(q));
-      if (!r.ok) return;
+      const r = await fetch('mealie/foods/suggest?limit=10&q=' + encodeURIComponent(q));
+      if (!r.ok || seq !== suggestReqSeq) return;
       const d = await r.json();
-      document.getElementById('new-item-suggestions').innerHTML =
-        (d.suggestions || []).map(n => `<option value="${PR.esc(n)}">`).join('');
+      if (seq !== suggestReqSeq) return;
+      currentSuggestions = (d.suggestions || []).filter(Boolean);
+      activeSuggestionIdx = -1;
+      renderSuggestions();
     } catch (_) {}
-  }, 250);
+  }, 120);
 }
 
-// Grocy list only: clearing checked items and restock suggestions.
+(function bindShoppingAutocomplete() {
+  const input = document.getElementById('new-item');
+  const wrap = document.getElementById('new-item-wrap');
+  if (input) {
+    input.addEventListener('keydown', (e) => {
+      if (!currentSuggestions.length) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        activeSuggestionIdx = (activeSuggestionIdx + 1) % currentSuggestions.length;
+        renderSuggestions();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        activeSuggestionIdx = (activeSuggestionIdx <= 0 ? currentSuggestions.length : activeSuggestionIdx) - 1;
+        renderSuggestions();
+      } else if (e.key === 'Enter' && activeSuggestionIdx >= 0) {
+        e.preventDefault();
+        pickSuggestion(currentSuggestions[activeSuggestionIdx]);
+      } else if (e.key === 'Escape') {
+        closeSuggestions();
+      }
+    });
+  }
+  document.addEventListener('click', (e) => {
+    if (wrap && !wrap.contains(e.target)) closeSuggestions();
+  });
+})();
+
+// Grocy list only: recording checked items into Pending, clearing checked items,
+// and restock suggestions.
+async function recordDone() {
+  const btn = document.getElementById('record-done-btn');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Recording…';
+  }
+  try {
+    const r = await fetch('mealie/shopping/record-done', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({list_id: String(currentListId || '')}),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+    const n = Number(d.recorded || 0);
+    if (n === 0) {
+      shoppingMsg('Check off the items you bought first, then tap Record checked.', 'info');
+    } else {
+      const noun = n === 1 ? '1 item' : `${n} items`;
+      shoppingMsg(
+        `<i class="bi bi-check-circle me-1"></i>Recorded <strong>${PR.esc(noun)}</strong> to Pending.`
+        + ' <a href="ui/pending" class="alert-link ms-2">Review Pending &rarr;</a>',
+        'success',
+        true,
+      );
+    }
+  } catch (e) {
+    shoppingMsg('Could not record checked items. ' + shoppingReason(e));
+  }
+  await load(currentListId);
+}
+
 async function clearDone() {
   try {
     const r = await fetch('mealie/shopping/clear-done', {

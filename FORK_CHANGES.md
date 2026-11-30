@@ -4,6 +4,32 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-29 — Shopping List Autocomplete, Free-Form Indicators & Record Checked
+
+### Summary
+Upgraded `/ui/shopping` with an iPad-friendly interactive inventory DB autocomplete dropdown, a non-blocking icon highlighting free-form entries not yet in your inventory database, and a **Record checked** button beside **Clear checked** that moves checked shopping items into Pending (pre-filled with Grocy product defaults when matched) and clears them from the list.
+
+### What Changed
+- **Backend (`service/app/services/shopping_source.py`, `service/app/routers/mealie.py`)**:
+  - Added `in_db` to `grocy_item_wire()` (true when linked by `product_id` or case-insensitive match to an existing Grocy product name) so the UI can flag unmapped free-form entries without enforcing DB matches.
+  - Added `grocy_record_done_to_pending()` and `POST /mealie/shopping/record-done`: queues every checked-off shopping item into `PendingItem` (`source="shopping"`)—carrying `grocy_product_id`, unit, default location, category, storage type, and default best-by days for matched Grocy products, and applying category/expiry defaults for free-form items—commits them to Pending first, then deletes them from the Grocy shopping list.
+  - Registered `POST /mealie/shopping/record-done` in `tests/data/route_families.json`.
+- **Shopping UI (`service/app/templates/shopping.html`, `service/app/static/css/shopping.css`, `service/app/static/js/pages/shopping.js`)**:
+  - Replaced `<datalist>` with a custom touch- & keyboard-accessible dropdown (`#new-item-dropdown`) querying `GET /mealie/foods/suggest` from the first character (120ms debounce, `ArrowUp`/`ArrowDown`/`Enter`/`Escape`, tap-to-pick).
+  - Flagged free-form entries (`in_db === false`) with a `bi-pencil-square` warning icon and a compact legend shown only when free-form items are present.
+  - Added **Record checked** beside **Clear checked** (both showing live checked counts and disabled when nothing is checked) with a success banner linking directly to **Review Pending**.
+
+### Files Added / Modified
+- Added: `service/app/static/css/shopping.css`
+- Added: `tests/test_shopping_improvements.py`
+- Modified: `service/app/services/shopping_source.py`
+- Modified: `service/app/routers/mealie.py`
+- Modified: `service/app/templates/shopping.html`
+- Modified: `service/app/static/js/pages/shopping.js`
+- Modified: `tests/data/route_families.json`
+
+---
+
 ## 2026-11-29 — Rename App UI Branding to "Pantry Pal"
 
 ### Summary

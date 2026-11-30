@@ -65,7 +65,7 @@ def shopping_available() -> bool:
 
 # ── Grocy rows in the Mealie wire shape ──────────────────────────────────────
 
-def grocy_item_wire(row: dict) -> dict:
+def grocy_item_wire(row: dict, known_names: set[str] | None = None) -> dict:
     """One Grocy shopping_list row as a Mealie listItems entry. Pure.
 
     The Shopping page, the deck quick-check keys, and the HA summary all read
@@ -73,6 +73,10 @@ def grocy_item_wire(row: dict) -> dict:
     Grocy row is translated once here and every caller stays unchanged. A row
     linked to a Grocy product surfaces the product name as the food, exactly
     like a structured Mealie item.
+
+    ``in_db`` reports whether the entry maps to an existing Grocy product
+    (either via ``product_id`` or a case-insensitive match against
+    ``known_names``), so the Shopping UI can gently flag free-form entries.
     """
     note = str(row.get("note") or "").strip()
     product = str(row.get("product_name") or "").strip()
@@ -88,6 +92,8 @@ def grocy_item_wire(row: dict) -> dict:
         display = f"{int_qty} x {label}" if label else ""
     else:
         display = label
+    has_pid = bool(row.get("product_id"))
+    in_db = bool(has_pid or product or (known_names and label.lower() in known_names))
     return {
         "id": row.get("id"),
         "note": note or product,
@@ -95,6 +101,7 @@ def grocy_item_wire(row: dict) -> dict:
         "quantity": quantity,
         "checked": bool(int(row.get("done") or 0)),
         "food": {"name": product} if product else None,
+        "in_db": in_db,
     }
 
 
@@ -121,8 +128,213 @@ async def grocy_get_shopping(list_id: str = "") -> dict:
                     None) or next((l for l in wire_lists
                                    if l["id"] == str(default_id)), wire_lists[0])
     rows = await g.get_shopping_items(int(selected["id"]))
-    items = sort_items_wire([grocy_item_wire(r) for r in rows])
+    known_names: set[str] = set()
+    try:
+        products = await g.get_products()
+        known_names = {str(p.get("name") or "").strip().lower()
+                       for p in products if p.get("name")}
+    except Exception:  # noqa: BLE001 - best-effort DB flag
+        known_names = set()
+    items = sort_items_wire([grocy_item_wire(r, known_names=known_names) for r in rows])
     return {"lists": wire_lists, "list": selected, "items": items}
+
+
+async def grocy_record_done_to_pending(list_id: str, db) -> dict:
+    """Move all checked-off Grocy shopping items into the Pending inbox and clear them.
+
+    Items matching an existing Grocy product (by product_id or case-insensitive
+    name) carry their Grocy product link, unit, default location, group category,
+    and default best-by days into Pending — the same shape a barcode scan produces.
+    Free-form items still land cleanly in Pending with category/expiry defaults so
+    the user can review and commit them from Scan or Pending.
+    """
+    from datetime import date, timedelta
+    from fastapi.concurrency import run_in_threadpool
+
+    from ..models.db_models import PendingItem
+    from ..models.food import FoodCategory, FoodItem, StorageType
+    from ..storage_categories import classify_location
+    from .defaults import apply_defaults
+    from .grocy import GrocyClient
+
+    g = GrocyClient()
+    lid = int(list_id) if str(list_id or "").strip() else await g.ensure_shopping_list()
+    rows = await g.get_shopping_items(lid)
+    done_rows = [r for r in rows if r.get("done")]
+    if not done_rows:
+        return {"ok": True, "recorded": 0, "cleared": 0, "items": []}
+
+    products = await g.get_products()
+    by_id: dict[int, dict] = {}
+    by_name: dict[str, dict] = {}
+    for p in products or []:
+        try:
+            pid = int(p["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        by_id[pid] = p
+        pname = str(p.get("name") or "").strip().lower()
+        if pname and pname not in by_name:
+            by_name[pname] = p
+
+    async def _safe_map(path: str) -> dict[int, str]:
+        try:
+            entries = await g._cached_list(path)
+        except Exception:  # noqa: BLE001
+            return {}
+        out: dict[int, str] = {}
+        for e in entries or []:
+            try:
+                out[int(e["id"])] = str(e.get("name") or "").strip()
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
+
+    units_by_id = await _safe_map("/objects/quantity_units")
+    locs_by_id = await _safe_map("/objects/locations")
+    groups_by_id = await _safe_map("/objects/product_groups")
+
+    prepared: list[tuple[int, dict]] = []
+    for row in done_rows:
+        row_id = int(row["id"])
+        note = str(row.get("note") or "").strip()
+        product_name = str(row.get("product_name") or "").strip()
+        try:
+            qty = float(row.get("amount") or 1.0)
+            if qty <= 0:
+                qty = 1.0
+        except (TypeError, ValueError):
+            qty = 1.0
+
+        prod = None
+        raw_pid = row.get("product_id")
+        if raw_pid:
+            try:
+                prod = by_id.get(int(raw_pid))
+            except (TypeError, ValueError):
+                prod = None
+        if prod is None:
+            lookup_key = (note or product_name).lower()
+            if lookup_key:
+                prod = by_name.get(lookup_key)
+
+        name = (str(prod.get("name") or "").strip() if prod else "") or note or product_name
+        if not name:
+            continue
+
+        unit = "item"
+        grocy_product_id = None
+        grocy_location_id = None
+        grocy_location = None
+        cat = None
+        storage = None
+        best_by_date = None
+        best_by_source = None
+
+        if prod is not None:
+            grocy_product_id = int(prod["id"])
+            try:
+                qu_id = int(prod["qu_id_stock"]) if prod.get("qu_id_stock") else None
+            except (TypeError, ValueError):
+                qu_id = None
+            if qu_id and units_by_id.get(qu_id):
+                unit = units_by_id[qu_id]
+            try:
+                loc_id = int(prod["location_id"]) if prod.get("location_id") else None
+            except (TypeError, ValueError):
+                loc_id = None
+            if loc_id:
+                grocy_location_id = loc_id
+                loc_name = locs_by_id.get(loc_id) or ""
+                if loc_name:
+                    grocy_location = loc_name
+                    bucket = classify_location(loc_name)
+                    bucket = "dry" if bucket == "pantry" else bucket
+                    if bucket in StorageType._value2member_map_:
+                        storage = StorageType(bucket)
+            try:
+                grp_id = int(prod["product_group_id"]) if prod.get("product_group_id") else None
+            except (TypeError, ValueError):
+                grp_id = None
+            if grp_id and groups_by_id.get(grp_id):
+                gname = groups_by_id[grp_id].lower()
+                for c in FoodCategory:
+                    if c.value.lower() == gname:
+                        cat = c
+                        break
+            try:
+                days = int(prod.get("default_best_before_days") or 0)
+            except (TypeError, ValueError):
+                days = 0
+            if days > 0:
+                best_by_date = date.today() + timedelta(days=days)
+                best_by_source = "default"
+
+        prepared.append((row_id, {
+            "name": name,
+            "quantity": qty,
+            "unit": unit,
+            "category": cat,
+            "storage_type": storage,
+            "best_by_date": best_by_date,
+            "best_by_source": best_by_source,
+            "grocy_product_id": grocy_product_id,
+            "grocy_location_id": grocy_location_id,
+            "grocy_location": grocy_location,
+        }))
+
+    def _insert_pending() -> list[str]:
+        names: list[str] = []
+        for _row_id, info in prepared:
+            fi_kwargs = {
+                "name": info["name"],
+                "quantity": info["quantity"],
+                "unit": info["unit"],
+            }
+            if info["category"] is not None:
+                fi_kwargs["category"] = info["category"]
+            if info["storage_type"] is not None:
+                fi_kwargs["storage_type"] = info["storage_type"]
+            if info["best_by_date"] is not None:
+                fi_kwargs["best_by_date"] = info["best_by_date"]
+                fi_kwargs["best_by_source"] = info["best_by_source"]
+            item = apply_defaults(
+                FoodItem(**fi_kwargs),
+                db,
+                grocy_product_id=info["grocy_product_id"],
+            )
+            db.add(PendingItem(
+                name=item.name,
+                quantity=item.quantity or 1.0,
+                unit=item.unit or "item",
+                category=item.category.value,
+                storage_type=item.storage_type.value,
+                best_by_date=item.best_by_date.isoformat() if item.best_by_date else None,
+                best_by_source=item.best_by_source,
+                grocy_product_id=info["grocy_product_id"],
+                grocy_location_id=info["grocy_location_id"],
+                grocy_location=info["grocy_location"],
+                lookup_failed=0,
+                enriching=0,
+                source="shopping",
+            ))
+            names.append(item.name)
+        db.commit()
+        return names
+
+    recorded_names = await run_in_threadpool(_insert_pending)
+
+    cleared = 0
+    for row_id, _info in prepared:
+        await g.delete_shopping_item(row_id)
+        cleared += 1
+
+    return {
+        "ok": True,
+        "recorded": len(recorded_names),
+        "cleared": cleared,
+        "items": recorded_names,
+    }
 
 
 async def grocy_add_item(list_id: str, note: str, quantity: float = 1.0) -> dict:
