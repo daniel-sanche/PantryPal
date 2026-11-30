@@ -19,8 +19,10 @@ from ..services.barcode import (
 )
 from ..services.defaults import (apply_defaults, propose_review_best_by,
                                  resolve_rule_days)
-from ..services.grocy import (GrocyClient, parse_grocycode, stock_has_product,
-                              stock_sniff_candidates)
+from ..services.grocy import (
+    GrocyClient, normalize_removal_reason, parse_grocycode,
+    removal_reason_params, stock_has_product, stock_sniff_candidates,
+)
 from ..services.label_render import prettify_date
 from ..services import (barcode_corrections, best_by_provenance, expiry_learning,
                         nutrition, scan_session, scanner_mode, shopping_source, upstream)
@@ -96,6 +98,19 @@ class ScanRequest(BaseModel):
     barcode: str
     quantity: float = 1.0
     source: str = "scanner"
+    reason: Optional[str] = None
+
+
+class UndoTransactionRequest(BaseModel):
+    transaction_id: str
+
+
+class ChangeRemoveReasonRequest(BaseModel):
+    transaction_id: str
+    product_id: int
+    quantity: float = 1.0
+    stock_id: Optional[str] = None
+    reason: str = "consumed"
 
 
 # -- Grocycode label scans (FoodAssistant-28f3) ------------------------------
@@ -122,6 +137,45 @@ def booking_best_by(booking) -> str:
         if isinstance(row, dict) and row.get("best_before_date"):
             return str(row["best_before_date"])[:10]
     return ""
+
+
+def booking_transaction_id(booking) -> str:
+    """The Grocy transaction_id out of a consume booking response, or "". Pure."""
+    rows = booking if isinstance(booking, list) else [booking]
+    for row in rows:
+        if isinstance(row, dict) and row.get("transaction_id"):
+            return str(row["transaction_id"]).strip()
+    return ""
+
+
+def booking_product_id(booking) -> Optional[int]:
+    """The product_id out of a Grocy consume booking response, or None. Pure."""
+    rows = booking if isinstance(booking, list) else [booking]
+    for row in rows:
+        if isinstance(row, dict) and row.get("product_id") not in (None, ""):
+            try:
+                return int(row["product_id"])
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def booking_stock_id(booking) -> str:
+    """The stock_id out of a Grocy consume booking response, or "". Pure."""
+    rows = booking if isinstance(booking, list) else [booking]
+    for row in rows:
+        if isinstance(row, dict) and row.get("stock_id"):
+            return str(row["stock_id"]).strip()
+    return ""
+
+
+def _removal_message(name: str, reason: str) -> str:
+    norm = normalize_removal_reason(reason)
+    if norm == "spoiled":
+        return f"Threw away {name}"
+    if norm == "deleted":
+        return f"Deleted {name}"
+    return f"Consumed {name}"
 
 
 def grocycode_reply_message(name: str, best_by: str = "") -> str:
@@ -209,7 +263,8 @@ async def _consume_grocycode(barcode: str, quantity: float):
             status_code=200,
         )
     best_by = booking_best_by(booking)
-    return {
+    tx_id = booking_transaction_id(booking)
+    out = {
         "status": "consumed",
         "barcode": barcode,
         "mode": mode,
@@ -217,8 +272,12 @@ async def _consume_grocycode(barcode: str, quantity: float):
         "stock_entry_id": stock_entry_id,
         "name": name,
         "best_by": best_by,
+        "reason": "consumed",
         "message": grocycode_reply_message(name, best_by),
     }
+    if tx_id:
+        out["transaction_id"] = tx_id
+    return out
 
 
 async def _consume_extras(barcode: str) -> dict:
@@ -345,6 +404,7 @@ class ConsumeLinkRequest(BaseModel):
     barcode: str
     product_id: int
     quantity: float = 1.0
+    reason: Optional[str] = None
 
 
 @router.post("/consume-link")
@@ -372,9 +432,16 @@ async def consume_link(body: ConsumeLinkRequest, request: Request):
                 break
     except Exception:  # noqa: BLE001 - the name is only for the reply
         pass
+    norm_reason = normalize_removal_reason(body.reason)
+    spoiled, tx_type = removal_reason_params(norm_reason)
+    consume_kw: dict = {}
+    if spoiled:
+        consume_kw["spoiled"] = True
+    if tx_type:
+        consume_kw["transaction_type"] = tx_type
     try:
         await grocy.ensure_product_barcode(body.product_id, barcode)
-        await grocy.consume_by_barcode(barcode, body.quantity)
+        booking = await grocy.consume_by_barcode(barcode, body.quantity, **consume_kw)
     except Exception as e:  # noqa: BLE001 - report it like a scan would
         return JSONResponse(
             {"status": "consume_failed", "barcode": barcode, "mode": "consume",
@@ -384,8 +451,16 @@ async def consume_link(body: ConsumeLinkRequest, request: Request):
     extras = await _consume_extras(barcode)
     if name:
         extras["name"] = name
-    return {"status": "consumed", "barcode": barcode, "mode": "consume",
-            "linked": name, **extras}
+    tx_id = booking_transaction_id(booking)
+    bk_sid = booking_stock_id(booking)
+    out = {"status": "consumed", "barcode": barcode, "mode": "consume",
+           "linked": name, "product_id": body.product_id, "reason": norm_reason,
+           **extras}
+    if tx_id:
+        out["transaction_id"] = tx_id
+    if bk_sid:
+        out["stock_id"] = bk_sid
+    return out
 
 
 @router.post("/scan")
@@ -465,10 +540,27 @@ async def scan_barcode(body: ScanRequest, request: Request, db: Session = Depend
         return {"mode": mode, **result}
     if mode == "consume":
         grocy = GrocyClient()
+        norm_reason = normalize_removal_reason(body.reason)
+        spoiled, tx_type = removal_reason_params(norm_reason)
+        consume_kw: dict = {}
+        if spoiled:
+            consume_kw["spoiled"] = True
+        if tx_type:
+            consume_kw["transaction_type"] = tx_type
         try:
-            await grocy.consume_by_barcode(barcode, body.quantity)
-            return {"status": "consumed", "barcode": barcode, "mode": mode,
-                    **await _consume_extras(barcode)}
+            booking = await grocy.consume_by_barcode(barcode, body.quantity, **consume_kw)
+            tx_id = booking_transaction_id(booking)
+            bk_pid = booking_product_id(booking)
+            bk_sid = booking_stock_id(booking)
+            out = {"status": "consumed", "barcode": barcode, "mode": mode,
+                   "reason": norm_reason, **await _consume_extras(barcode)}
+            if tx_id:
+                out["transaction_id"] = tx_id
+            if bk_pid is not None:
+                out["product_id"] = bk_pid
+            if bk_sid:
+                out["stock_id"] = bk_sid
+            return out
         except Exception as e:  # noqa: BLE001 - unknown barcode / no stock
             # An unreachable Grocy is an outage, not an unlinked barcode: say
             # the honest reason instead of blaming the scan
@@ -783,6 +875,7 @@ class ManualScanRequest(BaseModel):
     product_id: Optional[int] = None
     quantity: float = 1.0
     source: str = "manual"
+    reason: Optional[str] = None
 
 
 def _int_id(val) -> Optional[int]:
@@ -1069,8 +1162,15 @@ async def manual_scan_action(
             )
         pid = int(meta["product_id"])
         resolved_name = meta["name"]
+        norm_reason = normalize_removal_reason(body.reason)
+        spoiled, tx_type = removal_reason_params(norm_reason)
+        consume_kw: dict = {}
+        if spoiled:
+            consume_kw["spoiled"] = True
+        if tx_type:
+            consume_kw["transaction_type"] = tx_type
         try:
-            booking = await grocy.consume_stock(pid, qty)
+            booking = await grocy.consume_stock(pid, qty, **consume_kw)
         except Exception as e:  # noqa: BLE001
             from ..services.grocy import GrocyError
             if isinstance(e, GrocyError) and "not reachable" in str(e):
@@ -1083,14 +1183,22 @@ async def manual_scan_action(
                 status_code=200,
             )
         best_by = booking_best_by(booking)
-        return {
+        tx_id = booking_transaction_id(booking)
+        bk_sid = booking_stock_id(booking)
+        out = {
             "status": "consumed",
             "mode": mode,
             "product_id": pid,
             "name": resolved_name,
             "best_by": best_by,
-            "message": f"Removed {resolved_name}",
+            "reason": norm_reason,
+            "message": _removal_message(resolved_name, norm_reason),
         }
+        if tx_id:
+            out["transaction_id"] = tx_id
+        if bk_sid:
+            out["stock_id"] = bk_sid
+        return out
 
     # Default: inventory (Add) — queue into Pending ready for quick edit or commit.
     meta = await _find_grocy_product_meta(grocy, name, body.product_id)
@@ -1145,6 +1253,70 @@ async def manual_scan_action(
         "enriching": False,
         "item": row_data,
     }
+
+
+@router.post("/undo-transaction")
+async def undo_stock_transaction(body: UndoTransactionRequest, request: Request):
+    """Undo a Grocy stock transaction (e.g. a Remove-mode scan or manual removal)."""
+    if _upstream():
+        return await _forward(request, "/undo-transaction")
+    tid = (body.transaction_id or "").strip()
+    if not tid:
+        raise HTTPException(400, "transaction_id is required")
+    try:
+        await GrocyClient().undo_transaction(tid)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Could not undo removal: {e}")
+    return {"status": "undone", "transaction_id": tid}
+
+
+@router.post("/change-remove-reason")
+async def change_remove_reason(body: ChangeRemoveReasonRequest, request: Request):
+    """Re-file a just-completed Remove transaction under a different reason
+    (``consumed``, ``spoiled``, or ``deleted``) by undoing the original Grocy
+    transaction and re-booking with the new reason."""
+    if _upstream():
+        return await _forward(request, "/change-remove-reason")
+    tid = (body.transaction_id or "").strip()
+    if not tid:
+        raise HTTPException(400, "transaction_id is required")
+    qty = body.quantity if (body.quantity and body.quantity > 0) else 1.0
+    norm_reason = normalize_removal_reason(body.reason)
+    spoiled, tx_type = removal_reason_params(norm_reason)
+    grocy = GrocyClient()
+    try:
+        await grocy.undo_transaction(tid)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Could not undo previous transaction: {e}")
+    consume_kw: dict = {}
+    if spoiled:
+        consume_kw["spoiled"] = True
+    if tx_type:
+        consume_kw["transaction_type"] = tx_type
+    try:
+        sid = (body.stock_id or "").strip()
+        if sid:
+            booking = await grocy.consume_stock_entry(
+                body.product_id, sid, qty, **consume_kw,
+            )
+        else:
+            booking = await grocy.consume_stock(
+                body.product_id, qty, **consume_kw,
+            )
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Restored stock, but could not re-apply removal: {e}")
+    new_tid = booking_transaction_id(booking)
+    new_sid = booking_stock_id(booking) or (body.stock_id or "").strip()
+    out: dict = {
+        "status": "updated",
+        "reason": norm_reason,
+        "product_id": body.product_id,
+    }
+    if new_tid:
+        out["transaction_id"] = new_tid
+    if new_sid:
+        out["stock_id"] = new_sid
+    return out
 
 
 class PendingItemsRequest(BaseModel):

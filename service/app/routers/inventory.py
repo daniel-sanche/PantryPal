@@ -97,8 +97,10 @@ async def import_items(body: ImportRequest, db: Session = Depends(get_db)):
 @router.post("/consume/{product_id}")
 async def consume_item(product_id: int, amount: float = 1.0,
                        location_id: int | None = None,
-                       best_before_date: str | None = None):
-    """Mark stock as consumed in Grocy, optionally from one location only.
+                       best_before_date: str | None = None,
+                       reason: str | None = None):
+    """Mark stock as consumed (or spoiled / deleted) in Grocy, optionally from
+    one location only.
 
     ``best_before_date`` (with ``location_id``) takes only a per-date row's
     own stock, and answers how much of it was used
@@ -111,12 +113,22 @@ async def consume_item(product_id: int, amount: float = 1.0,
         if problem:
             raise HTTPException(422, problem)
     grocy = GrocyClient()
+    from ..services.grocy import removal_reason_params
+    spoiled, tx_type = removal_reason_params(reason)
     try:
         if best_before_date is not None:
+            if spoiled:
+                return await grocy.consume_stock_group(product_id, amount, location_id,
+                                                       best_before_date, spoiled=True)
             return await grocy.consume_stock_group(product_id, amount, location_id,
                                                    best_before_date)
+        extra: dict = {}
+        if spoiled:
+            extra["spoiled"] = True
+        if tx_type:
+            extra["transaction_type"] = tx_type
         return await grocy.consume_stock(product_id, amount,
-                                         location_id=location_id)
+                                         location_id=location_id, **extra)
     except GrocyError as e:
         raise HTTPException(_ROW_STATUS.get(e.kind, 500), str(e))
     except Exception as e:
@@ -206,6 +218,7 @@ class EditEntryRequest(BaseModel):
     best_before_date: str | None = None  # YYYY-MM-DD or "" for no date
     location_id: int | None = None
     purchased_date: str | None = None
+    remove_reason: str | None = None     # consumed | spoiled | deleted (when amount == 0)
 
 
 class EditRequest(BaseModel):

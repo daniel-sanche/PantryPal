@@ -1481,14 +1481,19 @@ class GrocyClient:
 
     async def consume_stock(self, product_id: int, amount: float = 1.0,
                             spoiled: bool = False,
-                            location_id: int | None = None) -> dict:
+                            location_id: int | None = None,
+                            transaction_type: str | None = None) -> dict:
         # ``spoiled`` is the difference between "we ate it" and "we threw it
         # out"; Grocy keeps it in the stock log, which is what the waste
         # insights read. Defaults to eaten so no existing caller changes.
         # ``location_id`` limits the consume to one location's stock (#73).
-        body = {"amount": amount, "spoiled": bool(spoiled)}
+        # ``transaction_type`` lets callers log an "inventory-correction"
+        # deletion without skewing consumption statistics.
+        body: dict = {"amount": amount, "spoiled": bool(spoiled)}
         if location_id:
             body["location_id"] = int(location_id)
+        if transaction_type:
+            body["transaction_type"] = transaction_type
         return await self._post(f"/stock/products/{product_id}/consume", body)
 
     async def open_stock(self, product_id: int, amount: float = 1.0) -> dict:
@@ -1736,16 +1741,20 @@ class GrocyClient:
         return await self._request("PUT", f"/stock/entry/{entry['id']}", body)
 
     async def consume_by_barcode(self, barcode: str, amount: float = 1.0,
-                                 spoiled: bool = False) -> dict:
+                                 spoiled: bool = False,
+                                 transaction_type: str | None = None) -> dict:
         """Consume stock for the product carrying ``barcode`` (Grocy native).
 
         Grocy resolves the barcode to its product, so the scanner can use up an
         item without a separate lookup. Raises GrocyError (via _post) when the
         barcode is unknown or there is no stock to consume.
         """
+        body: dict = {"amount": amount, "spoiled": bool(spoiled)}
+        if transaction_type:
+            body["transaction_type"] = transaction_type
         return await self._post(
             f"/stock/products/by-barcode/{barcode}/consume",
-            {"amount": amount, "spoiled": bool(spoiled)},
+            body,
         )
 
     async def get_expiring(self, days: int = 7) -> list[dict]:
@@ -2170,13 +2179,19 @@ class GrocyClient:
                 old_amt = float(fresh.get("amount") or 0.0)
                 if new_amt <= 0:
                     if old_amt > 0:
+                        spoiled, tx_type = removal_reason_params(req.get("remove_reason"))
                         stock_id = str(fresh.get("stock_id") or "").strip()
                         if stock_id:
-                            await self.consume_stock_entry(product_id, stock_id, old_amt)
+                            await self.consume_stock_entry(
+                                product_id, stock_id, old_amt,
+                                spoiled=spoiled, transaction_type=tx_type,
+                            )
                         else:
                             await self.consume_stock(
                                 product_id, old_amt,
+                                spoiled=spoiled,
                                 location_id=_int_or_none(fresh.get("location_id")),
+                                transaction_type=tx_type,
                             )
                         updated += 1
                     continue
@@ -3340,7 +3355,9 @@ class GrocyClient:
         return True
 
     async def consume_stock_entry(self, product_id: int, stock_entry_id: str,
-                                  amount: float = 1.0) -> dict | list:
+                                  amount: float = 1.0, *,
+                                  spoiled: bool = False,
+                                  transaction_type: str | None = None) -> dict | list:
         """Consume from one exact stock entry of a product (FoodAssistant-28f3).
 
         This is what a printed label's grocycode resolves to: Grocy takes the
@@ -3350,10 +3367,43 @@ class GrocyClient:
         entry's best-before date, which the scan reply reads back). Raises
         GrocyError (via _post) when the entry is gone or already used up.
         """
-        return await self._post(f"/stock/products/{product_id}/consume", {
+        body: dict = {
             "amount": amount,
             "stock_entry_id": stock_entry_id,
-        })
+        }
+        if spoiled:
+            body["spoiled"] = True
+        if transaction_type:
+            body["transaction_type"] = transaction_type
+        return await self._post(f"/stock/products/{product_id}/consume", body)
+
+    async def undo_transaction(self, transaction_id: str) -> dict | list:
+        """Undo a previous Grocy stock transaction by its ``transaction_id``."""
+        tid = (transaction_id or "").strip()
+        if not tid:
+            raise GrocyError("A transaction_id is required to undo.", kind="group")
+        from urllib.parse import quote
+        return await self._post(f"/stock/transactions/{quote(tid, safe='')}/undo", {})
+
+
+def normalize_removal_reason(reason: str | None) -> str:
+    """Normalize a user-facing removal reason to ``consumed``, ``spoiled``, or ``deleted``."""
+    key = (reason or "").strip().lower()
+    if key in ("spoiled", "thrown_away", "thrown away", "toss", "tossed", "waste", "discarded"):
+        return "spoiled"
+    if key in ("deleted", "delete", "correction", "inventory-correction", "fix"):
+        return "deleted"
+    return "consumed"
+
+
+def removal_reason_params(reason: str | None) -> tuple[bool, str | None]:
+    """Map a removal reason to ``(spoiled, transaction_type)`` for Grocy's consume API."""
+    norm = normalize_removal_reason(reason)
+    if norm == "spoiled":
+        return True, None
+    if norm == "deleted":
+        return False, "inventory-correction"
+    return False, None
 
 
 # StorageType enum value → Grocy location name, used by import_item. The enum

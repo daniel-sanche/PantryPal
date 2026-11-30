@@ -51,6 +51,11 @@
   };
 
   var currentMode = 'inventory';
+  var REASON_META = {
+    consumed: { label: 'Consumed', icon: 'bi-check-circle text-success', btnIcon: 'bi-check2-circle', activeExtra: '', verb: 'Consumed' },
+    spoiled:  { label: 'Thrown away', icon: 'bi-trash3 text-danger', btnIcon: 'bi-trash3', activeExtra: ' is-spoiled', verb: 'Threw away' },
+    deleted:  { label: 'Deleted', icon: 'bi-x-circle text-secondary', btnIcon: 'bi-x-circle', activeExtra: ' is-deleted', verb: 'Deleted' },
+  };
   var pendingItems = [];
   var pendingById = new Map();
   var activeEditId = null;
@@ -627,9 +632,13 @@
   function discardQuickEditItem() { if (activeEditId != null) discardPendingItem(activeEditId); }
 
   // ------------------------------------------------------- recent activity --
-  function addRecent(mode, iconClass, text) {
+  function addRecent(mode, iconClass, text, meta) {
     if (!recentByMode[mode]) recentByMode[mode] = [];
-    recentByMode[mode].unshift({ icon: iconClass, text: text, time: formatTimeNow() });
+    var entry = Object.assign(
+      { icon: iconClass, text: text, time: formatTimeNow(), undone: false, busy: false },
+      meta || {}
+    );
+    recentByMode[mode].unshift(entry);
     if (recentByMode[mode].length > 15) recentByMode[mode].length = 15;
     if (currentMode === mode) renderRecentActivity();
   }
@@ -641,13 +650,115 @@
     var items = recentByMode[currentMode] || [];
     // Hide completely until something is scanned in this mode.
     sec.classList.toggle('d-none', currentMode === 'inventory' || items.length === 0);
-    listEl.innerHTML = items.map(function (entry) {
-      return '<li class="list-group-item d-flex align-items-center justify-content-between gap-2 bg-transparent">'
-        + '<span><i class="bi ' + PR.esc(entry.icon) + ' me-2"></i>' + entry.text + '</span>'
+    listEl.innerHTML = items.map(function (entry, idx) {
+      var rightControl = '';
+      if (currentMode === 'consume' && entry.transactionId) {
+        if (entry.undone) {
+          rightControl = '<span class="badge text-bg-secondary">Undone</span>';
+        } else {
+          rightControl = '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" '
+            + (entry.busy ? 'disabled ' : '')
+            + 'data-on-click="undoRemoveTransaction(' + PR.escAttrJs(entry.transactionId) + ', this)">'
+            + '<i class="bi bi-arrow-counterclockwise me-1"></i>Undo</button>';
+        }
+      }
+      var reasonRowHtml = '';
+      if (currentMode === 'consume' && !entry.undone && entry.transactionId && entry.productId != null) {
+        var curRsn = entry.reason || 'consumed';
+        var pills = ['consumed', 'spoiled', 'deleted'].map(function (r) {
+          var rm = REASON_META[r];
+          var isAct = curRsn === r;
+          return '<button type="button" class="scan-reason-btn' + (isAct ? ' active' + rm.activeExtra : '') + '" '
+            + 'aria-pressed="' + (isAct ? 'true' : 'false') + '" '
+            + (entry.busy ? 'disabled ' : '')
+            + 'data-on-click="changeRecentRemoveReason(' + idx + ', \'' + r + '\')">'
+            + '<i class="bi ' + rm.btnIcon + '" aria-hidden="true"></i>'
+            + '<span>' + PR.esc(rm.label) + '</span></button>';
+        }).join('');
+        reasonRowHtml = '<div class="scan-recent-reason-row" role="group" aria-label="Removal reason">' + pills + '</div>';
+      }
+      var leftCls = entry.undone ? 'scan-recent-undone' : '';
+      return '<li class="list-group-item bg-transparent">'
+        + '<div class="d-flex align-items-center justify-content-between gap-2">'
+        + '<span class="' + leftCls + '"><i class="bi ' + PR.esc(entry.icon) + ' me-2"></i>' + entry.text + '</span>'
+        + '<span class="d-flex align-items-center gap-2 flex-shrink-0">'
+        + rightControl
         + '<span class="small text-secondary">' + PR.esc(entry.time) + '</span>'
+        + '</span>'
+        + '</div>'
+        + reasonRowHtml
         + '</li>';
     }).join('');
     updateShellSpacing();
+  }
+
+  async function changeRecentRemoveReason(idx, newReason) {
+    var list = recentByMode.consume || [];
+    var entry = list[idx];
+    if (!entry || entry.undone || entry.busy) return;
+    if ((entry.reason || 'consumed') === newReason) return;
+    if (!entry.transactionId || entry.productId == null) return;
+    entry.busy = true;
+    renderRecentActivity();
+    try {
+      var r = await fetch('pending/change-remove-reason', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          transaction_id: entry.transactionId,
+          product_id: entry.productId,
+          quantity: 1,
+          stock_id: entry.stockId || null,
+          reason: newReason,
+        }),
+      });
+      var d = await r.json().catch(function () { return {}; });
+      if (!r.ok) throw new Error(d.detail || r.statusText);
+      var rm = REASON_META[d.reason] || REASON_META.consumed;
+      entry.reason = d.reason || newReason;
+      entry.icon = rm.icon;
+      if (d.transaction_id) entry.transactionId = d.transaction_id;
+      if (d.stock_id) entry.stockId = d.stock_id;
+      entry.busy = false;
+      renderRecentActivity();
+      clearScanStatus();
+      showToast((entry.name || 'Item') + ' marked ' + rm.label.toLowerCase());
+    } catch (e) {
+      entry.busy = false;
+      renderRecentActivity();
+      showStatus('Could not update reason: ' + PR.esc(e.message || String(e)), 'warning');
+    }
+  }
+
+  async function undoRemoveTransaction(txId, btn) {
+    txId = String(txId || '').trim();
+    if (!txId) return;
+    if (btn) btn.disabled = true;
+    try {
+      var r = await fetch('pending/undo-transaction', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transaction_id: txId }),
+      });
+      var d = await r.json().catch(function () { return {}; });
+      if (!r.ok) throw new Error(d.detail || r.statusText);
+      var itemName = '';
+      (recentByMode.consume || []).forEach(function (entry) {
+        if (entry.transactionId === txId) {
+          entry.undone = true;
+          if (!itemName && entry.name) itemName = entry.name;
+        }
+      });
+      renderRecentActivity();
+      showStatus(
+        'Restored <strong>' + PR.esc(itemName || 'item') + '</strong> to stock.',
+        'info'
+      );
+      showToast('Undid removal' + (itemName ? ': ' + itemName : ''));
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      showStatus('Could not undo: ' + PR.esc(e.message || String(e)), 'warning');
+    }
   }
 
   // ------------------------------------------------------------------ scan --
@@ -678,6 +789,32 @@
     handleScanResult(code, result);
   }
 
+  function handleConsumedResult(code, result) {
+    var name = result.name || code;
+    var rsn = (result.reason && REASON_META[result.reason]) ? result.reason : 'consumed';
+    var rm = REASON_META[rsn] || REASON_META.consumed;
+    var txId = result.transaction_id || '';
+    var pid = result.product_id != null ? result.product_id : null;
+    var sid = result.stock_id || result.stock_entry_id || '';
+    var msgHtml = result.message
+      ? PR.esc(result.message)
+      : rm.verb + ' <strong>' + PR.esc(name) + '</strong>';
+    if (txId) {
+      msgHtml += ' <button type="button" class="btn btn-sm btn-outline-light ms-2 py-0 px-2" '
+        + 'data-on-click="undoRemoveTransaction(' + PR.escAttrJs(txId) + ', this)">'
+        + '<i class="bi bi-arrow-counterclockwise me-1"></i>Undo</button>';
+    }
+    showStatus(msgHtml, 'success');
+    if (result.log_offer && rsn === 'consumed') offerLogAsEaten(result.log_offer);
+    addRecent('consume', rm.icon, '<strong>' + PR.esc(name) + '</strong>', {
+      transactionId: txId,
+      productId: pid,
+      stockId: sid,
+      reason: rsn,
+      name: name,
+    });
+  }
+
   function handleScanResult(code, result) {
     switch (result.status) {
       case 'queued':
@@ -685,13 +822,7 @@
         handleInventoryScan(result);
         break;
       case 'consumed':
-        showStatus(
-          result.message ? PR.esc(result.message)
-            : 'Removed <strong>' + PR.esc(result.name || code) + '</strong>',
-          'success'
-        );
-        if (result.log_offer) offerLogAsEaten(result.log_offer);
-        addRecent('consume', 'bi-check-circle text-success', '<strong>' + PR.esc(result.name || code) + '</strong>');
+        handleConsumedResult(code, result);
         break;
       case 'consume_failed':
         if (result.confirm && result.suggestion) {
@@ -802,9 +933,8 @@
         var reply = await r.json().catch(function () { return {}; });
         if (!r.ok) throw new Error(reply.detail || r.statusText);
         if (reply.status === 'consumed') {
-          showStatus('Removed <strong>' + PR.esc(reply.name || name) + '</strong>', 'success');
-          if (reply.log_offer) offerLogAsEaten(reply.log_offer);
-          addRecent('consume', 'bi-check-circle text-success', '<strong>' + PR.esc(reply.name || name) + '</strong>');
+          if (!reply.name) reply.name = name;
+          handleConsumedResult(name, reply);
         } else {
           showStatus('Could not remove: ' + PR.esc(reply.error || 'no stock'), 'warning');
         }
@@ -1133,6 +1263,8 @@
   }
 
   window.selectScanMode = selectScanMode;
+  window.changeRecentRemoveReason = changeRecentRemoveReason;
+  window.undoRemoveTransaction = undoRemoveTransaction;
   window.onScanInput = onScanInput;
   window.submitScanInput = submitScanInput;
   window.triggerScanCamera = triggerScanCamera;

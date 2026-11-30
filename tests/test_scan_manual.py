@@ -30,7 +30,8 @@ class _FakeGrocy:
             {"product_id": 19, "amount": 1.0, "product": {"name": "Peanut Butter"}},
         ]
         self._consume_err = consume_err
-        self.consumed: list[tuple[int, float]] = []
+        self.consumed: list[tuple[int, float, dict]] = []
+        self.undone: list[str] = []
 
     async def get_products(self):
         return list(self._products)
@@ -69,8 +70,16 @@ class _FakeGrocy:
     async def consume_stock(self, product_id: int, amount: float = 1.0, **kwargs):
         if self._consume_err is not None:
             raise self._consume_err
-        self.consumed.append((product_id, amount))
-        return [{"best_before_date": "2026-12-20"}]
+        self.consumed.append((product_id, amount, dict(kwargs)))
+        return [{"best_before_date": "2026-12-20", "transaction_id": "tx-abc-123", "product_id": product_id, "stock_id": "stk-1"}]
+
+    async def consume_stock_entry(self, product_id: int, stock_entry_id: str, amount: float = 1.0, **kwargs):
+        self.consumed.append((product_id, amount, {"stock_entry_id": stock_entry_id, **kwargs}))
+        return [{"best_before_date": "2026-12-20", "transaction_id": "tx-new-456", "product_id": product_id, "stock_id": stock_entry_id}]
+
+    async def undo_transaction(self, transaction_id: str):
+        self.undone.append(transaction_id)
+        return {}
 
 
 @pytest.fixture
@@ -188,15 +197,30 @@ def test_manual_add_new_product_applies_defaults(client):
     assert item["lookup_failed"] is False
 
 
-def test_manual_consume_success_and_not_found_and_out_of_stock(client):
+def test_manual_consume_success_and_reasons_and_undo(client):
     fake = _FakeGrocy()
     from app.routers import pending as pending_router
     with patch.object(pending_router, "GrocyClient", return_value=fake):
         ok = client.post("/pending/manual", json={"name": "Butter", "mode": "consume", "product_id": 18})
+        sp = client.post("/pending/manual", json={"name": "Butter", "mode": "consume", "product_id": 18, "reason": "spoiled"})
+        dl = client.post("/pending/manual", json={"name": "Butter", "mode": "consume", "product_id": 18, "reason": "deleted"})
+        un = client.post("/pending/undo-transaction", json={"transaction_id": "tx-abc-123"})
     assert ok.status_code == 200
     assert ok.json()["status"] == "consumed"
-    assert ok.json()["name"] == "Butter"
-    assert fake.consumed == [(18, 1.0)]
+    assert ok.json()["reason"] == "consumed"
+    assert ok.json()["transaction_id"] == "tx-abc-123"
+    assert sp.json()["reason"] == "spoiled"
+    assert sp.json()["message"] == "Threw away Butter"
+    assert dl.json()["reason"] == "deleted"
+    assert dl.json()["message"] == "Deleted Butter"
+    assert fake.consumed == [
+        (18, 1.0, {}),
+        (18, 1.0, {"spoiled": True}),
+        (18, 1.0, {"transaction_type": "inventory-correction"}),
+    ]
+    assert un.status_code == 200
+    assert un.json() == {"status": "undone", "transaction_id": "tx-abc-123"}
+    assert fake.undone == ["tx-abc-123"]
 
     with patch.object(pending_router, "GrocyClient", return_value=fake):
         missing = client.post("/pending/manual", json={"name": "Dragonfruit", "mode": "consume"})
@@ -235,10 +259,37 @@ def test_manual_audit_starts_session_and_matches_product(client):
     assert body["count"] == 1
 
 
+def test_change_remove_reason_undoes_and_reapplies(client):
+    fake = _FakeGrocy()
+    from app.routers import pending as pending_router
+    with patch.object(pending_router, "GrocyClient", return_value=fake):
+        r = client.post("/pending/change-remove-reason", json={
+            "transaction_id": "tx-abc-123",
+            "product_id": 18,
+            "quantity": 1,
+            "stock_id": "stk-1",
+            "reason": "spoiled",
+        })
+    assert r.status_code == 200
+    body = r.json()
+    assert body == {
+        "status": "updated",
+        "reason": "spoiled",
+        "product_id": 18,
+        "transaction_id": "tx-new-456",
+        "stock_id": "stk-1",
+    }
+    assert fake.undone == ["tx-abc-123"]
+    assert fake.consumed == [(18, 1.0, {"stock_entry_id": "stk-1", "spoiled": True})]
+
+
 def test_scan_template_has_autocomplete_listbox(client):
     with patch.object(type(settings), "is_configured", lambda self: True):
         r = client.get("/ui/scan")
     assert r.status_code == 200
     assert 'id="scanSuggestMenu"' in r.text
     assert 'aria-controls="scanSuggestMenu"' in r.text
+    assert 'id="removeReasonBar"' not in r.text
     assert 'shoppingNameSuggestions' not in r.text
+    scan_js = (SERVICE / "app" / "static" / "js" / "pages" / "scan.js").read_text()
+    assert "changeRecentRemoveReason(" in scan_js

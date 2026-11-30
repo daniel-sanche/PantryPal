@@ -103,6 +103,29 @@
   background: rgba(var(--bs-danger-rgb), 0.06);
 }
 
+.inv-edit-reason-group {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.inv-edit-reason-btn {
+  flex: 1 1 auto;
+  min-height: 36px;
+  font-size: 0.8rem;
+}
+
+.inv-edit-remove-confirm {
+  border: 1px solid rgba(var(--bs-danger-rgb), 0.45);
+  background: rgba(var(--bs-danger-rgb), 0.08);
+  border-radius: 0.6rem;
+  padding: 0.65rem 0.75rem;
+}
+
+.inv-edit-remove-confirm .btn {
+  min-height: 40px;
+}
+
 .inv-edit-entry-controls {
   display: flex;
   align-items: center;

@@ -4,6 +4,39 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Removal Reasons (Consumed / Thrown Away / Deleted) & Real 1-Tap Undo
+
+### Summary
+Added explicit **Consumed / Thrown away / Deleted** removal reasons to both the Inventory Edit modal and Scan → Remove mode—mapped natively to Grocy's `consume`, `spoiled`, and `inventory-correction` stock journal types—plus real 1-tap **Undo** on Scan → Remove backed by Grocy's `/stock/transactions/{id}/undo`.
+
+### What Changed
+- **Backend (`service/app/services/grocy.py`, `service/app/routers/inventory.py`, `service/app/routers/pending.py`, `tests/data/route_families.json`)**:
+  - Added `normalize_removal_reason()` and `removal_reason_params()` mapping `consumed` → `consume`, `spoiled` → `spoiled: True`, and `deleted` → `transaction_type: "inventory-correction"`.
+  - Extended `GrocyClient.consume_stock()`, `consume_by_barcode()`, `consume_stock_entry()`, and `edit_product()` with `spoiled` / `transaction_type` support, and added `GrocyClient.undo_transaction(transaction_id)` calling `POST /stock/transactions/{id}/undo`.
+  - Added `remove_reason` on `EditEntryRequest` (`PATCH /inventory/edit/{product_id}`) and `reason` on `POST /inventory/consume/{product_id}`, `POST /pending/scan`, `POST /pending/manual`, and `POST /pending/consume-link`; consume replies now include `transaction_id` and `reason`.
+  - Added `POST /pending/undo-transaction` and `POST /pending/change-remove-reason` (both registered under `kitchen` in `route_families.json`).
+- **Inventory Edit Modal (`service/app/templates/inventory.html`, `service/app/static/css/inventory-sim.css`, `service/app/static/js/pages/inventory.js`)**:
+  - Tapping **`🗑`** on a lot in **Stock & expiry dates** now shows an inline 3-way pill selector (**Consumed** / **Thrown away** / **Deleted (fix)**) alongside **Undo** before saving.
+  - Tapping **Remove** / **Remove all** in the modal footer opens an inline 3-button choice (**Consumed** / **Thrown away** / **Deleted (fix)** + **Cancel**) instead of removing immediately without asking.
+- **Scan Page → Remove Mode (`service/app/templates/scan.html`, `service/app/static/css/scan.css`, `service/app/static/js/pages/scan.js`)**:
+  - Kept the idle **Remove** screen uncluttered (no permanent reason bar above the feed); removals default to **Consumed** and each row in the **Recent** removals list carries its own inline **`Consumed` · `Thrown away` · `Deleted`** pill switcher (calling `POST /pending/change-remove-reason` to undo and re-book under the new Grocy transaction type) plus a 1-tap **Undo** button.
+
+### Files Added / Modified
+- Modified: `service/app/services/grocy.py`
+- Modified: `service/app/routers/inventory.py`
+- Modified: `service/app/routers/pending.py`
+- Modified: `service/app/templates/inventory.html`
+- Modified: `service/app/static/css/inventory-sim.css`
+- Modified: `service/app/static/js/pages/inventory.js`
+- Modified: `service/app/templates/scan.html`
+- Modified: `service/app/static/css/scan.css`
+- Modified: `service/app/static/js/pages/scan.js`
+- Modified: `tests/data/route_families.json`
+- Modified: `tests/test_inventory_edit_full.py`
+- Modified: `tests/test_scan_manual.py`
+
+---
+
 ## 2026-11-30 — Shopping Lists Copy as Markdown Button
 
 ### Summary

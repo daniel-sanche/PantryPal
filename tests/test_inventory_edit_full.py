@@ -145,19 +145,21 @@ def test_inventory_product_details_and_full_edit_endpoints(monkeypatch, tmp_path
             dup = client.patch("/inventory/edit/10", json={"name": "Milk"})
             assert dup.status_code == 409
 
-            # 5. Deleting an existing stock entry (amount=0) consumes that exact stock_id
+            # 5. Deleting an existing stock entry (amount=0) respects remove_reason
             post_calls.clear()
             rem = client.patch("/inventory/edit/10", json={
                 "entries": [
-                    {"id": 101, "amount": 0, "best_before_date": "2027-01-26", "location_id": 1},
-                    {"id": 102, "amount": 1.0, "best_before_date": "", "location_id": 2},
+                    {"id": 101, "amount": 0, "best_before_date": "2027-01-26", "location_id": 1, "remove_reason": "spoiled"},
+                    {"id": 102, "amount": 0, "best_before_date": "", "location_id": 2, "remove_reason": "deleted"},
                 ],
             })
             assert rem.status_code == 200
-            assert rem.json()["updated"] == 1
+            assert rem.json()["updated"] == 2
             assert post_calls == [
-                ("/stock/products/10/consume", {"amount": 2.0, "stock_entry_id": "s-101"})
+                ("/stock/products/10/consume", {"amount": 2.0, "stock_entry_id": "s-101", "spoiled": True}),
+                ("/stock/products/10/consume", {"amount": 1.0, "stock_entry_id": "s-102", "transaction_type": "inventory-correction"}),
             ]
+            assert 'id="editRemoveConfirm"' in page.text
 
             # 6. Empty name -> 400; negative amount or 0-amount new entry -> 422
             assert client.patch("/inventory/edit/10", json={"name": "   "}).status_code == 400

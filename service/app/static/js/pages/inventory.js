@@ -434,9 +434,21 @@ function renderEditEntries() {
       const prevAmt = Number(e.prevAmount || amt || 1);
       const uLbl = Number(amountText(prevAmt)) === 1 ? uName : plural;
       const dateBit = e.best_before_date ? ` · exp ${PR.esc(e.best_before_date)}` : '';
-      return `<div class="inv-edit-entry-row inv-edit-entry-removed d-flex align-items-center justify-content-between gap-2" data-edit-idx="${idx}">`
-        + `<span class="small text-danger"><i class="bi bi-trash3 me-1"></i>Will remove ${PR.esc(amountText(prevAmt))} ${PR.esc(uLbl)}${dateBit}</span>`
+      const rsn = e.remove_reason || 'consumed';
+      const rBtn = (val, label, activeCls) =>
+        `<button type="button" class="btn btn-sm inv-edit-reason-btn ${rsn === val ? activeCls : 'btn-outline-secondary'}" `
+        + `aria-pressed="${rsn === val ? 'true' : 'false'}" `
+        + `data-on-click="editEntrySetRemoveReason(${idx}, '${val}')">${label}</button>`;
+      return `<div class="inv-edit-entry-row inv-edit-entry-removed vstack gap-2" data-edit-idx="${idx}">`
+        + `<div class="d-flex align-items-center justify-content-between gap-2">`
+        + `<span class="small text-danger fw-semibold"><i class="bi bi-trash3 me-1"></i>Removing ${PR.esc(amountText(prevAmt))} ${PR.esc(uLbl)}${dateBit}</span>`
         + `<button type="button" class="btn btn-sm btn-outline-secondary" data-on-click="editEntryUndoRemove(${idx})">Undo</button>`
+        + `</div>`
+        + `<div class="inv-edit-reason-group" role="group" aria-label="Removal reason">`
+        + rBtn('consumed', 'Consumed', 'btn-warning text-dark')
+        + rBtn('spoiled', 'Thrown away', 'btn-danger')
+        + rBtn('deleted', 'Deleted (fix)', 'btn-secondary')
+        + `</div>`
         + `</div>`;
     }
 
@@ -509,7 +521,15 @@ function editEntryRemove(idx) {
   } else {
     e.prevAmount = Number(e.amount) || 1;
     e.removed = true;
+    if (!e.remove_reason) e.remove_reason = 'consumed';
   }
+  renderEditEntries();
+}
+
+function editEntrySetRemoveReason(idx, reason) {
+  const e = editEntries[idx];
+  if (!e) return;
+  e.remove_reason = reason;
   renderEditEntries();
 }
 
@@ -647,6 +667,7 @@ async function openEditModal(productId, locationId, bestBy) {
 
   const remLbl = document.getElementById('editRemoveAllLabel');
   if (remLbl) remLbl.textContent = Number(item.amount || 0) > 1 ? 'Remove all' : 'Remove';
+  toggleRemoveAllConfirm(false);
 
   editEntries = [];
   editTarget = {
@@ -707,9 +728,20 @@ async function openEditModal(productId, locationId, bestBy) {
   }
 }
 
-async function removeAllFromEditModal() {
+function toggleRemoveAllConfirm(force) {
+  const box = document.getElementById('editRemoveConfirm');
+  if (!box) return;
+  const show = typeof force === 'boolean' ? force : box.classList.contains('d-none');
+  box.classList.toggle('d-none', !show);
+  if (show && box.scrollIntoView) {
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+}
+
+async function confirmRemoveAllFromEditModal(reason) {
   const target = editTarget;
   if (target == null) return;
+  const normReason = reason || 'consumed';
   setEditError('');
   const btn = document.getElementById('editRemoveAllBtn');
   const saveBtn = document.getElementById('editSaveBtn');
@@ -724,6 +756,7 @@ async function removeAllFromEditModal() {
           amount: 0,
           best_before_date: e.best_before_date || '',
           location_id: e.location_id || null,
+          remove_reason: normReason,
         }));
       const r = await fetch(`inventory/edit/${target.productId}`, {
         method: 'PATCH',
@@ -733,14 +766,15 @@ async function removeAllFromEditModal() {
       if (!r.ok) throw refused(r, await prErrText(r));
     } else {
       const amt = target.origAmount > 0 ? target.origAmount : 1;
-      const r = await fetch(`inventory/consume/${target.productId}?amount=${encodeURIComponent(amt)}`, {
+      const r = await fetch(`inventory/consume/${target.productId}?amount=${encodeURIComponent(amt)}&reason=${encodeURIComponent(normReason)}`, {
         method: 'POST',
       });
       if (!r.ok) throw refused(r, await prErrText(r));
     }
     bootstrap.Modal.getInstance(document.getElementById('editModal')).hide();
     if (editTarget === target) editTarget = null;
-    showToast(`✓ Removed ${target.origName}`);
+    const verb = normReason === 'spoiled' ? 'Threw away' : (normReason === 'deleted' ? 'Deleted' : 'Consumed');
+    showToast(`✓ ${verb} ${target.origName}`);
     await loadDashboard();
   } catch (e) {
     setEditError(e.message || 'Could not remove item.');
@@ -835,6 +869,7 @@ async function saveEdit() {
             amount: 0,
             best_before_date: e.best_before_date || '',
             location_id: e.location_id || null,
+            remove_reason: e.remove_reason || 'consumed',
           });
         }
         continue;

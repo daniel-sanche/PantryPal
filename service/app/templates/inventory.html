@@ -339,9 +339,28 @@
           <input type="date" class="form-control" id="editBestBy" aria-describedby="editBestByHelp">
           <div class="form-text" id="editBestByHelp">Applies to all open stock entries for this product.</div>
         </div>
+
+        <!-- Inline 3-way reason picker for footer Remove button -->
+        <div id="editRemoveConfirm" class="inv-edit-remove-confirm d-none">
+          <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+            <span class="small fw-semibold">How was this item removed?</span>
+            <button type="button" class="btn btn-sm btn-link text-secondary text-decoration-none p-0" data-on-click="toggleRemoveAllConfirm(false)">Cancel</button>
+          </div>
+          <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-sm btn-outline-warning flex-fill" data-on-click="confirmRemoveAllFromEditModal('consumed')">
+              <i class="bi bi-check2-circle me-1"></i>Consumed
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-danger flex-fill" data-on-click="confirmRemoveAllFromEditModal('spoiled')">
+              <i class="bi bi-trash3 me-1"></i>Thrown away
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" data-on-click="confirmRemoveAllFromEditModal('deleted')">
+              <i class="bi bi-x-circle me-1"></i>Deleted (fix)
+            </button>
+          </div>
+        </div>
       </div>
       <div class="modal-footer py-2">
-        <button type="button" class="btn btn-outline-danger me-auto" id="editRemoveAllBtn" data-on-click="removeAllFromEditModal()">
+        <button type="button" class="btn btn-outline-danger me-auto" id="editRemoveAllBtn" data-on-click="toggleRemoveAllConfirm()">
           <i class="bi bi-trash3 me-1"></i><span id="editRemoveAllLabel">Remove</span>
         </button>
         {% if printing_enabled %}
