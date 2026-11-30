@@ -21,7 +21,10 @@ from ...navigation import (
     split_pane_pages, SPLIT_DEFAULT_PRIMARY, SPLIT_DEFAULT_SECONDARY,
 )
 from ...services.bridge import bridge_client
-from ...storage_categories import _normalize_custom, storable
+from ...storage_categories import (
+    BUILTIN_CATEGORIES, _normalize_custom, normalize_category_order,
+    normalize_disabled_builtins, storable,
+)
 from ._common import (
     router, SetupPayload, _CLEAR, _DOCUMENT_PRINT_CHOICES, _HOST_BRIDGE, _SECRET_FIELDS,
     _carry_elevated_optin, _clean_custom_nav_tabs, _clean_nav_parents,
@@ -650,16 +653,32 @@ async def save_setup(request: Request, payload: SetupPayload):
 
 class StorageCategoriesPayload(BaseModel):
     categories: list[dict] = []
+    disabled_builtins: list[str] | None = None
+    order: list[str] | None = None
 
 
 @router.post("/storage-categories")
 async def save_storage_categories(payload: StorageCategoriesPayload):
-    """Replace the set of user-defined storage categories.
+    """Replace the set of user-defined storage categories and optionally update
+    which built-in storage categories are disabled and their display order on
+    the Inventory dashboard.
 
     Entries are normalized/validated (blank, keyless, or built-in-colliding
     rows are dropped) before saving, so the inventory dashboard never sees a
     malformed category.
     """
     clean = [storable(c) for c in _normalize_custom(payload.categories)]
-    settings.save({"custom_storage_categories": clean})
-    return {"ok": True, "categories": clean}
+    updates: dict = {"custom_storage_categories": clean}
+    if payload.disabled_builtins is not None:
+        disabled = normalize_disabled_builtins(payload.disabled_builtins)
+        updates["disabled_storage_categories"] = disabled
+    else:
+        disabled = normalize_disabled_builtins(settings.disabled_storage_categories)
+    valid_keys = {c["key"] for c in BUILTIN_CATEGORIES} | {c["key"] for c in clean}
+    if payload.order is not None:
+        order = normalize_category_order(payload.order, valid_keys)
+        updates["storage_category_order"] = order
+    else:
+        order = normalize_category_order(settings.storage_category_order, valid_keys)
+    settings.save(updates)
+    return {"ok": True, "categories": clean, "disabled_builtins": disabled, "order": order}

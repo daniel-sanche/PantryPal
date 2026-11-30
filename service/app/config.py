@@ -2003,8 +2003,14 @@ class Settings(BaseSettings):
         }
 
     # User-defined storage categories beyond the four built-ins. Each is a
-    # dict {key,label,icon,color,bg,location,match}. See storage_categories.py.
+    # dict {key,label,icon,color,bg,location,match,storage_type}. See storage_categories.py.
     custom_storage_categories: list = setting([], pull=True)
+    # Built-in storage category keys hidden from the Inventory dashboard and
+    # Move menu (e.g. ["room_temp"]). See storage_categories.py.
+    disabled_storage_categories: list = setting([], pull=True)
+    # Display order of storage category keys (built-in and custom interleaved)
+    # on the Inventory dashboard and Move menu. Empty = built-ins then customs.
+    storage_category_order: list = setting([], pull=True)
     # Inventory page: a product with more than one best-by date in one place
     # gets a row for each date, and that row's buttons act only on the stock
     # with that date. On by default. Off, each product gets one row per place,

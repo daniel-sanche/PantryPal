@@ -290,8 +290,12 @@ _COLDNESS = {"frozen": 3, "refrigerated": 2, "room_temp": 1, "dry": 1}
 
 def storage_kind_for_bucket(bucket: str | None) -> str | None:
     """The expiry-rule storage kind for a dashboard bucket key, or None when
-    the bucket's temperature is unknown (custom categories, "other")."""
-    return _BUCKET_STORAGE_KIND.get(bucket or "")
+    the bucket's temperature is unknown (generic custom categories, "other")."""
+    kind = _BUCKET_STORAGE_KIND.get(bucket or "")
+    if kind:
+        return kind
+    from ..storage_categories import storage_type_for_bucket
+    return storage_type_for_bucket(bucket)
 
 
 def resolve_rule_days(db: Session, name: str, category: str,

@@ -304,14 +304,17 @@ def maybe_notify(db, name: str, days: int, standard_days: int) -> bool:
 
 
 def _is_freezer(loc: dict) -> bool:
-    """A Grocy location that freezes: flagged as a freezer in Grocy, or the
-    one Pantry Raider files frozen food under (matched by name, since a
-    Freezer location made by hand in Grocy may not carry the flag)."""
+    """A Grocy location that freezes: flagged as a freezer in Grocy, or mapped
+    to a frozen storage category (built-in Freezer or a custom category with
+    storage_type='frozen')."""
     if _flag(loc.get("is_freezer")):
         return True
     try:
-        from ..storage_categories import classify_location
-        return classify_location(str(loc.get("name") or "")) == "frozen"
+        from ..storage_categories import classify_location, is_freezer_location_name, storage_type_for_bucket
+        name = str(loc.get("name") or "")
+        if is_freezer_location_name(name):
+            return True
+        return storage_type_for_bucket(classify_location(name)) == "frozen"
     except Exception:
         return False
 

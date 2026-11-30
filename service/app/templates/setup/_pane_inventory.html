@@ -160,38 +160,76 @@
              both describe where stock lives. A satellite pulls categories from
              the main server, so the panel is gated out for it. #}
           {% if not features.satellite %}
-          {% call panel('Custom storage categories',
-                        'Add storage buckets beyond the four built-ins (Refrigerated, Frozen, Room Temp, Pantry).') %}
-            <p class="text-secondary small mt-2 mb-2">Each maps to a Grocy location; assign items to it from the <strong>Move</strong> button on the Inventory page. Saved separately with the button below.</p>
+          {% call panel('Storage categories',
+                        'Re-order, toggle built-in areas, and add custom storage buckets for the Inventory page.') %}
+            <p class="text-secondary small mt-2 mb-2">Use the arrows to change the order panels appear on the Inventory page. Turn off built-ins you don't use (items in hidden locations match your custom keywords or fall into <strong>Other / Unsorted</strong>), and set a <strong>Type</strong> (like <em>Frozen</em> for a Deep Freeze) on custom areas for automatic expiration adjustments.</p>
             <div class="vstack gap-2" id="storage-cat-editor">
-              {% for c in custom_categories %}
-              <div class="cat-row border rounded p-2">
-                <div class="row g-2 align-items-end">
-                  <div class="col-6 col-md-3">
-                    <label class="form-label small mb-1">Name</label>
-                    <input class="form-control form-control-sm cat-label" value="{{ c.label }}" placeholder="Wine Cellar">
+              {% for c in editor_categories %}
+              {% if not c.custom %}
+              <div class="storage-order-row builtin-cat-row border rounded px-2 py-2 d-flex align-items-center justify-content-between gap-2" data-key="{{ c.key }}">
+                <div class="d-flex align-items-center gap-2 min-w-0">
+                  <div class="btn-group btn-group-sm flex-shrink-0" role="group" aria-label="Reorder {{ c.label }}">
+                    <button type="button" class="btn btn-outline-secondary" data-on-click="moveCatRow(this, -1)" title="Move up" aria-label="Move {{ c.label }} up"><i class="bi bi-arrow-up"></i></button>
+                    <button type="button" class="btn btn-outline-secondary" data-on-click="moveCatRow(this, 1)" title="Move down" aria-label="Move {{ c.label }} down"><i class="bi bi-arrow-down"></i></button>
                   </div>
-                  <div class="col-6 col-md-2">
-                    <label class="form-label small mb-1">Icon <a href="https://icons.getbootstrap.com/" target="_blank" class="text-secondary" title="Browse icons"><i class="bi bi-box-arrow-up-right"></i></a></label>
-                    <input class="form-control form-control-sm cat-icon" value="{{ c.icon }}" placeholder="bi-database">
+                  <i class="bi {{ c.icon }}" style="color: {{ c.color }};"></i>
+                  <span class="min-w-0">
+                    <span class="fw-semibold small">{{ c.label }}</span>
+                    <span class="badge text-bg-secondary ms-1" style="font-size:0.68rem;">Built-in</span>
+                    <span class="text-secondary d-block" style="font-size:0.75rem;">{{ c.location }}</span>
+                  </span>
+                </div>
+                <div class="form-check form-switch m-0 flex-shrink-0">
+                  <input class="form-check-input builtin-cat-toggle" type="checkbox" role="switch"
+                         data-key="{{ c.key }}" {% if not c.disabled %}checked{% endif %}
+                         aria-label="Enable {{ c.label }}">
+                </div>
+              </div>
+              {% else %}
+              <div class="storage-order-row cat-row border rounded p-2" data-key="{{ c.key }}">
+                <div class="d-flex align-items-start gap-2">
+                  <div class="btn-group-vertical btn-group-sm flex-shrink-0 mt-1" role="group" aria-label="Reorder {{ c.label }}">
+                    <button type="button" class="btn btn-outline-secondary" data-on-click="moveCatRow(this, -1)" title="Move up" aria-label="Move {{ c.label }} up"><i class="bi bi-arrow-up"></i></button>
+                    <button type="button" class="btn btn-outline-secondary" data-on-click="moveCatRow(this, 1)" title="Move down" aria-label="Move {{ c.label }} down"><i class="bi bi-arrow-down"></i></button>
                   </div>
-                  <div class="col-4 col-md-1">
-                    <label class="form-label small mb-1">Color</label>
-                    <input type="color" class="form-control form-control-sm form-control-color cat-color" value="{{ c.color }}">
-                  </div>
-                  <div class="col-8 col-md-3">
-                    <label class="form-label small mb-1">Grocy location</label>
-                    <input class="form-control form-control-sm cat-location" value="{{ c.location }}" placeholder="Wine Cellar">
-                  </div>
-                  <div class="col-9 col-md-2">
-                    <label class="form-label small mb-1">Match <span class="text-secondary">keywords</span></label>
-                    <input class="form-control form-control-sm cat-match" value="{{ c.match | join(', ') }}" placeholder="wine, cellar">
-                  </div>
-                  <div class="col-3 col-md-1 d-grid">
-                    <button class="btn btn-outline-danger btn-sm" data-on-click="this.closest('.cat-row').remove()" title="Remove"><i class="bi bi-trash"></i></button>
+                  <div class="row g-2 align-items-end flex-grow-1">
+                    <div class="col-6 col-md-3">
+                      <label class="form-label small mb-1">Name</label>
+                      <input class="form-control form-control-sm cat-label" value="{{ c.label }}" placeholder="Deep Freeze">
+                    </div>
+                    <div class="col-6 col-md-2">
+                      <label class="form-label small mb-1">Type</label>
+                      <select class="form-select form-select-sm cat-storage-type" aria-label="Storage type">
+                        <option value="" {% if not c.storage_type %}selected{% endif %}>None</option>
+                        <option value="refrigerated" {% if c.storage_type == 'refrigerated' %}selected{% endif %}>Refrigerated</option>
+                        <option value="frozen" {% if c.storage_type == 'frozen' %}selected{% endif %}>Frozen</option>
+                        <option value="room_temp" {% if c.storage_type == 'room_temp' %}selected{% endif %}>Room Temp</option>
+                        <option value="dry" {% if c.storage_type == 'dry' %}selected{% endif %}>Dry / Pantry</option>
+                      </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                      <label class="form-label small mb-1">Icon <a href="https://icons.getbootstrap.com/" target="_blank" class="text-secondary" title="Browse icons"><i class="bi bi-box-arrow-up-right"></i></a></label>
+                      <input class="form-control form-control-sm cat-icon" value="{{ c.icon }}" placeholder="bi-snow">
+                    </div>
+                    <div class="col-6 col-md-1">
+                      <label class="form-label small mb-1">Color</label>
+                      <input type="color" class="form-control form-control-sm form-control-color cat-color" value="{{ c.color }}">
+                    </div>
+                    <div class="col-6 col-md-2">
+                      <label class="form-label small mb-1">Grocy location</label>
+                      <input class="form-control form-control-sm cat-location" value="{{ c.location }}" placeholder="Deep Freeze">
+                    </div>
+                    <div class="col-9 col-md-1">
+                      <label class="form-label small mb-1">Match</label>
+                      <input class="form-control form-control-sm cat-match" value="{{ c.match | join(', ') }}" placeholder="deep freeze">
+                    </div>
+                    <div class="col-3 col-md-1 d-grid">
+                      <button class="btn btn-outline-danger btn-sm" data-on-click="this.closest('.cat-row').remove()" title="Remove"><i class="bi bi-trash"></i></button>
+                    </div>
                   </div>
                 </div>
               </div>
+              {% endif %}
               {% endfor %}
             </div>
             <div class="d-flex flex-wrap gap-2 mt-2 align-items-center">

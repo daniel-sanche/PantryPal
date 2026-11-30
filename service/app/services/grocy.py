@@ -9,7 +9,7 @@ from urllib.parse import quote
 from datetime import date, timedelta
 from ..config import settings
 from ..models.food import FoodItem
-from ..storage_categories import classify_location, custom_categories, location_for
+from ..storage_categories import classify_location, custom_categories, is_freezer_location_name, location_for
 from . import proxy_policy, upstream
 from ..plain_digits import plain_int
 
@@ -1362,7 +1362,7 @@ class GrocyClient:
                             and str(row.get("is_freezer") or 0) in ("0", "")):
                         return int(row["id"])
         extra = None
-        if name.lower() == (location_for("frozen") or "").lower():
+        if is_freezer_location_name(name):
             # Grocy re-dates a transfer into or out of a freezer only for a
             # product with its own freezing/thawing days, which the products
             # created here leave at 0, so the Move dates stay Pantry Raider's.

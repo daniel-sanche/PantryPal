@@ -137,31 +137,61 @@ function collectExtraKeys() {
   return out;
 }
 
+function moveCatRow(btn, dir) {
+  const row = btn.closest('.storage-order-row');
+  if (!row || !row.parentElement) return;
+  if (dir < 0 && row.previousElementSibling) {
+    row.parentElement.insertBefore(row, row.previousElementSibling);
+  } else if (dir > 0 && row.nextElementSibling) {
+    row.parentElement.insertBefore(row.nextElementSibling, row);
+  }
+}
+
+function _catSlug(name) {
+  return String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+}
+
 function addCatRow() {
-  const tpl = `<div class="cat-row border rounded p-2">
-    <div class="row g-2 align-items-end">
-      <div class="col-6 col-md-3">
-        <label class="form-label small mb-1">Name</label>
-        <input class="form-control form-control-sm cat-label" placeholder="Wine Cellar">
+  const tpl = `<div class="storage-order-row cat-row border rounded p-2">
+    <div class="d-flex align-items-start gap-2">
+      <div class="btn-group-vertical btn-group-sm flex-shrink-0 mt-1" role="group" aria-label="Reorder category">
+        <button type="button" class="btn btn-outline-secondary" data-on-click="moveCatRow(this, -1)" title="Move up" aria-label="Move up"><i class="bi bi-arrow-up"></i></button>
+        <button type="button" class="btn btn-outline-secondary" data-on-click="moveCatRow(this, 1)" title="Move down" aria-label="Move down"><i class="bi bi-arrow-down"></i></button>
       </div>
-      <div class="col-6 col-md-2">
-        <label class="form-label small mb-1">Icon <a href="https://icons.getbootstrap.com/" target="_blank" class="text-secondary" title="Browse icons"><i class="bi bi-box-arrow-up-right"></i></a></label>
-        <input class="form-control form-control-sm cat-icon" placeholder="bi-database" value="bi-box">
-      </div>
-      <div class="col-4 col-md-1">
-        <label class="form-label small mb-1">Color</label>
-        <input type="color" class="form-control form-control-sm form-control-color cat-color" value="#adb5bd">
-      </div>
-      <div class="col-8 col-md-3">
-        <label class="form-label small mb-1">Grocy location</label>
-        <input class="form-control form-control-sm cat-location" placeholder="Wine Cellar">
-      </div>
-      <div class="col-9 col-md-2">
-        <label class="form-label small mb-1">Match <span class="text-secondary">keywords</span></label>
-        <input class="form-control form-control-sm cat-match" placeholder="wine, cellar">
-      </div>
-      <div class="col-3 col-md-1 d-grid">
-        <button class="btn btn-outline-danger btn-sm" data-on-click="this.closest('.cat-row').remove()" title="Remove"><i class="bi bi-trash"></i></button>
+      <div class="row g-2 align-items-end flex-grow-1">
+        <div class="col-6 col-md-3">
+          <label class="form-label small mb-1">Name</label>
+          <input class="form-control form-control-sm cat-label" placeholder="Deep Freeze">
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1">Type</label>
+          <select class="form-select form-select-sm cat-storage-type" aria-label="Storage type">
+            <option value="" selected>None</option>
+            <option value="refrigerated">Refrigerated</option>
+            <option value="frozen">Frozen</option>
+            <option value="room_temp">Room Temp</option>
+            <option value="dry">Dry / Pantry</option>
+          </select>
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1">Icon <a href="https://icons.getbootstrap.com/" target="_blank" class="text-secondary" title="Browse icons"><i class="bi bi-box-arrow-up-right"></i></a></label>
+          <input class="form-control form-control-sm cat-icon" placeholder="bi-snow" value="bi-box">
+        </div>
+        <div class="col-6 col-md-1">
+          <label class="form-label small mb-1">Color</label>
+          <input type="color" class="form-control form-control-sm form-control-color cat-color" value="#adb5bd">
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1">Grocy location</label>
+          <input class="form-control form-control-sm cat-location" placeholder="Deep Freeze">
+        </div>
+        <div class="col-9 col-md-1">
+          <label class="form-label small mb-1">Match</label>
+          <input class="form-control form-control-sm cat-match" placeholder="deep freeze">
+        </div>
+        <div class="col-3 col-md-1 d-grid">
+          <button class="btn btn-outline-danger btn-sm" data-on-click="this.closest('.cat-row').remove()" title="Remove"><i class="bi bi-trash"></i></button>
+        </div>
       </div>
     </div>
   </div>`;
@@ -174,20 +204,42 @@ async function saveStorageCategories() {
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving…';
   result.textContent = '';
-  const rows = [...document.querySelectorAll('#storage-cat-editor .cat-row')];
-  const categories = rows.map(row => ({
-    label:    row.querySelector('.cat-label').value.trim(),
-    icon:     row.querySelector('.cat-icon').value.trim() || 'bi-box',
-    color:    row.querySelector('.cat-color').value.trim(),
-    bg:       '#2a2a33',
-    location: row.querySelector('.cat-location').value.trim(),
-    match:    row.querySelector('.cat-match').value.split(',').map(s => s.trim()).filter(Boolean),
-  })).filter(c => c.label);
+  const allRows = [...document.querySelectorAll('#storage-cat-editor .storage-order-row')];
+  const categories = [];
+  const disabled_builtins = [];
+  const order = [];
+  for (const row of allRows) {
+    if (row.classList.contains('builtin-cat-row')) {
+      const key = row.dataset.key;
+      if (!key) continue;
+      order.push(key);
+      const toggle = row.querySelector('.builtin-cat-toggle');
+      if (toggle && !toggle.checked) disabled_builtins.push(key);
+    } else if (row.classList.contains('cat-row')) {
+      const label = row.querySelector('.cat-label').value.trim();
+      if (!label) continue;
+      const key = row.dataset.key || _catSlug(label);
+      if (key) {
+        row.dataset.key = key;
+        order.push(key);
+      }
+      categories.push({
+        key,
+        label,
+        storage_type: (row.querySelector('.cat-storage-type')?.value || '').trim(),
+        icon:         row.querySelector('.cat-icon').value.trim() || 'bi-box',
+        color:        row.querySelector('.cat-color').value.trim(),
+        bg:           '#2a2a33',
+        location:     row.querySelector('.cat-location').value.trim(),
+        match:        row.querySelector('.cat-match').value.split(',').map(s => s.trim()).filter(Boolean),
+      });
+    }
+  }
   try {
     const r = await fetch('setup/storage-categories', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({categories}),
+      body: JSON.stringify({categories, disabled_builtins, order}),
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || r.statusText);

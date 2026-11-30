@@ -3,6 +3,7 @@
 import asyncio
 import os
 import re
+import time
 from pathlib import Path
 import httpx
 from fastapi import Request
@@ -20,7 +21,7 @@ from ...hardware import is_raspberry_pi, board_model, supports_local_stack
 from ...navigation import all_tabs, default_tabs, split_pane_pages
 from ...services import tunnel as tunnel_service
 from ...services.host_panel import mealie_action_state
-from ...storage_categories import custom_categories
+from ...storage_categories import builtin_categories_for_editor, custom_categories, editor_categories
 from ...templating import templates
 from ._common import router, _SECRET_FIELDS, _ha_slot_review
 
@@ -259,8 +260,12 @@ async def setup_page(request: Request):
         # The older HA 1 to HA 5 keys the 0.21 key rules flagged, which the
         # Start Page pane lists with Allow, Stop and Remove.
         "ha_slot_review": _ha_slot_review(),
-        "version": APP_VERSION,
+        "version": (f"{APP_VERSION}-dev-{int(time.time())}"
+                    if os.environ.get("PR_DEV", "").strip() == "1"
+                    else APP_VERSION),
+        "builtin_categories": builtin_categories_for_editor(),
         "custom_categories": custom_categories(),
+        "editor_categories": editor_categories(),
         "themes": THEMES,
         # Saved named custom themes for the Theme dropdown, plus the colour set
         # and name to seed the builder from the active theme (FoodAssistant-nw49).

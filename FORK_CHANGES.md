@@ -4,6 +4,38 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-29 — Configurable, Reorderable Storage Areas & Custom Category Storage Types
+
+### Summary
+Unified built-in and custom storage categories on **Settings → Inventory → Storage categories** into one reorderable list with up/down buttons, enable/disable switches for built-ins (such as *Room Temp / Counter*), and a **Type** selector (`Refrigerated`, `Frozen`, `Room Temp`, `Dry / Pantry`, or `None`) on custom categories so custom areas like **Deep Freeze** behave like real freezers.
+
+### What Changed
+- **Reorder & disable storage categories**:
+  - Added `disabled_storage_categories` and `storage_category_order` settings in `service/app/config.py` (both pulled by satellites alongside `custom_storage_categories`).
+  - Merged built-ins and custom categories into a single unified list on **Settings → Inventory → Storage categories** with ↑/↓ reorder buttons (so custom areas like *Deep Freeze* can sit right beside *Frozen*) and enable/disable switches on the four built-ins, saved via `POST /setup/storage-categories`.
+  - Applied `storage_category_order` to `all_categories()` so Inventory dashboard panels and Move menus follow your chosen order; disabled built-ins are hidden while `location_for()` keeps its fallback so internal Grocy helpers never break.
+- **Storage types on custom categories**:
+  - Added an optional `storage_type` field (`refrigerated`, `frozen`, `room_temp`, `dry`, or empty) to custom categories in `service/app/storage_categories.py`, the Settings UI, and `POST /setup/storage-categories`.
+  - Wired `defaults.storage_kind_for_bucket()`, `grocy.ensure_location()` (`is_freezer=1`), and `kitchen_history._is_freezer()` to honor a custom category's `storage_type` (so a custom **Deep Freeze** set to `Frozen` extends best-by dates on moves into it, shortens them on thaw, sets Grocy's `is_freezer` flag if auto-created, and is exempt from waste-learning shelf-life shortening).
+- **Dev asset cache-busting on `/setup`**:
+  - Added `PR_DEV=1` cache-busting timestamp to `/setup` page's `version` variable in `service/app/routers/setup/page.py` so live JS edits to `setup/helpers.js` load immediately on refresh.
+
+### Files Added / Modified
+- Added: `tests/test_storage_categories.py`
+- Modified: `service/app/config.py`
+- Modified: `service/app/storage_categories.py`
+- Modified: `service/app/services/defaults.py`
+- Modified: `service/app/services/grocy.py`
+- Modified: `service/app/services/kitchen_history.py`
+- Modified: `service/app/routers/setup/page.py`
+- Modified: `service/app/routers/setup/save.py`
+- Modified: `service/app/templates/setup/_pane_inventory.html`
+- Modified: `service/app/static/js/setup/helpers.js`
+- Modified: `docs/settings-matrix.md`
+- Modified: `tests/test_settings_metadata.py`
+
+---
+
 ## 2026-11-29 — Barcode-Buddy-Inspired Scan Home Screen (`/ui/scan`)
 
 ### Summary
