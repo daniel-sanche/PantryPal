@@ -23,7 +23,7 @@ from ...navigation import (
 from ...services.bridge import bridge_client
 from ...storage_categories import (
     BUILTIN_CATEGORIES, _normalize_custom, normalize_category_order,
-    normalize_disabled_builtins, storable,
+    normalize_disabled_builtins, normalize_unified_categories, storable,
 )
 from ._common import (
     router, SetupPayload, _CLEAR, _DOCUMENT_PRINT_CHOICES, _HOST_BRIDGE, _SECRET_FIELDS,
@@ -653,20 +653,62 @@ async def save_setup(request: Request, payload: SetupPayload):
 
 class StorageCategoriesPayload(BaseModel):
     categories: list[dict] = []
+    unified: bool = False
     disabled_builtins: list[str] | None = None
     order: list[str] | None = None
 
 
 @router.post("/storage-categories")
 async def save_storage_categories(payload: StorageCategoriesPayload):
-    """Replace the set of user-defined storage categories and optionally update
-    which built-in storage categories are disabled and their display order on
-    the Inventory dashboard.
+    """Save inventory storage categories.
 
-    Entries are normalized/validated (blank, keyless, or built-in-colliding
-    rows are dropped) before saving, so the inventory dashboard never sees a
-    malformed category.
+    When ``unified=True`` (the unified Settings editor), ``categories`` is the
+    complete ordered list of inventory areas (no built-in vs custom split),
+    and any renamed location is also renamed in Grocy (best-effort) so
+    existing stock stays linked automatically.
+
+    Legacy callers (``unified=False``) continue to update
+    ``custom_storage_categories``, ``disabled_storage_categories``, and
+    ``storage_category_order``.
     """
+    if payload.unified:
+        raw_list = list(payload.categories or [])
+        normalized = normalize_unified_categories(raw_list)
+        clean = [storable(c) for c in normalized]
+
+        # Best-effort Grocy location rename for any row whose location changed.
+        renamed: list[dict] = []
+        rename_pairs: list[tuple[str, str]] = []
+        for raw, norm in zip(raw_list, normalized):
+            if not isinstance(raw, dict):
+                continue
+            orig_loc = str(raw.get("orig_location") or "").strip()
+            new_loc = str(norm.get("location") or "").strip()
+            if orig_loc and new_loc and orig_loc.lower() != new_loc.lower():
+                rename_pairs.append((orig_loc, new_loc))
+
+        if rename_pairs:
+            from ...services.grocy import GrocyClient
+            grocy = GrocyClient()
+            for old_name, new_name in rename_pairs:
+                try:
+                    if await grocy.rename_location(old_name, new_name):
+                        renamed.append({"from": old_name, "to": new_name})
+                except Exception:  # noqa: BLE001 - never block Settings save
+                    pass
+
+        settings.save({
+            "storage_categories": clean,
+            "storage_category_order": [c["key"] for c in clean],
+        })
+        return {
+            "ok": True,
+            "unified": True,
+            "categories": clean,
+            "order": [c["key"] for c in clean],
+            "renamed": renamed,
+        }
+
     clean = [storable(c) for c in _normalize_custom(payload.categories)]
     updates: dict = {"custom_storage_categories": clean}
     if payload.disabled_builtins is not None:

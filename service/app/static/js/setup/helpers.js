@@ -137,6 +137,52 @@ function collectExtraKeys() {
   return out;
 }
 
+const _CAT_TYPE_LABELS = {
+  refrigerated: 'Refrigerated',
+  frozen: 'Frozen',
+  room_temp: 'Room Temp',
+  dry: 'Dry',
+};
+
+const _STARTER_STORAGE_CATS = [
+  { key: 'refrigerated', label: 'Fridge', storage_type: 'refrigerated', icon: 'bi-thermometer-low', color: '#74c0fc', bg: '#0d3b5e', location: 'Refrigerator', match: ['refriger', 'fridge'] },
+  { key: 'frozen', label: 'Freezer', storage_type: 'frozen', icon: 'bi-snow', color: '#a5b4fc', bg: '#1a1a4d', location: 'Freezer', match: ['freezer', 'frozen'] },
+  { key: 'room_temp', label: 'Room Temp / Counter', storage_type: 'room_temp', icon: 'bi-sun', color: '#ffa94d', bg: '#3b2100', location: 'Counter / Room Temp', match: ['counter', 'room'] },
+  { key: 'pantry', label: 'Pantry / Dry Storage', storage_type: 'dry', icon: 'bi-box-seam', color: '#69db7c', bg: '#1a2e10', location: 'Pantry / Dry Storage', match: ['pantry', 'dry'] },
+];
+
+function updateCatPreview(el) {
+  const row = el && el.closest ? el.closest('.cat-row') : null;
+  if (!row) return;
+  const preview = row.querySelector('.cat-icon-preview');
+  const iconEl = preview && preview.querySelector('i');
+  if (!preview || !iconEl) return;
+  let iconName = (row.querySelector('.cat-icon')?.value || '').trim() || 'bi-box';
+  if (!iconName.startsWith('bi-')) iconName = 'bi-' + iconName;
+  iconEl.className = 'bi ' + iconName.replace(/[^a-z0-9_-]/gi, '');
+  const color = (row.querySelector('.cat-color')?.value || '').trim();
+  if (color) preview.style.color = color;
+}
+
+function updateCatDefaultBadges() {
+  const seen = new Set();
+  const rows = [...document.querySelectorAll('#storage-cat-editor .cat-row')];
+  for (const row of rows) {
+    const st = (row.querySelector('.cat-storage-type')?.value || '').trim();
+    const wrap = row.querySelector('.cat-default-badge-wrap');
+    const badge = row.querySelector('.cat-default-badge');
+    if (!wrap || !badge) continue;
+    if (st && !seen.has(st)) {
+      seen.add(st);
+      badge.textContent = 'Default for ' + (_CAT_TYPE_LABELS[st] || st);
+      wrap.classList.remove('d-none');
+    } else {
+      badge.textContent = '';
+      wrap.classList.add('d-none');
+    }
+  }
+}
+
 function moveCatRow(btn, dir) {
   const row = btn.closest('.storage-order-row');
   if (!row || !row.parentElement) return;
@@ -145,57 +191,84 @@ function moveCatRow(btn, dir) {
   } else if (dir > 0 && row.nextElementSibling) {
     row.parentElement.insertBefore(row.nextElementSibling, row);
   }
+  updateCatDefaultBadges();
+}
+
+function removeCatRow(btn) {
+  const row = btn.closest('.cat-row');
+  if (row) row.remove();
+  updateCatDefaultBadges();
 }
 
 function _catSlug(name) {
   return String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 }
 
-function addCatRow() {
-  const tpl = `<div class="storage-order-row cat-row border rounded p-2">
+function _buildCatRowHtml(c) {
+  const keyAttr = c.key ? ` data-key="${PR.esc(c.key)}"` : '';
+  const origAttr = c.location ? ` data-orig-location="${PR.esc(c.location)}"` : '';
+  const bgAttr = ` data-bg="${PR.esc(c.bg || '#2a2a33')}"`;
+  const matchAttr = c.match && c.match.length ? ` data-match="${PR.esc(c.match.join(', '))}"` : '';
+  const st = c.storage_type || '';
+  return `<div class="storage-order-row cat-row border rounded p-2"${keyAttr}${origAttr}${bgAttr}${matchAttr}>
     <div class="d-flex align-items-start gap-2">
-      <div class="btn-group-vertical btn-group-sm flex-shrink-0 mt-1" role="group" aria-label="Reorder category">
+      <div class="btn-group-vertical btn-group-sm flex-shrink-0 mt-1" role="group" aria-label="Reorder location">
         <button type="button" class="btn btn-outline-secondary" data-on-click="moveCatRow(this, -1)" title="Move up" aria-label="Move up"><i class="bi bi-arrow-up"></i></button>
         <button type="button" class="btn btn-outline-secondary" data-on-click="moveCatRow(this, 1)" title="Move down" aria-label="Move down"><i class="bi bi-arrow-down"></i></button>
       </div>
-      <div class="row g-2 align-items-end flex-grow-1">
-        <div class="col-6 col-md-3">
-          <label class="form-label small mb-1">Name</label>
-          <input class="form-control form-control-sm cat-label" placeholder="Deep Freeze">
+      <div class="flex-grow-1 min-w-0">
+        <div class="row g-2 align-items-end">
+          <div class="col-12 col-md-4">
+            <label class="form-label small mb-1">Name</label>
+            <input class="form-control form-control-sm cat-label" value="${PR.esc(c.label || '')}" placeholder="e.g. Pantry, Deep Freeze, Spice Rack">
+          </div>
+          <div class="col-6 col-md-3">
+            <label class="form-label small mb-1">Type</label>
+            <select class="form-select form-select-sm cat-storage-type" aria-label="Storage type" data-on-change="updateCatDefaultBadges()">
+              <option value=""${st === '' ? ' selected' : ''}>None</option>
+              <option value="refrigerated"${st === 'refrigerated' ? ' selected' : ''}>Refrigerated</option>
+              <option value="frozen"${st === 'frozen' ? ' selected' : ''}>Frozen</option>
+              <option value="room_temp"${st === 'room_temp' ? ' selected' : ''}>Room Temp</option>
+              <option value="dry"${st === 'dry' ? ' selected' : ''}>Dry / Pantry</option>
+            </select>
+          </div>
+          <div class="col-6 col-md-3">
+            <label class="form-label small mb-1">Icon <a href="https://icons.getbootstrap.com/" target="_blank" class="text-secondary" title="Browse icons"><i class="bi bi-box-arrow-up-right"></i></a></label>
+            <div class="input-group input-group-sm">
+              <span class="input-group-text cat-icon-preview" style="background: ${PR.esc(c.bg || '#2a2a33')}; color: ${PR.esc(c.color || '#adb5bd')};" aria-hidden="true"><i class="bi ${PR.esc(c.icon || 'bi-box')}"></i></span>
+              <input class="form-control form-control-sm cat-icon" placeholder="bi-snow" value="${PR.esc(c.icon || 'bi-box')}" data-on-input="updateCatPreview(this)">
+            </div>
+          </div>
+          <div class="col-6 col-md-1">
+            <label class="form-label small mb-1">Color</label>
+            <input type="color" class="form-control form-control-sm form-control-color cat-color" value="${PR.esc(c.color || '#adb5bd')}" data-on-input="updateCatPreview(this)">
+          </div>
+          <div class="col-6 col-md-1 d-grid">
+            <button type="button" class="btn btn-outline-danger btn-sm" data-on-click="removeCatRow(this)" title="Remove" aria-label="Remove"><i class="bi bi-trash"></i></button>
+          </div>
         </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1">Type</label>
-          <select class="form-select form-select-sm cat-storage-type" aria-label="Storage type">
-            <option value="" selected>None</option>
-            <option value="refrigerated">Refrigerated</option>
-            <option value="frozen">Frozen</option>
-            <option value="room_temp">Room Temp</option>
-            <option value="dry">Dry / Pantry</option>
-          </select>
-        </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1">Icon <a href="https://icons.getbootstrap.com/" target="_blank" class="text-secondary" title="Browse icons"><i class="bi bi-box-arrow-up-right"></i></a></label>
-          <input class="form-control form-control-sm cat-icon" placeholder="bi-snow" value="bi-box">
-        </div>
-        <div class="col-6 col-md-1">
-          <label class="form-label small mb-1">Color</label>
-          <input type="color" class="form-control form-control-sm form-control-color cat-color" value="#adb5bd">
-        </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1">Grocy location</label>
-          <input class="form-control form-control-sm cat-location" placeholder="Deep Freeze">
-        </div>
-        <div class="col-9 col-md-1">
-          <label class="form-label small mb-1">Match</label>
-          <input class="form-control form-control-sm cat-match" placeholder="deep freeze">
-        </div>
-        <div class="col-3 col-md-1 d-grid">
-          <button class="btn btn-outline-danger btn-sm" data-on-click="this.closest('.cat-row').remove()" title="Remove"><i class="bi bi-trash"></i></button>
+        <div class="cat-default-badge-wrap mt-1 d-none">
+          <span class="badge text-bg-secondary cat-default-badge" style="font-size:0.7rem;"></span>
         </div>
       </div>
     </div>
   </div>`;
-  document.getElementById('storage-cat-editor').insertAdjacentHTML('beforeend', tpl);
+}
+
+function addCatRow() {
+  const editor = document.getElementById('storage-cat-editor');
+  if (!editor) return;
+  editor.insertAdjacentHTML('beforeend', _buildCatRowHtml({}));
+  updateCatDefaultBadges();
+  const inputs = editor.querySelectorAll('.cat-label');
+  if (inputs.length) inputs[inputs.length - 1].focus();
+}
+
+function resetStorageCategories() {
+  const editor = document.getElementById('storage-cat-editor');
+  if (!editor) return;
+  editor.innerHTML = _STARTER_STORAGE_CATS.map(_buildCatRowHtml).join('');
+  updateCatDefaultBadges();
 }
 
 async function saveStorageCategories() {
@@ -204,54 +277,55 @@ async function saveStorageCategories() {
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving…';
   result.textContent = '';
-  const allRows = [...document.querySelectorAll('#storage-cat-editor .storage-order-row')];
+  const allRows = [...document.querySelectorAll('#storage-cat-editor .cat-row')];
   const categories = [];
-  const disabled_builtins = [];
-  const order = [];
   for (const row of allRows) {
-    if (row.classList.contains('builtin-cat-row')) {
-      const key = row.dataset.key;
-      if (!key) continue;
-      order.push(key);
-      const toggle = row.querySelector('.builtin-cat-toggle');
-      if (toggle && !toggle.checked) disabled_builtins.push(key);
-    } else if (row.classList.contains('cat-row')) {
-      const label = row.querySelector('.cat-label').value.trim();
-      if (!label) continue;
-      const key = row.dataset.key || _catSlug(label);
-      if (key) {
-        row.dataset.key = key;
-        order.push(key);
-      }
-      categories.push({
-        key,
-        label,
-        storage_type: (row.querySelector('.cat-storage-type')?.value || '').trim(),
-        icon:         row.querySelector('.cat-icon').value.trim() || 'bi-box',
-        color:        row.querySelector('.cat-color').value.trim(),
-        bg:           '#2a2a33',
-        location:     row.querySelector('.cat-location').value.trim(),
-        match:        row.querySelector('.cat-match').value.split(',').map(s => s.trim()).filter(Boolean),
-      });
-    }
+    const label = (row.querySelector('.cat-label')?.value || '').trim();
+    if (!label) continue;
+    const key = row.dataset.key || _catSlug(label);
+    if (key) row.dataset.key = key;
+    const origLocation = (row.dataset.origLocation || '').trim();
+    const rawMatch = (row.dataset.match || '').split(',').map(s => s.trim()).filter(Boolean);
+    categories.push({
+      key,
+      label,
+      location: label,
+      orig_location: origLocation,
+      storage_type: (row.querySelector('.cat-storage-type')?.value || '').trim(),
+      icon:         (row.querySelector('.cat-icon')?.value || '').trim() || 'bi-box',
+      color:        (row.querySelector('.cat-color')?.value || '').trim() || '#adb5bd',
+      bg:           (row.dataset.bg || '').trim() || '#2a2a33',
+      match:        rawMatch,
+    });
   }
   try {
     const r = await fetch('setup/storage-categories', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({categories, disabled_builtins, order}),
+      body: JSON.stringify({ unified: true, categories }),
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || r.statusText);
+    // Sync each saved row's origLocation to its newly saved location so a second save won't re-rename.
+    const saved = d.categories || [];
+    allRows.forEach((row, idx) => {
+      if (saved[idx]) {
+        row.dataset.key = saved[idx].key;
+        row.dataset.origLocation = saved[idx].location;
+        row.dataset.match = (saved[idx].match || []).join(', ');
+      }
+    });
+    updateCatDefaultBadges();
     result.className = 'small text-success';
-    result.textContent = 'Saved';
-    setTimeout(() => { result.textContent = ''; }, 3000);
+    const renames = (d.renamed || []).map(x => `${x.from} → ${x.to}`).join(', ');
+    result.textContent = renames ? `Saved (renamed in Grocy: ${renames})` : 'Saved';
+    setTimeout(() => { result.textContent = ''; }, 4000);
   } catch(e) {
     result.className = 'small text-danger';
     result.textContent = e.message;
   } finally {
     btn.disabled = false;
-    btn.innerHTML = '<i class="bi bi-check2 me-1"></i>Save categories';
+    btn.innerHTML = '<i class="bi bi-check2 me-1"></i>Save locations';
   }
 }
 

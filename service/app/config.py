@@ -2007,7 +2007,10 @@ class Settings(BaseSettings):
             "ai": True,
         }
 
-    # User-defined storage categories beyond the four built-ins. Each is a
+    # Unified list of inventory storage categories (overrides legacy built-ins +
+    # custom_storage_categories once saved). None = derive from legacy settings.
+    storage_categories: list | None = setting(None, pull=True)
+    # Legacy user-defined storage categories beyond the four built-ins. Each is a
     # dict {key,label,icon,color,bg,location,match,storage_type}. See storage_categories.py.
     custom_storage_categories: list = setting([], pull=True)
     # Built-in storage category keys hidden from the Inventory dashboard and

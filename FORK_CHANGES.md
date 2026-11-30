@@ -4,6 +4,33 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Unified Editable Storage Locations, Order-Based Defaults & Grocy Location Rename
+
+### Summary
+Removed the built-in vs. custom split for inventory storage categories so every storage location in Settings can be renamed, re-typed, recolored, reordered, or deleted uniformly—with the first location per storage type automatically acting as the default destination for newly scanned items, and renames synced directly to Grocy.
+
+### What Changed
+- **Unified Storage Categories & Order-Based Defaults (`service/app/config.py`, `service/app/storage_categories.py`, `service/app/services/grocy.py`)**:
+  - Added `settings.storage_categories` (`list | None`, falling back smoothly to legacy `custom_storage_categories` / `disabled_storage_categories` / `storage_category_order` when unset) and `normalize_unified_categories()`.
+  - Added `default_category_for_storage_type()`, `default_location_for_storage_type()`, and `default_type_owners()`: the **first** active location in display order for each `storage_type` (`refrigerated`, `frozen`, `room_temp`, `dry`) automatically becomes the default destination when importing/scanning new items, with smart fallback (e.g., missing `room_temp` falls back to default `dry` instead of creating orphaned items in **Other / Unsorted**).
+  - Updated `GrocyClient.import_item()` and `GrocyClient.add_to_product()` to use `default_location_for_storage_type()` and added `GrocyClient.rename_location(old_name, new_name)` (with `Fridge` ↔ `Refrigerator` alias support and collision guard).
+  - Improved `classify_location()` to check exact location/label matches first and rank keyword substring matches by longest keyword first so specific areas (e.g., `Deep Freeze`) always win over shorter keywords (`Freezer`).
+- **Unified Settings Editor UI (`service/app/routers/setup/save.py`, `service/app/routers/setup/page.py`, `service/app/templates/setup/_pane_inventory.html`, `service/app/static/js/setup/helpers.js`)**:
+  - Replaced the separate read-only built-in rows and custom rows in Settings → Inventory with one uniform **Storage locations** editor where every row lets you edit **Name**, **Type**, **Icon** (with a live color-tinted icon preview beside the input), **Color**, reorder with arrows, or remove—with live **`Default for <Type>`** badges that update immediately as you reorder or change types, plus a **Reset defaults** action.
+  - Extended `POST /setup/storage-categories` with `unified: true` so saving automatically renames changed locations in Grocy (best-effort) and persists the unified list.
+
+### Files Added / Modified
+- Modified: `service/app/config.py`
+- Modified: `service/app/storage_categories.py`
+- Modified: `service/app/services/grocy.py`
+- Modified: `service/app/routers/setup/save.py`
+- Modified: `service/app/routers/setup/page.py`
+- Modified: `service/app/templates/setup/_pane_inventory.html`
+- Modified: `service/app/static/js/setup/helpers.js`
+- Modified: `tests/test_storage_categories.py`
+
+---
+
 ## 2026-11-30 — Clean Tap-to-Edit Inventory Rows & In-Modal Move / Lot Removal
 
 ### Summary

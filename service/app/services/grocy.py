@@ -9,7 +9,10 @@ from urllib.parse import quote
 from datetime import date, timedelta
 from ..config import settings
 from ..models.food import FoodItem
-from ..storage_categories import classify_location, custom_categories, is_freezer_location_name, location_for
+from ..storage_categories import (
+    classify_location, custom_categories, default_location_for_storage_type,
+    is_freezer_location_name, location_for,
+)
 from . import proxy_policy, upstream
 from ..plain_digits import plain_int
 
@@ -1368,6 +1371,39 @@ class GrocyClient:
             # created here leave at 0, so the Move dates stay Pantry Raider's.
             extra = {"is_freezer": 1}
         return await self._ensure_object("/objects/locations", name, extra)
+
+    async def rename_location(self, old_name: str, new_name: str) -> bool:
+        """Rename an existing Grocy location from ``old_name`` to ``new_name``.
+
+        Matches ``old_name`` case-insensitively (and falls back to known
+        aliases such as Refrigerator <-> Fridge). No-ops and returns False when
+        ``old_name`` is missing, unchanged, or ``new_name`` already belongs to
+        another Grocy location.
+        """
+        old_clean = (old_name or "").strip()
+        new_clean = (new_name or "").strip()
+        if not old_clean or not new_clean or old_clean.lower() == new_clean.lower():
+            return False
+        rows = await self._cached_list("/objects/locations") or []
+        if any(str(r.get("name") or "").strip().lower() == new_clean.lower() for r in rows):
+            return False
+        candidates = [old_clean.lower()] + [
+            a.lower() for a in _LOCATION_ALIASES.get(old_clean.lower(), ())
+        ]
+        target = None
+        for cand in candidates:
+            target = next(
+                (r for r in rows if str(r.get("name") or "").strip().lower() == cand),
+                None,
+            )
+            if target is not None:
+                break
+        if target is None or target.get("id") is None:
+            return False
+        loc_id = int(target["id"])
+        await self._request("PUT", f"/objects/locations/{loc_id}", {"name": new_clean})
+        self._cache.pop("/objects/locations", None)
+        return True
 
     async def ensure_product_group(self, name: str) -> int:
         return await self._ensure_object("/objects/product_groups", name)
@@ -2941,7 +2977,7 @@ class GrocyClient:
                                                  item.unit, typed)
         if location_id is None:
             location_id = await self.ensure_location(
-                _STORAGE_LABEL[item.storage_type.value])
+                default_location_for_storage_type(item.storage_type.value))
         await self.add_stock(product_id, item.model_copy(update={"quantity": amount}),
                              location_id)
         result = {"product_id": product_id, "name": item.name, "amount": amount}
@@ -2964,7 +3000,7 @@ class GrocyClient:
             amount, note = await self._in_stock_unit(existing, item.quantity,
                                                      item.unit, typed)
             item = item.model_copy(update={"quantity": amount})
-        storage_name = _STORAGE_LABEL[item.storage_type.value]
+        storage_name = default_location_for_storage_type(item.storage_type.value)
         location_id = await self.ensure_location(storage_name)
         group_id = await self.ensure_product_group(item.category.value)
         product_id = await self.ensure_product(item, location_id, group_id)
@@ -3337,6 +3373,7 @@ _STORAGE_LABEL = {
 # "Refrigerator" keeps using it.
 _LOCATION_ALIASES = {
     "refrigerator": ("Fridge",),
+    "fridge": ("Refrigerator",),
 }
 
 

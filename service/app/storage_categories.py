@@ -51,11 +51,26 @@ OTHER = {"key": "other", "label": "Other / Unsorted", "icon": "bi-box",
 
 _BUILTIN_ONLY_KEYS = {c["key"] for c in BUILTIN_CATEGORIES}
 _BUILTIN_KEYS = _BUILTIN_ONLY_KEYS | {"other"}
+_BUILTIN_BY_KEY = {c["key"]: c for c in BUILTIN_CATEGORIES}
 _BUILTIN_STORAGE_TYPE = {c["key"]: c["storage_type"] for c in BUILTIN_CATEGORIES}
 _DEFAULT_COLOR = "#adb5bd"
 _DEFAULT_BG = "#2a2a33"
 _DEFAULT_ICON = "bi-box"
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+_STORAGE_FALLBACK_ORDER: dict[str, tuple[str, ...]] = {
+    "refrigerated": ("refrigerated", "dry", "room_temp", "frozen"),
+    "frozen":       ("frozen", "refrigerated", "dry", "room_temp"),
+    "room_temp":    ("room_temp", "dry", "refrigerated", "frozen"),
+    "dry":          ("dry", "room_temp", "refrigerated", "frozen"),
+}
+
+_DEFAULT_LOCATIONS_BY_TYPE: dict[str, str] = {
+    "refrigerated": "Refrigerator",
+    "frozen":       "Freezer",
+    "room_temp":    "Counter / Room Temp",
+    "dry":          "Pantry / Dry Storage",
+}
 
 
 def _slug(name: str) -> str:
@@ -127,12 +142,69 @@ def _apply_order(items: list[dict]) -> list[dict]:
     return ordered
 
 
+def normalize_unified_categories(raw) -> list[dict]:
+    """Coerce a unified list of storage categories into clean category dicts.
+
+    Every category (whether originally a starter built-in or user-added) is
+    treated uniformly: it may be renamed, recolored, re-typed, reordered, or
+    removed. Blank labels and reserved key ``other`` are skipped; duplicate
+    keys are disambiguated with a numeric suffix so no row is silently lost.
+    """
+    out: list[dict] = []
+    seen: set[str] = {"other"}
+    for entry in raw or []:
+        if not isinstance(entry, dict):
+            continue
+        label = str(entry.get("label") or entry.get("name") or "").strip()
+        if not label:
+            continue
+        base_key = _slug(str(entry.get("key") or label))
+        if not base_key or base_key == "other":
+            base_key = _slug(label) or "area"
+        key = base_key
+        suffix = 2
+        while key in seen:
+            key = f"{base_key}_{suffix}"
+            suffix += 1
+        seen.add(key)
+
+        starter = _BUILTIN_BY_KEY.get(key)
+        location = str(entry.get("location") or label).strip() or label
+        match = entry.get("match")
+        if isinstance(match, str):
+            match = [m.strip() for m in match.split(",")]
+        match_list = [str(m).strip().lower() for m in (match or []) if str(m).strip()]
+        if location.lower() not in match_list:
+            match_list.insert(0, location.lower())
+        if label.lower() not in match_list:
+            match_list.append(label.lower())
+
+        storage_type = _normalize_storage_type(entry.get("storage_type"))
+        default_bg = starter["bg"] if starter else _DEFAULT_BG
+        default_color = starter["color"] if starter else _DEFAULT_COLOR
+        default_icon = starter["icon"] if starter else _DEFAULT_ICON
+        out.append({
+            "key": key,
+            "label": label,
+            "icon": str(entry.get("icon") or default_icon).strip() or default_icon,
+            "color": str(entry.get("color") or default_color).strip() or default_color,
+            "bg": str(entry.get("bg") or default_bg).strip() or default_bg,
+            "location": location,
+            "match": match_list,
+            "storage_type": storage_type,
+            "custom": key not in _BUILTIN_ONLY_KEYS,
+        })
+    return out
+
+
+def default_categories() -> list[dict]:
+    """The 4 starter storage categories (used for fresh installs and Reset)."""
+    return [{**c, "match": list(c["match"]), "custom": False} for c in BUILTIN_CATEGORIES]
+
+
 def editor_categories() -> list[dict]:
-    """All built-in (with disabled flag) and custom categories in saved display
-    order, for the unified reorderable list in Settings."""
-    builtins = builtin_categories_for_editor()
-    customs = [{**c, "disabled": False} for c in custom_categories()]
-    return _apply_order(builtins + customs)
+    """All storage categories in display order for the unified Settings editor."""
+    return all_categories()
 
 
 def _normalize_custom(raw) -> list[dict]:
@@ -179,15 +251,25 @@ def _normalize_custom(raw) -> list[dict]:
 
 def custom_categories() -> list[dict]:
     """User-defined categories from settings (validated/normalized)."""
+    unified = getattr(settings, "storage_categories", None)
+    if unified is not None:
+        return [c for c in normalize_unified_categories(unified) if c["custom"]]
     return _normalize_custom(getattr(settings, "custom_storage_categories", None))
 
 
 def all_categories() -> list[dict]:
-    """Enabled built-ins and valid custom categories in saved display order."""
+    """Active storage categories in saved display order.
+
+    Uses ``settings.storage_categories`` once saved from the unified editor;
+    otherwise derives seamlessly from legacy built-ins + disabled + customs.
+    """
+    unified = getattr(settings, "storage_categories", None)
+    if unified is not None:
+        return normalize_unified_categories(unified)
     disabled = disabled_builtins()
-    builtins = [{**c, "custom": False} for c in BUILTIN_CATEGORIES
+    builtins = [{**c, "match": list(c["match"]), "custom": False} for c in BUILTIN_CATEGORIES
                 if c["key"] not in disabled]
-    return _apply_order(builtins + custom_categories())
+    return _apply_order(builtins + _normalize_custom(getattr(settings, "custom_storage_categories", None)))
 
 
 def category_keys() -> list[str]:
@@ -204,11 +286,51 @@ def storable(cat: dict) -> dict:
     return out
 
 
+def default_category_for_storage_type(storage_type: str | None) -> dict | None:
+    """First active category in display order matching ``storage_type``.
+
+    When no active category carries that exact storage type (e.g. Room Temp
+    was removed), falls back along ``_STORAGE_FALLBACK_ORDER`` (Room Temp ->
+    Dry) so newly added items still land in an active panel.
+    """
+    st = _normalize_storage_type(storage_type)
+    cats = all_categories()
+    if not cats:
+        return None
+    for candidate in _STORAGE_FALLBACK_ORDER.get(st, (st,)):
+        if not candidate:
+            continue
+        for c in cats:
+            if c.get("storage_type") == candidate:
+                return c
+    return cats[0]
+
+
+def default_location_for_storage_type(storage_type: str | None) -> str:
+    """Grocy location name for newly imported items of ``storage_type``."""
+    cat = default_category_for_storage_type(storage_type)
+    if cat and cat.get("location"):
+        return cat["location"]
+    st = _normalize_storage_type(storage_type)
+    return _DEFAULT_LOCATIONS_BY_TYPE.get(st, "Pantry / Dry Storage")
+
+
+def default_type_owners() -> dict[str, str]:
+    """Map each storage_type to the key of the first active category with that
+    exact storage_type (used to show 'Default for ...' badges in Settings)."""
+    owners: dict[str, str] = {}
+    for c in all_categories():
+        st = c.get("storage_type")
+        if st and st not in owners:
+            owners[st] = c["key"]
+    return owners
+
+
 def location_for(key: str) -> str | None:
     """Grocy location name for a bucket key, or None if unknown.
 
-    Falls back to BUILTIN_CATEGORIES even when a built-in panel is disabled on
-    the dashboard, so internal freeze/thaw and Grocy location helpers stay safe.
+    Falls back to BUILTIN_CATEGORIES even when a starter panel is absent, so
+    internal freeze/thaw and Grocy location helpers stay safe.
     """
     for c in all_categories():
         if c["key"] == key:
@@ -220,49 +342,56 @@ def location_for(key: str) -> str | None:
 
 
 def storage_type_for_bucket(bucket: str | None) -> str | None:
-    """Shelf-life storage kind for a bucket key (built-in or custom), or None."""
+    """Shelf-life storage kind for a bucket key, or None."""
     key = (bucket or "").strip()
     if not key or key == "other":
         return None
-    if key in _BUILTIN_STORAGE_TYPE:
-        return _BUILTIN_STORAGE_TYPE[key]
-    for c in custom_categories():
+    for c in all_categories():
         if c["key"] == key:
             return c["storage_type"] or None
+    if key in _BUILTIN_STORAGE_TYPE:
+        return _BUILTIN_STORAGE_TYPE[key]
     return None
 
 
 def is_freezer_location_name(name: str) -> bool:
-    """True when ``name`` is Grocy's built-in freezer location or a custom
-    category configured with storage_type='frozen'."""
+    """True when ``name`` matches any category configured with
+    ``storage_type == 'frozen'`` or Grocy's built-in freezer location."""
     low = (name or "").strip().lower()
     if not low:
         return False
+    for c in all_categories():
+        if c.get("storage_type") == "frozen":
+            if c["location"].strip().lower() == low or c["label"].strip().lower() == low:
+                return True
     frozen_loc = (location_for("frozen") or "").strip().lower()
     if frozen_loc and low == frozen_loc:
         return True
-    for c in custom_categories():
-        if c.get("storage_type") == "frozen" and c["location"].strip().lower() == low:
-            return True
     return False
 
 
 def classify_location(loc_name: str) -> str:
-    """Map a Grocy location name to an enabled bucket key, falling back to 'other'.
+    """Map a Grocy location name to an active bucket key, falling back to 'other'.
 
-    An exact location-name match wins first (so each category reliably owns
-    its own location). Otherwise keyword substrings decide, with custom
-    categories checked before built-ins so a custom "Garage Fridge" can claim
-    a location the built-in "refrigerated" keywords would otherwise grab.
+    1. Exact match on ``location`` or ``label`` wins first (in display order).
+    2. Otherwise substring keyword match, preferring longer/more-specific
+       keywords first (so "deep freeze" beats "freeze" regardless of order),
+       with display order breaking ties.
     """
     low = (loc_name or "").strip().lower()
     if not low:
         return "other"
     cats = all_categories()
     for c in cats:
-        if c["location"].lower() == low:
+        if c["location"].lower() == low or c["label"].lower() == low:
             return c["key"]
-    for c in sorted(cats, key=lambda c: not c["custom"]):
-        if any(kw in low for kw in c["match"]):
-            return c["key"]
-    return "other"
+    best_key = None
+    best_rank = None
+    for idx, c in enumerate(cats):
+        for kw in c["match"]:
+            if kw and kw in low:
+                rank = (-len(kw), 0 if c.get("custom") else 1, idx)
+                if best_rank is None or rank < best_rank:
+                    best_rank = rank
+                    best_key = c["key"]
+    return best_key or "other"
