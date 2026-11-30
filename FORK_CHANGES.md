@@ -4,6 +4,31 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Meal Plan Missing Ingredients Panel with Actionable Resolutions (`/ui/mealplan`)
+
+### Summary
+Added a live **Missing Ingredients** card directly under the Monthly Meal Plan calendar (`/ui/mealplan`) that checks all upcoming recipe-backed meals in the visible month against date-simulated inventory (expirations + scheduled repeating shopping trips + shopping automations) and offers 1-tap resolution buttons.
+
+### What Changed
+- **Analysis Service & Route (`service/app/services/mealplan_missing.py`, `service/app/services/inventory_sim.py`, `service/app/routers/mealie.py`, `tests/data/route_families.json`)**:
+  - Exposed unbought `virtual_lists` snapshots from `simulate_inventory_pure()`.
+  - Built `compute_missing_for_meals_pure()` and `GET /mealie/mealplan/missing?start=...&end=...` reusing `recipe_match` matching (skipping past meals, free-form entries, water/freebies, pantry staples, and optional ingredients).
+  - Classifies each deduplicated missing ingredient into `on_list_no_trip`, `expired_before_meal`, `not_on_list`, or `not_on_list_no_trip`, links matched Grocy product names cleanly for adding, and recommends the closest scheduled store trip (or default store).
+- **Meal Plan UI (`service/app/templates/mealplan_month.html`, `service/app/static/css/mealplan-month.css`, `service/app/static/js/pages/mealplan-month.js`)**:
+  - Added `#mp-missing-section` below the calendar with deduplicated ingredient rows, needed-for meal dates, color-coded reason pills, an optional `Add to:` store override selector (defaulting to `Auto (next trip)`), and 1-tap **Add to `<Store>`** and **Schedule `<Store>` trip** resolution buttons. Auto-refreshes whenever meals, trips, or shopping items change.
+
+### Files Added / Modified
+- Added: `service/app/services/mealplan_missing.py`
+- Added: `tests/test_mealplan_missing.py`
+- Modified: `service/app/services/inventory_sim.py`
+- Modified: `service/app/routers/mealie.py`
+- Modified: `service/app/templates/mealplan_month.html`
+- Modified: `service/app/static/css/mealplan-month.css`
+- Modified: `service/app/static/js/pages/mealplan-month.js`
+- Modified: `tests/data/route_families.json`
+
+---
+
 ## 2026-11-30 — Chronological Inventory Simulation Engine & Inventory Simulation View (`/ui/inventory`)
 
 ### Summary

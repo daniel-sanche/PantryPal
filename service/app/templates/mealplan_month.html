@@ -61,6 +61,26 @@
   <div class="small text-secondary mt-2 d-flex flex-wrap justify-content-between gap-2">
     <span>Tap any date to add a meal or shopping trip. Drag bars to move them, or drag meal edges to change how many days they last.</span>
   </div>
+
+  {% if shopping_backend == 'grocy' and mealplan_backend == 'native' %}
+  <div id="mp-missing-section" class="card mp-missing-card mt-3 d-none">
+    <div class="card-header py-2 px-3 d-flex align-items-center justify-content-between flex-wrap gap-2">
+      <div class="d-flex align-items-center gap-2">
+        <span class="fw-semibold small" id="mp-missing-heading">
+          <i class="bi bi-basket2 text-warning me-1"></i>Missing ingredients
+        </span>
+        <span class="badge rounded-pill text-bg-warning text-dark d-none" id="mp-missing-count">0</span>
+      </div>
+      <div class="d-flex align-items-center gap-2 d-none" id="mp-missing-store-wrap">
+        <label class="small text-secondary mb-0" for="mp-missing-store-select">Add to:</label>
+        <select class="form-select form-select-sm w-auto" id="mp-missing-store-select"
+                aria-label="Target store for adding missing ingredients"
+                data-on-change="mpMissingStoreChanged()"></select>
+      </div>
+    </div>
+    <div id="mp-missing-body"></div>
+  </div>
+  {% endif %}
 </div>
 
 <!-- Add / Edit Meal Modal -->

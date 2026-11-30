@@ -39,6 +39,8 @@
   var tripEditScope = 'single';
   var tripPreviewSeq = 0;
   var tripListDirty = false;
+  var missingState = { meals_checked: 0, missing: [] };
+  var missingStoreOverride = 'auto';
   var tripAcTimer = null;
   var tripAcSeq = 0;
   var tripAcMatches = [];
@@ -360,6 +362,8 @@
   // ── Data Loading ──────────────────────────────────────────────────────────
   async function loadMonth() {
     var grid = buildWeeks(viewYear, viewMonth);
+    var monthStart = fmtIso(new Date(viewYear, viewMonth, 1));
+    var monthEnd = fmtIso(new Date(viewYear, viewMonth + 1, 0));
     var labelEl = $('mp-month-label');
     if (labelEl) labelEl.textContent = MONTH_NAMES[viewMonth] + ' ' + viewYear;
     showNotice('');
@@ -368,6 +372,10 @@
       var reqs = [fetch('mealie/mealplan?' + params.toString())];
       if (HAS_SHOPPING) {
         reqs.push(fetch('mealie/mealplan/shopping-trips?' + params.toString()));
+        if (DATA.backend === 'native') {
+          var mParams = new URLSearchParams({ start: monthStart, end: monthEnd });
+          reqs.push(fetch('mealie/mealplan/missing?' + mParams.toString()));
+        }
       }
       var resps = await Promise.all(reqs);
       var r = resps[0];
@@ -399,6 +407,12 @@
         });
       }
       renderCalendar();
+
+      if (HAS_SHOPPING && DATA.backend === 'native' && resps[2] && resps[2].ok) {
+        var md = await resps[2].json();
+        missingState = md || { meals_checked: 0, missing: [] };
+        renderMissingPanel();
+      }
     } catch (e) {
       showNotice('Could not load meal plan: ' + (e.message || e), 'danger');
     }
@@ -698,6 +712,184 @@
       if (btn) { btn.disabled = false; btn.innerHTML = orig; }
       setModalError('Could not open recipe: ' + (e.message || e));
     }
+  }
+
+  // ── Missing Ingredients Panel ─────────────────────────────────────────────
+  function storeNameForId(lid) {
+    var s = storesCache.find(function (x) { return String(x.id) === String(lid); });
+    return s ? s.name : '';
+  }
+
+  function syncMissingStoreSelect() {
+    var wrap = $('mp-missing-store-wrap');
+    var sel = $('mp-missing-store-select');
+    if (!wrap || !sel) return;
+    var items = (missingState && missingState.missing) || [];
+    if (storesCache.length <= 1 || !items.length) {
+      wrap.classList.add('d-none');
+      return;
+    }
+    var opts = ['<option value="auto">Auto (next trip)</option>'].concat(
+      storesCache.map(function (s) {
+        return '<option value="' + PR.esc(s.id) + '">' + PR.esc(s.name) + '</option>';
+      })
+    );
+    sel.innerHTML = opts.join('');
+    if (missingStoreOverride !== 'auto' && !storesCache.some(function (s) { return String(s.id) === missingStoreOverride; })) {
+      missingStoreOverride = 'auto';
+    }
+    sel.value = missingStoreOverride;
+    wrap.classList.remove('d-none');
+  }
+
+  function mpMissingStoreChanged() {
+    var sel = $('mp-missing-store-select');
+    missingStoreOverride = sel ? sel.value : 'auto';
+    renderMissingPanel();
+  }
+
+  function resolveMissingTargetStore(item) {
+    if (missingStoreOverride && missingStoreOverride !== 'auto') {
+      return {
+        id: missingStoreOverride,
+        name: storeNameForId(missingStoreOverride) || 'list',
+      };
+    }
+    var lid = String(item.recommended_list_id || defaultStoreId || (storesCache[0] && storesCache[0].id) || '');
+    return {
+      id: lid,
+      name: item.recommended_store_name || storeNameForId(lid) || 'list',
+    };
+  }
+
+  function renderMissingPanel() {
+    var sec = $('mp-missing-section');
+    var body = $('mp-missing-body');
+    var countEl = $('mp-missing-count');
+    var headingEl = $('mp-missing-heading');
+    if (!sec || !body) return;
+
+    if (missingState.error) {
+      sec.classList.add('d-none');
+      return;
+    }
+    var checked = Number(missingState.meals_checked || 0);
+    var items = missingState.missing || [];
+    if (checked === 0) {
+      sec.classList.add('d-none');
+      return;
+    }
+
+    sec.classList.remove('d-none');
+    syncMissingStoreSelect();
+
+    if (!items.length) {
+      if (headingEl) {
+        headingEl.innerHTML = '<i class="bi bi-check-circle text-success me-1"></i>All upcoming meals this month are covered';
+      }
+      if (countEl) countEl.classList.add('d-none');
+      body.innerHTML = '';
+      return;
+    }
+
+    if (headingEl) {
+      headingEl.innerHTML = '<i class="bi bi-basket2 text-warning me-1"></i>Missing ingredients for ' + PR.esc(MONTH_NAMES[viewMonth]);
+    }
+    if (countEl) {
+      countEl.textContent = String(items.length);
+      countEl.classList.remove('d-none');
+    }
+
+    var rowsHtml = items.map(function (it) {
+      var mealsTxt = (it.meals || []).map(function (m) {
+        return PR.esc(m.title) + ' (' + PR.esc(prettyShortDate(m.date)) + ')';
+      }).join(' · ');
+
+      var byTxt = prettyShortDate(it.earliest_date);
+      var reasonHtml = '';
+      var actionsHtml = '';
+      var targetStore = resolveMissingTargetStore(it);
+
+      if (it.reason === 'on_list_no_trip') {
+        var listLabel = it.store_name || 'shopping list';
+        var detail = it.next_trip_after
+          ? ('On ' + listLabel + ' · next trip ' + prettyShortDate(it.next_trip_after) + ' (after ' + byTxt + ')')
+          : ('On ' + listLabel + ' · no trip scheduled by ' + byTxt);
+        if (it.expired_date) detail += ' · current expires ' + prettyShortDate(it.expired_date);
+        reasonHtml = '<span class="mp-missing-reason mp-reason-trip">'
+          + '<i class="bi bi-cart-x"></i>' + PR.esc(detail) + '</span>';
+        actionsHtml = '<button type="button" class="btn btn-sm btn-outline-info" '
+          + 'data-on-click="mpMissingScheduleTrip(' + PR.escAttrJs(it.list_id || targetStore.id) + ', ' + PR.escAttrJs(it.recommended_trip_date || it.earliest_date) + ')">'
+          + '<i class="bi bi-calendar-plus me-1"></i>Schedule ' + PR.esc(listLabel) + '</button>';
+      } else if (it.reason === 'expired_before_meal') {
+        var expTxt = it.expired_date
+          ? ('Expires ' + prettyShortDate(it.expired_date) + ' (before ' + byTxt + ')')
+          : ('Expires before ' + byTxt);
+        if (!it.has_trip_before) expTxt += ' · no trip by ' + byTxt;
+        reasonHtml = '<span class="mp-missing-reason mp-reason-expired">'
+          + '<i class="bi bi-hourglass-bottom"></i>' + PR.esc(expTxt) + '</span>';
+        actionsHtml = '<button type="button" class="btn btn-sm btn-outline-primary" '
+          + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', this)">'
+          + '<i class="bi bi-plus-lg me-1"></i>Add to ' + PR.esc(targetStore.name) + '</button>';
+        if (!it.has_trip_before) {
+          actionsHtml += '<button type="button" class="btn btn-sm btn-outline-info" '
+            + 'data-on-click="mpMissingScheduleTrip(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.recommended_trip_date || it.earliest_date) + ')">'
+            + '<i class="bi bi-cart-plus me-1"></i>Schedule trip</button>';
+        }
+      } else if (it.reason === 'not_on_list_no_trip') {
+        reasonHtml = '<span class="mp-missing-reason mp-reason-notrip">'
+          + '<i class="bi bi-exclamation-circle"></i>Not on any list · no trip scheduled by ' + PR.esc(byTxt) + '</span>';
+        actionsHtml = '<button type="button" class="btn btn-sm btn-outline-primary" '
+          + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', this)">'
+          + '<i class="bi bi-plus-lg me-1"></i>Add to ' + PR.esc(targetStore.name) + '</button>'
+          + '<button type="button" class="btn btn-sm btn-outline-info" '
+          + 'data-on-click="mpMissingScheduleTrip(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.recommended_trip_date || it.earliest_date) + ')">'
+          + '<i class="bi bi-cart-plus me-1"></i>Schedule trip</button>';
+      } else {
+        reasonHtml = '<span class="mp-missing-reason mp-reason-plain">'
+          + '<i class="bi bi-bag-plus"></i>Not in pantry or on any shopping list</span>';
+        actionsHtml = '<button type="button" class="btn btn-sm btn-outline-primary" '
+          + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', this)">'
+          + '<i class="bi bi-plus-lg me-1"></i>Add to ' + PR.esc(targetStore.name) + '</button>';
+      }
+
+      return '<div class="list-group-item mp-missing-row">'
+        + '<div class="mp-missing-info">'
+        + '<div class="fw-semibold small">' + PR.esc(it.name) + '</div>'
+        + '<div class="mp-missing-meals">Needed for ' + mealsTxt + '</div>'
+        + '<div>' + reasonHtml + '</div>'
+        + '</div>'
+        + '<div class="mp-missing-actions">' + actionsHtml + '</div>'
+        + '</div>';
+    }).join('');
+
+    body.innerHTML = '<div class="list-group list-group-flush">' + rowsHtml + '</div>';
+  }
+
+  async function mpMissingAddItem(listId, name, btn) {
+    if (!name) return;
+    var orig = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+    }
+    try {
+      var r = await fetch('mealie/shopping/items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ list_id: String(listId || ''), note: name }),
+      });
+      if (!r.ok) throw new Error(await prErrText(r));
+      showNotice('');
+      await loadMonth();
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+      showNotice('Could not add ' + name + ': ' + (e.message || e), 'danger');
+    }
+  }
+
+  function mpMissingScheduleTrip(listId, tripDate) {
+    openAddTripModal(tripDate || todayIso(), false, listId);
   }
 
   // ── Shopping Trip Modal & Embedded Live Shopping List ────────────────────
@@ -1092,7 +1284,7 @@
     } catch (_) {}
   }
 
-  async function openAddTripModal(dateIso, showSwitch) {
+  async function openAddTripModal(dateIso, showSwitch, presetStoreId) {
     if (!HAS_SHOPPING) return;
     editingTripId = null;
     editingTripObj = null;
@@ -1109,7 +1301,7 @@
     var delSeriesBtn = $('mp-trip-delete-series-btn');
     if (delSeriesBtn) delSeriesBtn.classList.add('d-none');
     $('mp-trip-save-btn').innerHTML = '<i class="bi bi-check-lg me-1"></i>Add trip';
-    populateTripStoreSelect(defaultStoreId);
+    populateTripStoreSelect(presetStoreId || defaultStoreId);
     var resolvedDate = dateIso || todayIso();
     $('mp-trip-date').value = resolvedDate;
     populateTripRepeatSelect(resolvedDate, 0, 'weeks');
@@ -1523,6 +1715,7 @@
       });
       if (!r.ok) throw new Error(await prErrText(r));
       showNotice('');
+      await loadMonth();
     } catch (err) {
       showNotice('Could not update meal: ' + (err.message || err), 'danger');
       await loadMonth();
@@ -1612,6 +1805,9 @@
     window.mpTripRepeatChanged = mpTripRepeatChanged;
     window.mpSetTripScope = mpSetTripScope;
     window.mpResetTripOverride = mpResetTripOverride;
+    window.mpMissingStoreChanged = mpMissingStoreChanged;
+    window.mpMissingAddItem = mpMissingAddItem;
+    window.mpMissingScheduleTrip = mpMissingScheduleTrip;
     window.mpTripSuggest = mpTripSuggest;
     window.mpTripPickSuggestion = mpTripPickSuggestion;
     window.mpTripAddItem = mpTripAddItem;

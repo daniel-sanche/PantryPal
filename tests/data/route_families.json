@@ -88,6 +88,7 @@
  "GET /manifest.webmanifest": "public",
  "GET /mealie/foods/suggest": "kitchen",
  "GET /mealie/mealplan": "kitchen",
+ "GET /mealie/mealplan/missing": "kitchen",
  "GET /mealie/mealplan/shopping-trips": "kitchen",
  "GET /mealie/mealplan/shopping-trips/preview": "kitchen",
  "GET /mealie/mealplan/summary": "kitchen",

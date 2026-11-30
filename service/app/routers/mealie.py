@@ -335,6 +335,22 @@ async def get_mealplan_shopping_trips(
     return await shopping_trips.get_trips_for_range(db, start_s, end_s)
 
 
+@router.get("/mealplan/missing")
+async def get_mealplan_missing(
+    start: str = "",
+    end: str = "",
+    db: Session = Depends(get_db),
+):
+    """Missing ingredients for upcoming planned meals in [start, end],
+    evaluated against date-simulated inventory, shopping lists, automations,
+    and scheduled shopping trips."""
+    from ..services import mealplan_missing
+    today = date.today()
+    start_s = (start or "").strip() or today.isoformat()
+    end_s = (end or "").strip() or (today + timedelta(days=31)).isoformat()
+    return await mealplan_missing.get_missing_for_range(db, start_s, end_s)
+
+
 @router.get("/mealplan/shopping-trips/preview")
 async def get_mealplan_shopping_trip_preview(
     list_id: str,

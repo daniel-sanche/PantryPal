@@ -271,6 +271,23 @@ def simulate_inventory_pure(
     expired_items.sort(key=lambda x: (-(x.get("days_remaining") or -99999), str(x.get("name") or "").lower()))
 
     unbought_list_count = sum(len(bag) for bag in virtual_lists.values())
+    virtual_lists_wire: dict[str, list[dict]] = {}
+    for lid, bag in virtual_lists.items():
+        if not bag:
+            continue
+        sname = store_names.get(lid, f"Store #{lid}")
+        virtual_lists_wire[lid] = [
+            {
+                "name": entry["name"],
+                "product_id": entry.get("product_id"),
+                "quantity": float(entry.get("quantity") or 1.0),
+                "from_automation": bool(entry.get("from_automation")),
+                "due_date": entry.get("due_date") or "",
+                "list_id": lid,
+                "store_name": sname,
+            }
+            for entry in bag.values()
+        ]
     from_trips = sum(1 for i in active_items if i.get("sim_source") in ("shopping_trip", "automation"))
     from_automations = sum(1 for i in active_items if i.get("sim_source") == "automation")
     expiring_soon = sum(1 for i in active_items if i.get("urgency") in ("today", "3d"))
@@ -282,6 +299,7 @@ def simulate_inventory_pure(
         "items": active_items,
         "expired_items": expired_items,
         "trips_applied": trips_applied,
+        "virtual_lists": virtual_lists_wire,
         "summary": {
             "total": len(active_items),
             "from_stock": len(active_items) - from_trips,

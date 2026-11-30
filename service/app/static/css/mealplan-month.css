@@ -393,6 +393,84 @@
   pointer-events: none;
 }
 
+/* Missing ingredients panel under the calendar */
+.mp-missing-card {
+  border-radius: 0.85rem;
+  overflow: hidden;
+}
+
+.mp-missing-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 0.9rem;
+}
+
+.mp-missing-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mp-missing-meals {
+  font-size: 0.78rem;
+  color: var(--bs-secondary-color);
+  margin-top: 0.1rem;
+}
+
+.mp-missing-reason {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.74rem;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  margin-top: 0.25rem;
+}
+
+.mp-reason-trip {
+  background: rgba(6, 182, 212, 0.16);
+  border: 1px solid rgba(6, 182, 212, 0.45);
+  color: var(--bs-body-color);
+}
+
+.mp-reason-expired {
+  background: rgba(239, 68, 68, 0.15);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.mp-reason-notrip {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: var(--bs-body-color);
+}
+
+.mp-reason-plain {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: var(--bs-secondary-color);
+}
+
+.mp-missing-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+@media (max-width: 639.98px) {
+  .mp-missing-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mp-missing-actions {
+    justify-content: flex-start;
+  }
+}
+
 /* Floating drag pill */
 .mp-drag-ghost {
   position: fixed;
