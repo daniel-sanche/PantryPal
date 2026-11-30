@@ -109,29 +109,42 @@ def test_mealplan_shopping_trips_crud_preview_and_calendar_ui(monkeypatch, tmp_p
             t2 = client.post("/mealie/mealplan/shopping-trips", json={"date": "2026-12-10", "list_id": "2"}).json()["trip"]
             assert t1["store_name"] == "Trader Joe's"
 
-            # 4. Range query returns counts reflecting current items + projected automations per date
+            # 4. Range query: first trip (Dec 5) gets current list; later trip (Dec 10)
+            #    assumes Dec 5 cleared the current list and only counts newly scheduled items!
             rng = client.get("/mealie/mealplan/shopping-trips?start=2026-12-01&end=2026-12-31").json()
             by_id = {x["id"]: x for x in rng["trips"]}
+            assert by_id[t1["id"]]["has_earlier_trip"] is False
             assert by_id[t1["id"]]["current_count"] == 2
             assert by_id[t1["id"]]["projected_count"] == 0
             assert by_id[t1["id"]]["total_count"] == 2
 
-            assert by_id[t2["id"]]["current_count"] == 2
+            assert by_id[t2["id"]]["has_earlier_trip"] is True
+            assert by_id[t2["id"]]["prev_trip_date"] == "2026-12-05"
+            assert by_id[t2["id"]]["current_count"] == 0
             assert by_id[t2["id"]]["projected_count"] == 1
-            assert by_id[t2["id"]]["total_count"] == 3
+            assert by_id[t2["id"]]["total_count"] == 1
 
-            # 5. Preview endpoint returns live current items (with automated/in_db) + projected automations
-            prev = client.get("/mealie/mealplan/shopping-trips/preview?list_id=2&date=2026-12-10").json()
-            assert prev["store_name"] == "Trader Joe's"
-            items_by_note = {i["note"]: i for i in prev["items"]}
+            # 5. Preview endpoint:
+            #    - First trip (Dec 5): live current items (with automated/in_db)
+            #    - Later trip (Dec 10): omits current list, shows only new scheduled items (Oat Milk due Dec 7)
+            prev1 = client.get("/mealie/mealplan/shopping-trips/preview?list_id=2&date=2026-12-05").json()
+            assert prev1["store_name"] == "Trader Joe's"
+            assert prev1["has_earlier_trip"] is False
+            items_by_note = {i["note"]: i for i in prev1["items"]}
             assert items_by_note["Bananas"]["automated"] is True
             assert items_by_note["Bananas"]["in_db"] is True
             assert items_by_note["Mystery Sauce"]["in_db"] is False
-            assert [p["note"] for p in prev["projected"]] == ["Oat Milk"]
-            assert prev["projected"][0]["in_db"] is True
-            assert prev["projected"][0]["due_date"] == "2026-12-07"
+            assert prev1["projected"] == []
 
-            # 6. Move trip t1 to Dec 8 (now includes Oat Milk!) and delete both trips cleanly
+            prev2 = client.get("/mealie/mealplan/shopping-trips/preview?list_id=2&date=2026-12-10").json()
+            assert prev2["has_earlier_trip"] is True
+            assert prev2["prev_trip_date"] == "2026-12-05"
+            assert prev2["items"] == []
+            assert [p["note"] for p in prev2["projected"]] == ["Oat Milk"]
+            assert prev2["projected"][0]["in_db"] is True
+            assert prev2["projected"][0]["due_date"] == "2026-12-07"
+
+            # 6. Move trip t1 to Dec 8 (now t1 picks up Oat Milk due Dec 7, and t2 on Dec 10 has 0 new items!)
             upd = client.put(f"/mealie/mealplan/shopping-trips/{t1['id']}", json={"date": "2026-12-08"})
             assert upd.status_code == 200
             assert upd.json()["trip"]["date"] == "2026-12-08"
@@ -140,6 +153,10 @@ def test_mealplan_shopping_trips_crud_preview_and_calendar_ui(monkeypatch, tmp_p
             moved = next(x for x in rng2["trips"] if x["id"] == t1["id"])
             assert moved["projected_count"] == 1
             assert moved["total_count"] == 3
+            later_t2 = next(x for x in rng2["trips"] if x["id"] == t2["id"])
+            assert later_t2["current_count"] == 0
+            assert later_t2["projected_count"] == 0
+            assert later_t2["total_count"] == 0
 
             # 6b. Past shopping trip omits current list and shows inventory purchases from that day
             fake_log = [

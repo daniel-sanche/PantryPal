@@ -245,15 +245,15 @@
             <span class="badge rounded-pill text-bg-secondary" id="mp-trip-list-count">0</span>
           </div>
 
-          <div class="p-2 border-bottom" id="mp-trip-add-wrap">
+          <div class="p-2 border-bottom d-none" id="mp-trip-sched-wrap">
             <div class="mp-ac-wrap" id="mp-trip-ac-wrap">
-              <form class="input-group input-group-sm" data-on-submit="mpTripAddItem(event)">
-                <input type="text" class="form-control" id="mp-trip-add-input"
-                       placeholder="Add item to this store…" autocomplete="off"
+              <form class="input-group input-group-sm" data-on-submit="mpTripScheduleItem(event)">
+                <input type="text" class="form-control" id="mp-trip-sched-input"
+                       placeholder="Schedule one-off item…" autocomplete="off"
                        role="combobox" aria-autocomplete="list" aria-expanded="false"
                        aria-controls="mp-trip-ac-menu"
                        data-on-input="mpTripSuggest(this.value)">
-                <button class="btn btn-primary" type="submit" aria-label="Add item">
+                <button class="btn btn-outline-info" type="submit" aria-label="Schedule one-off item">
                   <i class="bi bi-plus-lg"></i>
                 </button>
               </form>

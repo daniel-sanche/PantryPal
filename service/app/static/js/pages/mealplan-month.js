@@ -38,6 +38,7 @@
   var editingTripObj = null;
   var tripEditScope = 'single';
   var tripPreviewSeq = 0;
+  var tripPreviewData = null;
   var tripListDirty = false;
   var missingState = { meals_checked: 0, missing: [] };
   var missingStoreOverride = 'auto';
@@ -978,14 +979,14 @@
     tripAcMatches = [];
     tripAcIdx = -1;
     var menu = $('mp-trip-ac-menu');
-    var input = $('mp-trip-add-input');
+    var input = $('mp-trip-sched-input');
     if (menu) { menu.classList.add('d-none'); menu.innerHTML = ''; }
     if (input) input.setAttribute('aria-expanded', 'false');
   }
 
   function renderTripAc() {
     var menu = $('mp-trip-ac-menu');
-    var input = $('mp-trip-add-input');
+    var input = $('mp-trip-sched-input');
     if (!menu || !input) return;
     if (!tripAcMatches.length) { closeTripAc(); return; }
     menu.innerHTML = tripAcMatches.map(function (name, idx) {
@@ -1033,13 +1034,21 @@
     var body = $('mp-trip-items-body');
     var heading = $('mp-trip-list-heading');
     var countEl = $('mp-trip-list-count');
-    var addWrap = $('mp-trip-add-wrap');
-    var addInput = $('mp-trip-add-input');
+    var schedWrap = $('mp-trip-sched-wrap');
+    var schedInput = $('mp-trip-sched-input');
     if (!body) return;
+
+    function openPageLink(href, label) {
+      return '<a href="' + href + '" class="text-secondary text-decoration-none ms-1" '
+        + 'title="' + PR.esc(label) + '" aria-label="' + PR.esc(label) + '">'
+        + '<i class="bi bi-box-arrow-up-right"></i></a>';
+    }
 
     var storeName = data.store_name || 'Shopping list';
     if (data.is_past) {
-      if (addWrap) addWrap.classList.add('d-none');
+      tripPreviewData = null;
+      if (schedWrap) schedWrap.classList.add('d-none');
+      closeTripAc();
       var added = data.added_to_inventory || [];
       if (heading) heading.textContent = 'Added to inventory on ' + prettyShortDate(data.date);
       if (countEl) countEl.textContent = added.length === 1 ? '1 item' : added.length + ' items';
@@ -1060,74 +1069,105 @@
       return;
     }
 
-    if (addWrap) addWrap.classList.remove('d-none');
-    if (heading) heading.textContent = storeName + ' list';
-    if (addInput) addInput.placeholder = 'Add to ' + storeName + '…';
+    tripPreviewData = data;
+    var hasEarlier = !!data.has_earlier_trip;
+    if (schedWrap) schedWrap.classList.remove('d-none');
+    if (schedInput) {
+      schedInput.placeholder = hasEarlier
+        ? ('Schedule one-off for ' + prettyShortDate(data.date) + '…')
+        : ('Add to ' + storeName + '…');
+    }
+    if (heading) {
+      heading.innerHTML = hasEarlier
+        ? (PR.esc('Scheduled for ' + prettyShortDate(data.date)) + openPageLink('ui/shopping-automations', 'Manage automations'))
+        : (PR.esc(storeName + ' list') + openPageLink('ui/shopping', 'Edit shopping list'));
+    }
 
-    var items = data.items || [];
+    var items = hasEarlier ? [] : (data.items || []);
     var projected = data.projected || [];
     var unchecked = items.filter(function (i) { return !i.checked; }).length;
     var total = unchecked + projected.length;
     if (countEl) {
-      countEl.textContent = projected.length
-        ? (unchecked + ' on list · ' + projected.length + ' scheduled')
-        : (total === 1 ? '1 item' : total + ' items');
+      if (hasEarlier) {
+        countEl.textContent = projected.length === 1 ? '1 scheduled' : (projected.length + ' scheduled');
+      } else {
+        countEl.textContent = projected.length
+          ? (unchecked + ' on list · ' + projected.length + ' scheduled')
+          : (total === 1 ? '1 item' : total + ' items');
+      }
     }
 
     if (!items.length && !projected.length) {
-      body.innerHTML = '<div class="text-secondary small p-3 text-center">No items on '
-        + PR.esc(storeName) + ' for ' + PR.esc(prettyShortDate(data.date)) + ' yet. Add one above.</div>';
+      if (hasEarlier) {
+        var prevLbl = data.prev_trip_date ? prettyShortDate(data.prev_trip_date) : 'an earlier trip';
+        body.innerHTML = '<div class="text-secondary small p-3 text-center">'
+          + 'Your current ' + PR.esc(storeName) + ' list will be cleared on ' + PR.esc(prevLbl) + '. '
+          + 'No new scheduled items for ' + PR.esc(prettyShortDate(data.date)) + ' yet.'
+          + '</div>';
+      } else {
+        body.innerHTML = '<div class="text-secondary small p-3 text-center">No items on '
+          + PR.esc(storeName) + ' for ' + PR.esc(prettyShortDate(data.date)) + ' yet.</div>';
+      }
       return;
     }
 
     var html = '';
     if (items.length) {
       html += '<div class="list-group list-group-flush">' + items.map(function (i) {
-        var idStr = String(i.id);
-        var idArg = PR.escAttrJs(idStr);
+        var idArg = PR.escAttrJs(String(i.id));
         var lbl = i.display || i.note || (i.food && i.food.name) || '';
         var autoIcon = i.automated
           ? '<i class="bi bi-arrow-repeat text-info ms-2 mp-trip-auto-icon" title="Added automatically by Shopping Automations"></i>'
           : '';
-        var freeformIcon = i.in_db === false
-          ? '<i class="bi bi-pencil text-secondary ms-2 mp-trip-freeform-icon" title="Custom entry (not in inventory database yet)"></i>'
-          : '';
+        var rowCls = i.checked ? ' opacity-50 text-decoration-line-through' : '';
+        var leadIcon = i.checked ? 'bi-check2 text-success' : 'bi-dot text-secondary';
         return '<div class="list-group-item mp-trip-item-row">'
-          + '<div class="form-check mb-0 ' + (i.checked ? 'opacity-50' : '') + '">'
-          + '<input class="form-check-input" type="checkbox" ' + (i.checked ? 'checked' : '')
-          + ' id="mp-tchk-' + PR.esc(idStr) + '" data-on-change="mpTripToggleItem(' + idArg + ', this.checked)">'
-          + '<label class="form-check-label d-block ' + (i.checked ? 'text-decoration-line-through' : '') + '" for="mp-tchk-' + PR.esc(idStr) + '">'
-          + PR.esc(lbl) + autoIcon + freeformIcon
-          + '</label>'
+          + '<div class="d-flex align-items-center gap-1 min-width-0' + rowCls + '">'
+          + '<i class="bi ' + leadIcon + ' flex-shrink-0"></i>'
+          + '<span class="small text-truncate">' + PR.esc(lbl) + '</span>'
+          + autoIcon
           + '</div>'
-          + '<button type="button" class="btn btn-sm btn-link text-secondary p-0 px-1" '
-          + 'data-on-click="mpTripRemoveItem(' + idArg + ')" title="Remove from list" aria-label="Remove ' + PR.esc(lbl) + '">'
+          + '<button type="button" class="btn btn-sm btn-link text-secondary p-0 px-1 flex-shrink-0" '
+          + 'data-on-click="mpTripRemoveItem(' + idArg + ', this)" title="Remove from list" aria-label="Remove ' + PR.esc(lbl) + '">'
           + '<i class="bi bi-x-lg"></i></button>'
           + '</div>';
       }).join('') + '</div>';
     }
 
     if (projected.length) {
-      html += '<div class="mp-trip-section-hdr">'
-        + '<i class="bi bi-arrow-repeat text-info me-1"></i>Scheduled automations by ' + PR.esc(prettyShortDate(data.date))
-        + '</div>';
+      if (!hasEarlier) {
+        html += '<div class="mp-trip-section-hdr">'
+          + '<i class="bi bi-arrow-repeat text-info me-1"></i>Scheduled automations by ' + PR.esc(prettyShortDate(data.date))
+          + openPageLink('ui/shopping-automations', 'Manage automations')
+          + '</div>';
+      } else if (data.prev_trip_date) {
+        html += '<div class="mp-trip-section-hdr">'
+          + '<i class="bi bi-calendar-event text-info me-1"></i>Added after your ' + PR.esc(prettyShortDate(data.prev_trip_date)) + ' ' + PR.esc(storeName) + ' trip'
+          + '</div>';
+      }
       html += '<div class="list-group list-group-flush">' + projected.map(function (p) {
         var lbl = p.display || p.note || '';
         var isOnce = p.one_shot || p.interval_unit === 'once';
         var dueTxt = p.due_date
-          ? (isOnce ? ('One-time · ' + prettyShortDate(p.due_date)) : ('Due ' + prettyShortDate(p.due_date)))
+          ? (isOnce ? ('Adds ' + prettyShortDate(p.due_date)) : ('Due ' + prettyShortDate(p.due_date)))
           : (isOnce ? 'One-time' : 'Scheduled');
         var iconCls = isOnce ? 'bi-calendar-event' : 'bi-arrow-repeat';
         var iconTitle = isOnce ? 'One-time scheduled add' : 'Will be added automatically';
+        var delOneOffBtn = (isOnce && p.automation_id)
+          ? '<button type="button" class="btn btn-sm btn-link text-secondary p-0 px-1 flex-shrink-0" '
+            + 'data-on-click="mpTripDeleteOneOff(' + p.automation_id + ', this)" '
+            + 'title="Remove scheduled one-off" aria-label="Remove ' + PR.esc(lbl) + '">'
+            + '<i class="bi bi-x-lg"></i></button>'
+          : '';
         return '<div class="list-group-item mp-trip-item-row mp-trip-proj-row">'
           + '<div class="d-flex align-items-center gap-2 min-width-0">'
           + '<i class="bi ' + iconCls + ' text-info flex-shrink-0" title="' + iconTitle + '"></i>'
           + '<span class="small text-truncate">' + PR.esc(lbl) + '</span>'
-          + '<span class="badge text-bg-secondary opacity-75 flex-shrink-0">' + PR.esc(dueTxt) + '</span>'
           + '</div>'
-          + '<button type="button" class="btn btn-sm btn-outline-info py-0 px-2 flex-shrink-0" '
-          + 'data-on-click="mpTripMaterializeRule(' + p.automation_id + ', this)" title="Add to list now">'
-          + '<i class="bi bi-plus-lg"></i></button>'
+          + '<div class="d-flex align-items-center gap-1 flex-shrink-0">'
+          + '<span class="badge text-bg-secondary opacity-75">' + PR.esc(dueTxt) + '</span>'
+          + delOneOffBtn
+          + '</div>'
           + '</div>';
       }).join('') + '</div>';
     }
@@ -1268,19 +1308,39 @@
     loadTripPreview();
   }
 
-  async function mpTripAddNote(note) {
-    var clean = String(note || '').trim();
+  async function mpTripScheduleOneOff(name) {
+    var clean = String(name || '').trim();
     var sel = $('mp-trip-store');
-    if (!clean || !sel || !sel.value) return;
+    if (!clean || !sel || !sel.value || !tripPreviewData || tripPreviewData.is_past) return;
     setTripError('');
     try {
-      var r = await fetch('mealie/shopping/items', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ list_id: sel.value, note: clean }),
-      });
+      var r;
+      if (tripPreviewData.has_earlier_trip) {
+        var tripDate = $('mp-trip-date') ? $('mp-trip-date').value : tripPreviewData.date;
+        var schedDate = tripPreviewData.prev_trip_date
+          ? addDays(tripPreviewData.prev_trip_date, 1)
+          : (tripDate || todayIso());
+        if (tripDate && schedDate > tripDate) schedDate = tripDate;
+        r = await fetch('mealie/shopping/automations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            item_name: clean,
+            list_id: String(sel.value),
+            interval_value: 1,
+            interval_unit: 'once',
+            next_run_date: schedDate,
+          }),
+        });
+      } else {
+        r = await fetch('mealie/shopping/items', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ list_id: String(sel.value), note: clean }),
+        });
+      }
       if (!r.ok) throw new Error(await prErrText(r));
-      var input = $('mp-trip-add-input');
+      var input = $('mp-trip-sched-input');
       if (input) input.value = '';
       tripListDirty = true;
       await loadTripPreview();
@@ -1292,59 +1352,45 @@
 
   function mpTripPickSuggestion(name) {
     closeTripAc();
-    mpTripAddNote(name);
+    mpTripScheduleOneOff(name);
   }
 
-  function mpTripAddItem(ev) {
+  function mpTripScheduleItem(ev) {
     ev.preventDefault();
     closeTripAc();
-    var input = $('mp-trip-add-input');
-    if (input) mpTripAddNote(input.value);
+    var input = $('mp-trip-sched-input');
+    if (input) mpTripScheduleOneOff(input.value);
   }
 
-  async function mpTripToggleItem(id, checked) {
+  async function mpTripRemoveItem(id, btn) {
+    if (btn) btn.disabled = true;
     setTripError('');
     try {
       var r = await fetch('mealie/shopping/items/' + encodeURIComponent(id), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ checked: checked }),
+        method: 'DELETE',
       });
-      if (!r.ok) throw new Error(await prErrText(r));
-      tripListDirty = true;
-      await loadTripPreview();
-    } catch (e) {
-      setTripError('Could not update item: ' + (e.message || e));
-      await loadTripPreview();
-    }
-  }
-
-  async function mpTripRemoveItem(id) {
-    setTripError('');
-    try {
-      var r = await fetch('mealie/shopping/items/' + encodeURIComponent(id), { method: 'DELETE' });
       if (!r.ok) throw new Error(await prErrText(r));
       tripListDirty = true;
       await loadTripPreview();
     } catch (e) {
       setTripError('Could not remove item: ' + (e.message || e));
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
-  async function mpTripMaterializeRule(ruleId, btn) {
+  async function mpTripDeleteOneOff(ruleId, btn) {
     if (btn) btn.disabled = true;
     setTripError('');
     try {
-      var r = await fetch('mealie/shopping/automations/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: [ruleId] }),
+      var r = await fetch('mealie/shopping/automations/' + encodeURIComponent(ruleId), {
+        method: 'DELETE',
       });
       if (!r.ok) throw new Error(await prErrText(r));
       tripListDirty = true;
       await loadTripPreview();
     } catch (e) {
-      setTripError('Could not add scheduled item: ' + (e.message || e));
+      setTripError('Could not remove scheduled item: ' + (e.message || e));
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -1383,8 +1429,8 @@
     $('mp-trip-date').value = resolvedDate;
     populateTripRepeatSelect(resolvedDate, 0, 'weeks');
     syncTripScopeUI();
-    var addInput = $('mp-trip-add-input');
-    if (addInput) addInput.value = '';
+    var schedInput = $('mp-trip-sched-input');
+    if (schedInput) schedInput.value = '';
     bootstrap.Modal.getOrCreateInstance($('mpTripModal')).show();
     loadTripPreview();
   }
@@ -1444,8 +1490,8 @@
     }
     syncTripScopeUI();
 
-    var addInput = $('mp-trip-add-input');
-    if (addInput) addInput.value = '';
+    var schedInput = $('mp-trip-sched-input');
+    if (schedInput) schedInput.value = '';
     bootstrap.Modal.getOrCreateInstance($('mpTripModal')).show();
     loadTripPreview();
   }
@@ -1831,7 +1877,7 @@
       });
     }
 
-    var tripInput = $('mp-trip-add-input');
+    var tripInput = $('mp-trip-sched-input');
     var tripAcWrap = $('mp-trip-ac-wrap');
     if (tripInput) {
       tripInput.addEventListener('keydown', function (e) {
@@ -1888,10 +1934,9 @@
     window.mpMissingScheduleTrip = mpMissingScheduleTrip;
     window.mpTripSuggest = mpTripSuggest;
     window.mpTripPickSuggestion = mpTripPickSuggestion;
-    window.mpTripAddItem = mpTripAddItem;
-    window.mpTripToggleItem = mpTripToggleItem;
+    window.mpTripScheduleItem = mpTripScheduleItem;
     window.mpTripRemoveItem = mpTripRemoveItem;
-    window.mpTripMaterializeRule = mpTripMaterializeRule;
+    window.mpTripDeleteOneOff = mpTripDeleteOneOff;
     window.mpSaveTrip = mpSaveTrip;
     window.mpDeleteTrip = mpDeleteTrip;
     window.mpTitleInput = mpTitleInput;

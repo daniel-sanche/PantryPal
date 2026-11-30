@@ -507,35 +507,63 @@ def projected_automations_for_date(
     prev_trip_date: str | None = None,
     today_iso: str | None = None,
 ) -> list[dict]:
-    """Return enabled automation items for ``list_id`` due on or before ``trip_date``
-    that are not already present on the store's current shopping list. Pure.
+    """Return enabled automation items for ``list_id`` expected to land on ``trip_date``. Pure.
 
-    For one-shot rules (``interval_unit == 'once'``), if ``prev_trip_date`` is
-    provided and falls on or after the rule's effective trigger date (meaning an
-    earlier upcoming trip to the same store will already pick it up), the rule
-    is omitted from this later trip's preview.
+    - **Next trip to this store** (no ``prev_trip_date``): returns rules due on
+      or before ``trip_date`` that are not already present on the live list.
+    - **Subsequent trip** (``prev_trip_date`` falls in ``[today, trip_date)``):
+      assumes the earlier trip cleared the live list and earlier firings, and
+      returns only rules (one-shot or recurring cycles) that fire strictly
+      after ``prev_trip_date`` and on or before ``trip_date``.
     """
+    from . import shopping_automations
+
     lid = str(list_id or "").strip()
-    if not lid or _parse_iso(trip_date) is None:
+    trip_d = _parse_iso(trip_date)
+    if not lid or trip_d is None:
         return []
 
-    eff_today = today_iso or date.today().isoformat()
-    seen: set[str] = {s.strip().lower() for s in (existing_names or set()) if str(s).strip()}
+    today_d = _parse_iso(today_iso) or date.today()
+    prev_d = _parse_iso(prev_trip_date)
+    has_earlier = prev_d is not None and today_d <= prev_d < trip_d
+
+    seen: set[str] = (
+        set()
+        if has_earlier
+        else {s.strip().lower() for s in (existing_names or set()) if str(s).strip()}
+    )
     out: list[dict] = []
     for r in rules or []:
         if not r.get("enabled"):
             continue
         if str(r.get("list_id") or "") != lid:
             continue
-        next_dt = str(r.get("next_run_date") or "").strip()
-        if next_dt and next_dt > trip_date:
-            continue
         unit = str(r.get("interval_unit") or "weeks").strip().lower()
         is_once = unit in ("once", "one-time", "one_time", "onetime") or bool(r.get("one_shot"))
-        if is_once and prev_trip_date:
-            eff_due = max(eff_today, next_dt) if next_dt else eff_today
-            if eff_today <= prev_trip_date < trip_date and prev_trip_date >= eff_due:
+        raw_next = _parse_iso(r.get("next_run_date"))
+        eff_next = raw_next if raw_next is not None else today_d
+        if eff_next < today_d:
+            eff_next = today_d
+
+        if not has_earlier:
+            if eff_next > trip_d:
                 continue
+            fire_d = eff_next
+        else:
+            if is_once:
+                if not (prev_d < eff_next <= trip_d):
+                    continue
+                fire_d = eff_next
+            else:
+                step = max(1, int(shopping_automations.interval_days(r.get("interval_value", 1), unit)))
+                cur = eff_next
+                if cur <= prev_d:
+                    jumps = ((prev_d - cur).days // step) + 1
+                    cur = cur + timedelta(days=jumps * step)
+                if cur > trip_d:
+                    continue
+                fire_d = cur
+
         name = str(r.get("item_name") or "").strip()
         if not name:
             continue
@@ -558,7 +586,7 @@ def projected_automations_for_date(
             "in_db": bool(known_names and key in known_names),
             "automated": True,
             "projected": True,
-            "due_date": next_dt or trip_date,
+            "due_date": fire_d.isoformat(),
             "interval_value": int(r.get("interval_value") or 1),
             "interval_unit": unit or "weeks",
             "one_shot": is_once,
@@ -627,17 +655,22 @@ async def get_trips_for_range(db: Session, start: str, end: str) -> dict:
                 "total_count": 0,
             })
             continue
-        rows = items_by_list.get(lid, [])
-        existing_names: set[str] = set()
-        unchecked = 0
-        for r in rows:
-            if not int(r.get("done") or 0):
-                unchecked += 1
-            for k in (r.get("note"), r.get("product_name")):
-                if k:
-                    existing_names.add(str(k).strip().lower())
         earlier = [d for d in upcoming_dates_by_list.get(lid, []) if today_iso <= d < t["date"]]
         prev_td = max(earlier) if earlier else None
+        has_earlier = prev_td is not None
+        if has_earlier:
+            existing_names = set()
+            unchecked = 0
+        else:
+            rows = items_by_list.get(lid, [])
+            existing_names = set()
+            unchecked = 0
+            for r in rows:
+                if not int(r.get("done") or 0):
+                    unchecked += 1
+                for k in (r.get("note"), r.get("product_name")):
+                    if k:
+                        existing_names.add(str(k).strip().lower())
         projected = projected_automations_for_date(
             rules, lid, t["date"], existing_names,
             prev_trip_date=prev_td, today_iso=today_iso,
@@ -646,6 +679,8 @@ async def get_trips_for_range(db: Session, start: str, end: str) -> dict:
             **t,
             "store_name": store_names.get(lid) or t["store_name"] or f"Store #{lid}",
             "is_past": False,
+            "has_earlier_trip": has_earlier,
+            "prev_trip_date": prev_td or "",
             "current_count": unchecked,
             "projected_count": len(projected),
             "total_count": unchecked + len(projected),
@@ -728,7 +763,6 @@ async def get_trip_preview(db: Session, list_id: str, trip_date: str) -> dict:
         }
 
     rules = await run_in_threadpool(shopping_automations.list_rules, db)
-    rows = await g.get_shopping_items(int(lid))
 
     known_names: set[str] = set()
     try:
@@ -736,28 +770,6 @@ async def get_trip_preview(db: Session, list_id: str, trip_date: str) -> dict:
         known_names = {str(p.get("name") or "").strip().lower() for p in products or [] if p.get("name")}
     except Exception:  # noqa: BLE001
         known_names = set()
-
-    active_ids = {str(r.get("id")) for r in rows or [] if r.get("id") is not None}
-    automated_ids = await run_in_threadpool(
-        shopping_automations.get_automated_item_ids, db, None
-    )
-    automated_ids = automated_ids & active_ids
-
-    wire_items = shopping_source.sort_items_wire(
-        [
-            shopping_source.grocy_item_wire(
-                r, known_names=known_names, automated_ids=automated_ids
-            )
-            for r in rows or []
-        ],
-        item_order=shopping_source._saved_item_order(lid),
-    )
-
-    existing_names: set[str] = set()
-    for r in rows or []:
-        for k in (r.get("note"), r.get("product_name")):
-            if k:
-                existing_names.add(str(k).strip().lower())
 
     today_iso = date.today().isoformat()
     earlier_trips = await run_in_threadpool(list_trips, db, today_iso, iso_date)
@@ -767,6 +779,32 @@ async def get_trip_preview(db: Session, list_id: str, trip_date: str) -> dict:
         if str(t.get("list_id") or "") == lid and today_iso <= str(t.get("date") or "") < iso_date
     ]
     prev_td = max(earlier_same_store) if earlier_same_store else None
+    has_earlier = prev_td is not None
+
+    wire_items: list[dict] = []
+    existing_names: set[str] = set()
+    if not has_earlier:
+        rows = await g.get_shopping_items(int(lid))
+        active_ids = {str(r.get("id")) for r in rows or [] if r.get("id") is not None}
+        automated_ids = await run_in_threadpool(
+            shopping_automations.get_automated_item_ids, db, None
+        )
+        automated_ids = automated_ids & active_ids
+
+        wire_items = shopping_source.sort_items_wire(
+            [
+                shopping_source.grocy_item_wire(
+                    r, known_names=known_names, automated_ids=automated_ids
+                )
+                for r in rows or []
+            ],
+            item_order=shopping_source._saved_item_order(lid),
+        )
+
+        for r in rows or []:
+            for k in (r.get("note"), r.get("product_name")):
+                if k:
+                    existing_names.add(str(k).strip().lower())
 
     projected = projected_automations_for_date(
         rules, lid, iso_date, existing_names, known_names=known_names,
@@ -778,6 +816,8 @@ async def get_trip_preview(db: Session, list_id: str, trip_date: str) -> dict:
         "store_name": store_name,
         "date": iso_date,
         "is_past": False,
+        "has_earlier_trip": has_earlier,
+        "prev_trip_date": prev_td or "",
         "items": wire_items,
         "projected": projected,
         "added_to_inventory": [],
