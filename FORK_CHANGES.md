@@ -15,8 +15,10 @@ Added first-class **optional ingredients** support for recipes: missing optional
   - Updated `classify_recipes()` to separate optional ingredients into `optional_matched_ingredients`, `optional_staple_ingredients`, and `optional_unmatched_ingredients`.
   - Tier placement ignores missing optional ingredients; in the `ready` tier each matched optional adds `+10%` to `coverage` (`> 100%`), and across all tiers matched optional ingredients (`+0.10`) and optional staples (`+0.03`) boost ranking `score`. Matched expiring optional ingredients also credit `expiring_items_used`.
   - `partition_recipe_ingredients()` (used by `POST /mealie/suggest/add-missing`) continues to include all non-owned, non-staple ingredients—required and optional—in `needed`, so missing optionals are added to the shopping list.
+  - Fixed `_ingredient_keys_cached()` to strip parenthetical comments `(...)` *before* splitting on `or` / `/` (so notes like `(chicken or vegetable)` or `(9 ounce/255 gram)` never corrupt the outer ingredient or leak standalone words), and added safe sauce synonyms (`marinara` ↔ `marinara sauce`, `alfredo` ↔ `alfredo sauce`, `pesto` ↔ `pesto sauce`).
 - **Recipe Editor (`service/app/templates/recipes.html`, `service/app/static/js/pages/recipes.js`)**:
   - Added a dedicated **Optional ingredients** textarea (`#ed-optional-ingredients`) to `#editorModal` that loads existing `Optional`-section lines and saves them with `section = "Optional"`.
+  - Added helper text under **Ingredients** noting to use `or` for alternatives and parentheses for comments.
 - **Clean Cook Page (`service/app/static/js/pages/cook-clean.js`)**:
   - Displays `> 100%` coverage badges with a helpful tooltip (`All required ingredients + N optional in stock`).
   - Lists optional ingredients in the collapsible **Ingredients (N)** drawer with clear `(optional)`, `(optional, expires soon)`, and `(optional, staple)` labels.

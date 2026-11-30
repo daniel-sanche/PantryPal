@@ -175,3 +175,29 @@ def test_singular_folds_both_forms_alike(plural, singular):
                                   "boneless", "couscous"])
 def test_singular_keeps_words_that_only_look_plural(word):
     assert _singular(word) == word
+
+
+def test_parentheses_are_treated_as_comments_before_or_split():
+    # Parenthetical "or" / "/" notes must be stripped before splitting on "or",
+    # so they neither corrupt the outer food nor leak modifier words as matches.
+    assert _owns(_ingredient_keys("pasta sauce (pesto or marinara or alfredo)"), _food_key("Pasta Sauce"))
+    assert not _owns(_ingredient_keys("pasta sauce (pesto or marinara or alfredo)"), _food_key("Pesto"))
+    assert _owns(_ingredient_keys("1 cup broth (chicken or vegetable)"), _food_key("Chicken Broth"))
+    assert not _owns(_ingredient_keys("1 cup broth (chicken or vegetable)"), _food_key("Chicken Breast"))
+    assert _owns(_ingredient_keys("1 (9 ounce/255 gram) package chocolate chips"), _food_key("Chocolate Chips"))
+
+
+@pytest.mark.parametrize("stock", [
+    "Pasta Sauce",
+    "Classico Marinara Pasta Sauce",
+    "Marinara Sauce",
+    "Rao's Marinara",
+    "Pesto",
+    "Basil Pesto",
+    "Pesto Sauce",
+    "Alfredo",
+    "Alfredo Sauce",
+])
+def test_pasta_sauce_or_alternatives_and_sauce_synonyms(stock):
+    ing = "pasta sauce or pesto or marinara or alfredo"
+    assert _owns(_ingredient_keys(ing), _food_key(stock))

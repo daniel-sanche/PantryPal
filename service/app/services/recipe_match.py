@@ -176,6 +176,9 @@ _SYNONYM_GROUPS = (
     ("daikon", "mooli"),
     ("broth", "stock"),
     ("ground chicken", "minced chicken", "chicken mince"),
+    ("marinara", "marinara sauce"),
+    ("alfredo", "alfredo sauce"),
+    ("pesto", "pesto sauce"),
 )
 
 # Two-word foods that are not a kind of their last word: cream cheese is not
@@ -413,11 +416,15 @@ def _same_food(ing_key, stock_key) -> bool:
 
 @lru_cache(maxsize=8192)
 def _ingredient_keys_cached(text: str) -> tuple:
-    parts = re.split(r"\bor\b|/", text)
+    # Treat parenthetical notes as comments before splitting on "or" / "/",
+    # so e.g. "broth (chicken or vegetable)" stays "broth" instead of turning
+    # into a broken "broth (chicken" token plus a standalone "vegetable".
+    cleaned = _PARENS.sub(" ", text or "")
+    parts = re.split(r"\bor\b|/", cleaned)
     keys = [k for k in (_food_key(p) for p in parts) if k]
-    keys = keys or [k for k in [_food_key(text)] if k]
-    if _CITRUS_PART.search(text.lower()):
-        whole = _food_key(_CITRUS_PART.sub(r"\1", text.lower()))
+    keys = keys or [k for k in [_food_key(cleaned)] if k]
+    if _CITRUS_PART.search(cleaned.lower()):
+        whole = _food_key(_CITRUS_PART.sub(r"\1", cleaned.lower()))
         if whole and whole not in keys:
             keys.append(whole)
     return tuple(keys)
