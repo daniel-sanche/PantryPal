@@ -1,0 +1,53 @@
+/* Pantry Pal Inventory Simulation View (templates/inventory.html) */
+
+.inv-sim-bar-controls {
+  width: auto;
+}
+
+.inv-sim-date-input {
+  width: auto;
+  max-width: 156px;
+}
+
+.inv-sim-banner {
+  border: 1px solid rgba(6, 182, 212, 0.45);
+  background: rgba(6, 182, 212, 0.08);
+  border-radius: 0.65rem;
+  padding: 0.7rem 0.95rem;
+}
+
+.inv-sim-trip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.74rem;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(6, 182, 212, 0.16);
+  border: 1px solid rgba(6, 182, 212, 0.42);
+  color: var(--bs-body-color);
+}
+
+.inv-sim-row-projected {
+  border-left: 3px solid rgba(6, 182, 212, 0.75);
+}
+
+.inv-sim-row-expired {
+  border-left: 3px solid rgba(255, 107, 107, 0.65);
+  opacity: 0.75;
+}
+
+.inv-sim-row-expired .item-name-text {
+  text-decoration: line-through;
+  text-decoration-color: #ff6b6b;
+  text-decoration-thickness: 1.5px;
+  color: #ff8787;
+}
+
+.inv-sim-source {
+  font-size: 0.72rem;
+  color: var(--bs-info-text-emphasis, #6edff6);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}

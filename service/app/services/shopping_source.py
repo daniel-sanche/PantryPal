@@ -475,6 +475,7 @@ async def grocy_record_done_to_pending(list_id: str, db) -> dict:
             item = apply_defaults(
                 FoodItem(**fi_kwargs),
                 db,
+                infer_storage=(info["storage_type"] is None),
                 grocy_product_id=info["grocy_product_id"],
             )
             db.add(PendingItem(

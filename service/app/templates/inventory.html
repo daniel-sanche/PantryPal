@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Inventory: Pantry Pal{% endblock %}
 {% block content %}
+<link rel="stylesheet" href="static/css/inventory-sim.css?v={{ app_version }}">
 <style>
   .panel-header {
     font-size: 0.95rem;
@@ -120,6 +121,18 @@
 <div class="d-flex justify-content-between align-items-center my-3 flex-wrap gap-2">
   <h1 class="h4 mb-0 pr-page-title"><i class="bi bi-grid me-2"></i>Inventory</h1>
   <div class="d-flex align-items-center flex-wrap gap-2">
+    <button type="button" class="btn btn-outline-info" id="invSimToggle"
+            aria-pressed="false" data-on-click="toggleSimMode()"
+            title="Preview your pantry on a future date">
+      <i class="bi bi-calendar-event me-1"></i>Look Ahead
+    </button>
+    <div class="input-group inv-sim-bar-controls d-none" id="invSimControls">
+      <span class="input-group-text"><i class="bi bi-calendar-event text-info" aria-hidden="true"></i></span>
+      <input type="date" class="form-control inv-sim-date-input" id="invSimDate"
+             aria-label="Look ahead date" data-on-change="simDateChanged(this.value)">
+      <button type="button" class="btn btn-info text-dark fw-semibold" id="invSimReset"
+              data-on-click="resetSimDate()">Back to Live</button>
+    </div>
     <label class="form-label mb-0 me-1 text-nowrap" for="sortSelect">Sort by:</label>
     <select class="form-select" id="sortSelect" style="width:auto" data-on-change="loadDashboard()">
       <option value="expiry_asc">Expiring soonest</option>
@@ -186,6 +199,16 @@
     </button>
     <div class="small mt-1 d-none" data-grocy-repair-result></div>
   </div>
+</div>
+
+<!-- Look Ahead simulation summary banner (hidden in Live mode) -->
+<div class="inv-sim-banner mb-3 d-none" id="invSimBanner" role="status" aria-live="polite">
+  <div class="fw-semibold small d-flex align-items-center flex-wrap gap-2">
+    <span><i class="bi bi-stars text-info me-1"></i>Look Ahead: <span id="invSimLabel"></span></span>
+    <span class="badge rounded-pill text-bg-info text-dark d-none" id="invSimAddedBadge"></span>
+    <span class="badge rounded-pill text-bg-danger d-none" id="invSimExpiredBadge"></span>
+  </div>
+  <div class="small text-secondary mt-1 d-flex flex-wrap align-items-center gap-1" id="invSimTripsLine"></div>
 </div>
 
 <div class="row g-3" id="panels">

@@ -1,7 +1,29 @@
+import re
 from sqlalchemy.orm import Session
 from datetime import date, timedelta
 from ..models.db_models import ExpiryDefault
 from ..models.food import FoodItem, StorageType
+
+
+def pattern_matches(pattern: str, haystack: str) -> bool:
+    """Case-insensitive substring match with safe singular/plural fallback
+    (e.g. rule 'eggs' matches 'egg', 'berries' matches 'berry')."""
+    pat = (pattern or "").strip().lower()
+    if not pat or not haystack:
+        return False
+    if pat in haystack:
+        return True
+    singulars: list[str] = []
+    if len(pat) > 4 and pat.endswith("ies"):
+        singulars.append(pat[:-3] + "y")
+    elif len(pat) > 4 and pat.endswith("es") and pat[-3] in "sxzo":
+        singulars.append(pat[:-2])
+    elif len(pat) > 3 and pat.endswith("s") and not pat.endswith("ss"):
+        singulars.append(pat[:-1])
+    for sing in singulars:
+        if re.search(rf"\b{re.escape(sing)}\b", haystack):
+            return True
+    return False
 
 _SEED_DEFAULTS = [
     # Poultry
@@ -189,7 +211,7 @@ def apply_defaults(item: FoodItem, db: Session, extra_match_text: str = "",
     # item's category win over name-only matches so e.g. "Chicken of the Sea"
     # canned tuna doesn't inherit the fresh-chicken expiry.
     rows = db.query(ExpiryDefault).all()
-    matches = [r for r in rows if r.name_pattern.lower() in haystack]
+    matches = [r for r in rows if pattern_matches(r.name_pattern, haystack)]
     category_matches = [r for r in matches if r.category.lower() == item.category.value.lower()]
     pool = category_matches or matches
 
@@ -312,7 +334,7 @@ def resolve_rule_days(db: Session, name: str, category: str,
         return None
     haystack = (name or "").lower()
     rows = db.query(ExpiryDefault).all()
-    matches = [r for r in rows if r.name_pattern.lower() in haystack]
+    matches = [r for r in rows if pattern_matches(r.name_pattern, haystack)]
     category_matches = [r for r in matches
                         if r.category.lower() == (category or "").lower()]
     pool = [r for r in (category_matches or matches) if r.storage_type == storage]

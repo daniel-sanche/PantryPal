@@ -12,6 +12,24 @@ const PANELS = INVENTORY_DATA.panels;
 const PANEL_KEYS = PANELS.map(c => c.key);
 const BUCKET_LABELS = Object.fromEntries(PANELS.map(c => [c.key, c.label]));
 
+// Simulation view state (empty = live inventory; YYYY-MM-DD > today = simulated)
+let simTargetDate = '';
+let simMode = false;
+
+function localTodayIso() {
+  const d = new Date();
+  const m = d.getMonth() + 1;
+  const day = d.getDate();
+  return `${d.getFullYear()}-${m < 10 ? '0' + m : m}-${day < 10 ? '0' + day : day}`;
+}
+
+function prettySimDate(iso) {
+  if (!iso) return '';
+  const d = new Date(`${iso}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
 const URGENCY_BADGE = {
   expired: ['badge-expired', '⚠ Expired'],
   today:   ['badge-today',   'Expires today'],
@@ -42,7 +60,10 @@ function expiryBadge(item) {
   } else {
     label = 'No date';
   }
-  return `<span class="expiry-badge ${cls}">${label}</span>`;
+  const tip = item.best_before_date && item.best_before_date !== NEVER_EXPIRES
+    ? `Best by ${shortDate(item.best_before_date)}${item.shelf_life_days ? ` (est. ${item.shelf_life_days}d shelf life)` : ''}`
+    : '';
+  return `<span class="expiry-badge ${cls}"${tip ? ` title="${PR.esc(tip)}"` : ''}>${label}</span>`;
 }
 
 // A best-by date as "Oct 24", in the browser's own language. The year joins
@@ -115,6 +136,13 @@ function renderPanel(panelId, countId, items, bucket) {
     // The row's own Grocy location, unless the panel name already says it.
     const where = rowPlace(item, bucket);
     const showLoc = !!where;
+    const isProjected = simMode && (item.sim_source === 'shopping_trip' || item.sim_source === 'automation');
+    const isSimExpired = simMode && item.urgency === 'expired';
+    const simSourceHtml = isProjected
+      ? `<div class="inv-sim-source"><i class="bi bi-cart3" aria-hidden="true"></i>${PR.esc(item.sim_store || 'Trip')} · ${PR.esc(shortDate(item.sim_trip_date))}`
+        + (item.sim_source === 'automation' ? '<i class="bi bi-arrow-repeat text-info ms-1" title="Added by Shopping Automation"></i>' : '')
+        + '</div>'
+      : '';
     // A row of one best-by date hands that date to every button, and the
     // buttons' names and tooltips say it ("Use one Milk, best by Oct 25").
     // Mid-sentence the date closes with a comma ("Mark Milk, best by Oct 25,
@@ -123,14 +151,18 @@ function renderPanel(panelId, countId, items, bucket) {
     const bbdArg = bbd ? PR.escAttrJs(bbd) : 'null';
     const named = bbd ? `${item.name}, ${bestByWords(bbd)}` : item.name;
     const namedMid = bbd ? `${named},` : named;
+    const rid = item.sim_row_id || (isSimExpired ? `sim-exp-${item.product_id || 'x'}-${loc || 'none'}-${item.best_before_date || 'none'}` : rowId(item.product_id, loc, bbd));
+    const rowCls = 'item-row'
+      + (isSimExpired ? ' inv-sim-row-expired' : (isProjected ? ' inv-sim-row-projected' : ''));
     return `
-    <div class="item-row" id="${PR.esc(rowId(item.product_id, loc, bbd))}" draggable="true"
-         data-product-id="${item.product_id}" data-location-id="${loc || ''}"${bbd ? ` data-best-by="${PR.esc(bbd)}"` : ''}
+    <div class="${rowCls}" id="${PR.esc(rid)}" draggable="${simMode ? 'false' : 'true'}"
+         data-product-id="${item.product_id || ''}" data-location-id="${loc || ''}"${bbd ? ` data-best-by="${PR.esc(bbd)}"` : ''}
          data-bucket="${bucket}" data-name="${PR.esc(item.name)}"
          data-search="${PR.esc(searchKey(item.name))}" data-group="${PR.esc(groupKey(item))}"
-         data-on-dragstart="dragStart(event)" data-on-dragend="dragEnd(event)">
+         ${simMode ? '' : 'data-on-dragstart="dragStart(event)" data-on-dragend="dragEnd(event)"'}>
       <div class="item-name">
         <div class="item-name-text" title="${PR.esc(item.name)}${item.added_date ? ', added ' + PR.esc(item.added_date.slice(0,10)) : ''}">${PR.esc(item.name)}</div>
+        ${simSourceHtml}
         ${showLoc ? `<div class="item-location"><i class="bi bi-geo-alt me-1"></i>${PR.esc(item.location_name)}</div>` : ''}
         ${item.best_by_dates && item.best_by_dates.length > 1 ? bestByLine(item.best_by_dates) : ''}
       </div>
@@ -138,7 +170,7 @@ function renderPanel(panelId, countId, items, bucket) {
       <span class="item-qty"${bbd && item.product_amount != null ? ` title="${amountText(item.product_amount)} in all"` : ''}>${item.amount % 1 === 0 ? item.amount : item.amount.toFixed(1)}${item.unit ? ' ' + PR.esc(unitLabel(item)) : ''}</span>
       ${item.amount_opened > 0 ? `<span class="expiry-badge badge-opened" title="${item.amount_opened % 1 === 0 ? item.amount_opened : item.amount_opened.toFixed(1)} of these ${PR.esc(item.name)} already open">Opened</span>` : ''}
       ${expiryBadge(item)}
-      ${WALL ? wallRowActions(item, loc, bbdArg, named, where) : `<div class="item-actions">
+      ${simMode ? '' : (WALL ? wallRowActions(item, loc, bbdArg, named, where) : `<div class="item-actions">
       <button class="btn btn-outline-secondary btn-icon" title="Edit category / expiry"
               aria-label="Edit ${PR.esc(named)}"
               data-on-click="openEditModal(${item.product_id}, ${loc}, ${bbdArg})">
@@ -171,7 +203,7 @@ function renderPanel(panelId, countId, items, bucket) {
               data-on-click="printLabel(${item.product_id}, ${PR.escAttrJs(item.name)}, ${loc}, ${bbdArg})">
         <i class="bi bi-printer"></i>
       </button>` : ''}
-      </div>`}
+      </div>`)}
     </div>
   `;
   }).join('');
@@ -526,15 +558,133 @@ async function moveItem(productId, bucket, name, locationId, bestBy, part, rowAm
   }
 }
 
+function syncSimToggleBtn() {
+  const btn = document.getElementById('invSimToggle');
+  const controls = document.getElementById('invSimControls');
+  if (btn) {
+    btn.setAttribute('aria-pressed', simMode ? 'true' : 'false');
+    btn.classList.toggle('d-none', simMode);
+  }
+  if (controls) {
+    controls.classList.toggle('d-none', !simMode);
+  }
+}
+
+function renderSimulationChrome(sim) {
+  const banner = document.getElementById('invSimBanner');
+  syncSimToggleBtn();
+  if (!sim || !simMode) {
+    if (banner) banner.classList.add('d-none');
+    return;
+  }
+  if (banner) banner.classList.remove('d-none');
+
+  const targetLabel = prettySimDate(sim.target_date);
+  const lbl = document.getElementById('invSimLabel');
+  if (lbl) lbl.textContent = targetLabel;
+
+  const s = sim.summary || {};
+  const addBadge = document.getElementById('invSimAddedBadge');
+  if (addBadge) {
+    addBadge.textContent = `+${s.from_trips || 0} from trips`;
+    addBadge.classList.toggle('d-none', !(s.from_trips > 0));
+  }
+  const expBadge = document.getElementById('invSimExpiredBadge');
+  if (expBadge) {
+    expBadge.textContent = `${s.expired_by_date || 0} expired`;
+    expBadge.classList.toggle('d-none', !(s.expired_by_date > 0));
+  }
+
+  const tripsLine = document.getElementById('invSimTripsLine');
+  if (tripsLine) {
+    const trips = sim.trips_applied || [];
+    if (trips.length) {
+      tripsLine.innerHTML = '<span class="me-1">Trips applied:</span>' + trips.map(t => {
+        const cnt = t.items_added ? ` (+${t.items_added})` : '';
+        return `<span class="inv-sim-trip-chip"><i class="bi bi-cart3"></i>${PR.esc(t.store_name)} · ${PR.esc(shortDate(t.date))}${PR.esc(cnt)}</span>`;
+      }).join('');
+    } else {
+      tripsLine.textContent = 'No shopping trips scheduled by this date — showing remaining current stock after expirations.';
+    }
+  }
+}
+
+function sortSimItems(items, sort) {
+  const copy = items.slice();
+  const num = (v, fallback) => (v == null || Number.isNaN(Number(v)) ? fallback : Number(v));
+  const str = v => String(v || '').toLowerCase();
+  copy.sort((a, b) => {
+    if (sort === 'expiry_asc') {
+      return num(a.days_remaining, 999999) - num(b.days_remaining, 999999) || str(a.name).localeCompare(str(b.name));
+    }
+    if (sort === 'expiry_desc') {
+      return num(b.days_remaining, -999999) - num(a.days_remaining, -999999) || str(a.name).localeCompare(str(b.name));
+    }
+    if (sort === 'added_desc') return str(b.added_date).localeCompare(str(a.added_date));
+    if (sort === 'added_asc') return str(a.added_date).localeCompare(str(b.added_date));
+    if (sort === 'name_asc') return str(a.name).localeCompare(str(b.name));
+    if (sort === 'name_desc') return str(b.name).localeCompare(str(a.name));
+    if (sort === 'qty_desc') return num(b.amount, 0) - num(a.amount, 0);
+    if (sort === 'qty_asc') return num(a.amount, 0) - num(b.amount, 0);
+    return 0;
+  });
+  return copy;
+}
+
+function addDaysIso(baseIso, days) {
+  const d = new Date(`${baseIso}T00:00:00`);
+  d.setDate(d.getDate() + days);
+  const m = d.getMonth() + 1;
+  const day = d.getDate();
+  return `${d.getFullYear()}-${m < 10 ? '0' + m : m}-${day < 10 ? '0' + day : day}`;
+}
+
+function toggleSimMode() {
+  if (simMode) {
+    resetSimDate();
+    return;
+  }
+  const nextIso = addDaysIso(localTodayIso(), 7);
+  const el = document.getElementById('invSimDate');
+  if (el) el.value = nextIso;
+  simDateChanged(nextIso);
+}
+
+function simDateChanged(val) {
+  const today = localTodayIso();
+  const clean = String(val || '').trim();
+  if (!clean || clean <= today) {
+    simTargetDate = '';
+    simMode = false;
+    const el = document.getElementById('invSimDate');
+    if (el) el.value = today;
+  } else {
+    simTargetDate = clean;
+    simMode = true;
+  }
+  syncSimToggleBtn();
+  loadDashboard();
+}
+
+function resetSimDate() {
+  simTargetDate = '';
+  simMode = false;
+  const el = document.getElementById('invSimDate');
+  if (el) el.value = localTodayIso();
+  syncSimToggleBtn();
+  loadDashboard();
+}
+
 async function loadDashboard() {
   const sort = document.getElementById('sortSelect').value;
   document.getElementById('loading-spinner').style.display = '';
   const status = document.getElementById('inventory-status');
   try {
-    // dates=auto lets the server's setting choose how a place that holds more
-    // than one best-by date reads: a row for each date, or one row with a line
-    // listing them. Without it the reply is the plain one Home Assistant reads.
-    const r = await fetch(`inventory/dashboard?sort=${sort}&dates=auto`);
+    // In simulation mode, project stock for simTargetDate; otherwise load live stock.
+    const url = simMode && simTargetDate
+      ? `inventory/simulate?date=${encodeURIComponent(simTargetDate)}&sort=${encodeURIComponent(sort)}`
+      : `inventory/dashboard?sort=${encodeURIComponent(sort)}&dates=auto`;
+    const r = await fetch(url);
     if (!r.ok) {
       // Outages answer with a JSON detail written for people ("Your inventory
       // is not reachable right now..."), so surface that, never a raw error
@@ -550,14 +700,31 @@ async function loadDashboard() {
     const data = await r.json();
     status.classList.add('d-none');
     status.classList.remove('d-flex');
-    const allItems = PANEL_KEYS.flatMap(k => data[k] || []);
+    renderSimulationChrome(data._simulation || null);
+    // In simulation mode, fold expired items right back into their storage panels
+    // so they display in place with a red strikethrough.
+    const expiredByBucket = {};
+    if (simMode && data._simulation && Array.isArray(data._simulation.expired_items)) {
+      data._simulation.expired_items.forEach(it => {
+        const b = PANEL_KEYS.includes(it.storage_bucket) ? it.storage_bucket : 'other';
+        (expiredByBucket[b] = expiredByBucket[b] || []).push(it);
+      });
+    }
+    const panelItems = {};
+    PANEL_KEYS.forEach(k => {
+      const base = data[k] || [];
+      const exp = expiredByBucket[k] || [];
+      panelItems[k] = exp.length ? sortSimItems(base.concat(exp), sort) : base;
+    });
+    const allItems = PANEL_KEYS.flatMap(k => panelItems[k]);
     storeItems(allItems);
-    PANEL_KEYS.forEach(k => renderPanel(`panel-${k}`, `count-${k}`, data[k] || [], k));
+    PANEL_KEYS.forEach(k => renderPanel(`panel-${k}`, `count-${k}`, panelItems[k], k));
     // The new rows go through the same filter the user left in place, so a
     // sort change or an edit, move or use never resets it.
     fillCategories(data._product_groups || [], allItems);
     applyFilter();
   } catch(e) {
+    renderSimulationChrome(null);
     document.getElementById('inventory-status-text').textContent = e.message;
     const hint = document.getElementById('inventory-status-hint');
     hint.textContent = e.hint || '';
@@ -942,6 +1109,21 @@ if (WALL) {
   }, true);
 }
 
-// Initial load
+// Initial load — initialize simulation date picker (optional ?sim=YYYY-MM-DD deep link)
+(function initSimPicker() {
+  const el = document.getElementById('invSimDate');
+  const today = localTodayIso();
+  if (el) {
+    el.min = today;
+    const qSim = new URLSearchParams(window.location.search).get('sim') || '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(qSim) && qSim > today) {
+      simTargetDate = qSim;
+      simMode = true;
+      el.value = qSim;
+    } else {
+      el.value = today;
+    }
+  }
+})();
 restoreCollapsed();
 loadDashboard();

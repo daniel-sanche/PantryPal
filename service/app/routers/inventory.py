@@ -345,3 +345,41 @@ async def get_dashboard(sort: str = "expiry_asc", dates: str = ""):
     if PRODUCT_GROUPS_KEY not in out:
         out[PRODUCT_GROUPS_KEY] = grocy.dashboard_product_groups()
     return out
+
+
+@router.get("/simulate")
+async def simulate_inventory_dashboard(
+    date: str,
+    sort: str = "expiry_asc",
+    db: Session = Depends(get_db),
+):
+    """Project stock on a future date (expirations + scheduled shopping trips & automations)
+    in the same bucketed dashboard shape as ``GET /inventory/dashboard``."""
+    from ..services import inventory_sim
+    try:
+        sim = await inventory_sim.simulate_inventory(db, date)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except GrocyError as e:
+        return JSONResponse(error_payload(e), status_code=502)
+
+    items = list(sim["items"])
+    key_fn = _SORT_KEYS.get(sort, _SORT_KEYS["expiry_asc"])
+    items.sort(key=key_fn, reverse=sort in _REVERSED_SORTS)
+
+    buckets = category_keys() + ["other"]
+    out: dict = {
+        bucket: [i for i in items if i.get("storage_bucket") == bucket]
+        for bucket in buckets
+    }
+    if PRODUCT_GROUPS_KEY not in out:
+        out[PRODUCT_GROUPS_KEY] = sim.get("_product_groups") or []
+    out["_simulation"] = {
+        "today": sim["today"],
+        "target_date": sim["target_date"],
+        "is_projected": sim["is_projected"],
+        "trips_applied": sim["trips_applied"],
+        "expired_items": sim["expired_items"],
+        "summary": sim["summary"],
+    }
+    return out

@@ -4,6 +4,31 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Chronological Inventory Simulation Engine & Inventory Simulation View (`/ui/inventory`)
+
+### Summary
+Built a discrete-event chronological inventory simulator (`GET /inventory/simulate?date=YYYY-MM-DD`) and a read-only **Simulation View** right on `/ui/inventory`. Picking any future date replays expirations, repeating **Shopping Automations**, and scheduled **Shopping Trips** day-by-day — including shelf-life expiration of newly bought items across multi-week/month horizons (e.g., an automated avocado bought next week expiring a week later, then replenished on a later trip).
+
+### What Changed
+- **Simulation Engine (`service/app/services/inventory_sim.py`, `service/app/services/defaults.py`, `service/app/routers/inventory.py`, `tests/data/route_families.json`)**:
+  - Built `simulate_inventory_pure()` & `simulate_inventory()`: seeds per-store virtual shopping lists from current unchecked items, walks all enabled automation cycles and scheduled `ShoppingTrip` dates chronologically up to `target_date`, assigns each trip-bought lot a `best_before_date` from Grocy's `default_best_before_days` (falling back to Pantry Pal's `apply_defaults(..., infer_storage=True)` for matched rules, or honestly placing unrecognized non-DB custom entries in `other` with no expiry date), clears each store's virtual list on purchase so future automation cycles replenish cleanly, and splits lots into active vs. `expired_items` relative to `target_date`.
+  - Added singular/plural pattern matching (`pattern_matches()`, e.g. `egg` ↔ `eggs`) in `service/app/services/defaults.py`.
+  - Added `GET /inventory/simulate?date=YYYY-MM-DD&sort=...` returning the exact bucketed dashboard shape plus `_simulation` metadata (`trips_applied`, `expired_items`, `summary`).
+- **Inventory Simulation View (`service/app/templates/inventory.html`, `service/app/static/css/inventory-sim.css`, `service/app/static/js/pages/inventory.js`)**:
+  - Added a **Look Ahead** toggle button in the `/ui/inventory` toolbar (with `?sim=YYYY-MM-DD` support) that opens a simulation banner containing the date picker, `+1w`/`+1m` quick jumps, applied-trip chips, and **Back to Live**.
+  - Renders projected items inside the familiar storage panels with cyan trip/automation provenance badges (read-only while simulating), and shows items expired before the target date **in place** with a red strikethrough and expired badge.
+
+### Files Added / Modified
+- Added: `service/app/services/inventory_sim.py`
+- Added: `service/app/static/css/inventory-sim.css`
+- Added: `tests/test_inventory_sim.py`
+- Modified: `service/app/routers/inventory.py`
+- Modified: `service/app/templates/inventory.html`
+- Modified: `service/app/static/js/pages/inventory.js`
+- Modified: `tests/data/route_families.json`
+
+---
+
 ## 2026-11-30 — Meal Plan Shopping Trips with Live Embedded Lists & Projected Automations (`/ui/mealplan`)
 
 ### Summary
