@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import re
 import time
 
@@ -1766,10 +1767,13 @@ class CachedStaticFiles(StaticFiles):
     async def get_response(self, path, scope):
         response = await super().get_response(path, scope)
         if response.status_code == 200:
-            # A year + immutable: every template URL is ?v=APP_VERSION busted,
-            # so an update changes the URL; the old one can cache forever and
-            # the kiosk never spends a round trip revalidating it (7dt9).
-            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+            if os.environ.get("PR_DEV", "").strip() == "1":
+                response.headers.setdefault("Cache-Control", "no-cache")
+            else:
+                # A year + immutable: every template URL is ?v=APP_VERSION busted,
+                # so an update changes the URL; the old one can cache forever and
+                # the kiosk never spends a round trip revalidating it (7dt9).
+                response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
         return response
 
 

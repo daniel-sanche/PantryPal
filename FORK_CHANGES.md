@@ -20,7 +20,9 @@ Replaced the default landing experience at `/ui/` with a clean, iPad-friendly **
     - Step quantity (`-` / `+`) and change storage location (automatically reflects server-recomputed expiry rules).
     - Perform pending actions without leaving the screen: **Add to Inventory** (single item) or **Discard**.
   - **Live Pending Queue** in Add mode (and Recent Scans feed in Remove / Shopping / Audit modes):
-    - Tap any pending item to edit it in the quick editor, commit individual items, discard items, or click **Add All to Inventory** directly from the home screen (with a link to the full `/ui/pending` Review page).
+    - Hidden completely when empty so the idle screen has only three elements: **"Ready to scan"**, one segmented mode pill bar, and one unified input + smart camera button (live camera on HTTPS, snap-photo fallback on HTTP).
+    - Quantity & storage tuck behind a subtle `Qty & storage` toggle on the post-scan edit card so only **Name** and **Expiration date** (`+1w`, `+2w`, `+1m`, `+6m`, `Clear`) appear by default.
+    - Tap any pending item to edit it in the quick editor, commit individual items, discard items, or click **Add all** directly from the home screen (with a link to the full `/ui/pending` Review page).
 - **Default home routing**:
   - Added `Scan` (`ui/scan`) as the first tab in `NAV_TABS` so `/ui/` opens on `/ui/scan` by default (custom `nav_order` in Settings still overrides it).
   - Kept the standard `base.html` top navigation bar for reaching all other pages.
@@ -38,5 +40,7 @@ Replaced the default landing experience at `/ui/` with a clean, iPad-friendly **
 - Modified: `service/app/navigation.py` (added `scan` tab as default home)
 - Modified: `service/app/services/url_safety.py` (added `ui/scan` to `NAV_PAGES`)
 - Modified: `service/app/static/js/barcode-capture.js` (avoid double-capturing wedge scans on `/ui/scan`)
+- Modified: `service/app/main.py` (disable 1-year immutable caching for static assets when `PR_DEV=1`)
+- Modified: `service/app/templating.py` (append dev cache-busting timestamp to `app_version` when `PR_DEV=1`)
 - Modified: `tests/data/route_families.json` (added `GET /ui/scan`)
 - Modified: `tests/test_navigation.py` (updated default-home assertions for `ui/scan`)

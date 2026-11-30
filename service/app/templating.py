@@ -1,6 +1,7 @@
 """Shared Jinja2 environment so base.html globals work on every page."""
 import logging
 import os
+import time
 from datetime import datetime
 
 from fastapi import Request
@@ -333,8 +334,11 @@ def theme_context(request: Request) -> dict:
         # turn the on-screen one off.
         "osk_enabled": settings.osk_enabled,
         # Cache-buster for static assets so a kiosk browser fetches fresh CSS/JS
-        # after an update instead of serving a stale cached copy.
-        "app_version": APP_VERSION,
+        # after an update instead of serving a stale cached copy. In PR_DEV=1
+        # mode, append a timestamp so live CSS/JS edits bust prior immutable caches.
+        "app_version": (f"{APP_VERSION}-dev-{int(time.time())}"
+                        if os.environ.get("PR_DEV", "").strip() == "1"
+                        else APP_VERSION),
         "app_name": APP_NAME,
         # Read-only DEMO MODE (FoodAssistant-pxp0). Surfaced on every render so
         # base.html can show the demo banner and templates can hide write

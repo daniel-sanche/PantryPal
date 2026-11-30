@@ -1,310 +1,295 @@
-/* PantryPal Scan Home (/ui/scan) — Barcode-Buddy-inspired scanner view.
-   Tuned for iPad touchscreens as well as phones and desktops, using Bootstrap
-   CSS variables so light, dark, and custom themes all stay cohesive. */
+/* PantryPal Scan Home (/ui/scan) — Minimal Barcode-Buddy-inspired layout.
+   Zero clutter while idle: one status focus, one segmented mode bar, one input.
+   Everything else appears only when a scan or pending item exists. */
 
 .scan-shell {
-  max-width: 820px;
+  max-width: 640px;
   margin: 0 auto;
-  padding: 0.9rem 0 2rem;
+  padding: clamp(1.5rem, 6vh, 4rem) 0 3rem;
 }
 
-/* Mode accent colors match Manage Pantry and NeoKey LEDs. */
+.scan-shell.has-activity {
+  padding-top: 1.25rem;
+}
+
+/* Mode accent colors (matches Manage Pantry & NeoKey LEDs). */
 .scan-shell[data-mode="inventory"] { --scan-accent: #00c853; }
 .scan-shell[data-mode="consume"]   { --scan-accent: #ff9100; }
 .scan-shell[data-mode="shopping"]  { --scan-accent: #0091ff; }
 .scan-shell[data-mode="audit"]     { --scan-accent: #aa00ff; }
 
-/* ---- Ready-to-Scan Hero ---- */
+/* ---- Minimal Center Hero ---- */
 .scan-hero {
-  position: relative;
-  border-radius: 1.1rem;
-  padding: 1.25rem 1.35rem;
-  border: 2px solid color-mix(in srgb, var(--scan-accent) 55%, var(--bs-border-color));
-  background: color-mix(in srgb, var(--scan-accent) 11%, var(--bs-tertiary-bg, rgba(255, 255, 255, 0.03)));
-  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+  text-align: center;
+  margin-bottom: 1.5rem;
 }
 
-.scan-hero.hero-flash {
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--scan-accent) 40%, transparent);
-}
-
-.scan-hero-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-
-.scan-hero-status {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  min-width: 0;
-}
-
-.scan-live-dot {
-  width: 0.85rem;
-  height: 0.85rem;
+.scan-hero-glyph {
+  width: 3.5rem;
+  height: 3.5rem;
+  margin: 0 auto 0.75rem;
   border-radius: 50%;
-  background: var(--scan-accent);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--scan-accent) 60%, transparent);
-  flex-shrink: 0;
-  animation: scan-pulse 2.2s ease-out infinite;
-}
-
-@keyframes scan-pulse {
-  0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--scan-accent) 60%, transparent); }
-  70%  { box-shadow: 0 0 0 10px transparent; }
-  100% { box-shadow: 0 0 0 0 transparent; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .scan-live-dot { animation: none; }
-}
-
-.scan-hero-title {
-  font-size: clamp(1.35rem, 3.2vw, 1.75rem);
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.15;
-  margin: 0;
-}
-
-.scan-mode-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.3rem 0.75rem;
-  border-radius: 999px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: #fff;
-  background: var(--scan-accent);
-  white-space: nowrap;
-}
-
-[data-bs-theme="light"] .scan-mode-pill {
-  background: color-mix(in srgb, var(--scan-accent) 82%, #000);
-}
-
-.scan-hero-sub {
-  margin: 0.45rem 0 0;
-  font-size: 0.92rem;
-  color: var(--bs-secondary-color);
-}
-
-.scan-hero-meta {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-
-.scan-uart-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.22rem 0.6rem;
-  border-radius: 999px;
-  font-size: 0.78rem;
-  font-weight: 600;
-  border: 1px solid color-mix(in srgb, var(--scan-accent) 45%, var(--bs-border-color));
-  background: var(--bs-body-bg);
-  color: var(--bs-body-color);
-}
-
-/* ---- 4-Mode Toggle Bar ---- */
-.scan-mode-bar {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.6rem;
-}
-
-@media (min-width: 600px) {
-  .scan-mode-bar {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-.scan-mode-btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.55rem;
-  min-height: 58px;
-  padding: 0.7rem 0.85rem;
-  border-radius: 0.85rem;
-  border: 2px solid color-mix(in srgb, var(--btn-color) 32%, var(--bs-border-color));
-  background: var(--bs-tertiary-bg, rgba(255, 255, 255, 0.03));
-  color: var(--bs-body-color);
-  font-weight: 600;
-  font-size: 0.98rem;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.06s ease;
+  font-size: 1.65rem;
+  color: var(--scan-accent);
+  background: color-mix(in srgb, var(--scan-accent) 14%, transparent);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--scan-accent) 45%, transparent);
+  transition: color 0.2s ease, background-color 0.2s ease, transform 0.2s ease;
 }
 
-.scan-mode-btn[data-mode="inventory"] { --btn-color: #00c853; }
-.scan-mode-btn[data-mode="consume"]   { --btn-color: #ff9100; }
-.scan-mode-btn[data-mode="shopping"]  { --btn-color: #0091ff; }
-.scan-mode-btn[data-mode="audit"]     { --btn-color: #aa00ff; }
+.scan-hero.hero-flash .scan-hero-glyph {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 12px transparent;
+  transition: transform 0.2s ease, box-shadow 0.45s ease;
+}
 
-.scan-mode-btn .bi {
-  font-size: 1.25rem;
-  color: var(--btn-color);
-  line-height: 1;
+.scan-hero-title {
+  font-size: clamp(1.6rem, 4vw, 2.1rem);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  margin: 0;
+  line-height: 1.15;
+}
+
+.scan-hero-sub {
+  margin: 0.35rem 0 0;
+  font-size: 0.92rem;
+  color: var(--bs-secondary-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+}
+
+.scan-live-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--scan-accent);
+  display: inline-block;
+}
+
+/* ---- Single Segmented Mode Switcher ---- */
+.scan-mode-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.25rem;
+  padding: 0.28rem;
+  border-radius: 999px;
+  background: var(--bs-tertiary-bg, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--bs-border-color);
+  margin-bottom: 1.15rem;
+}
+
+.scan-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 44px;
+  padding: 0.45rem 0.5rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--bs-secondary-color);
+  font-weight: 600;
+  font-size: 0.92rem;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .scan-mode-btn:hover {
-  border-color: var(--btn-color);
-}
-
-.scan-mode-btn:active {
-  transform: scale(0.98);
+  color: var(--bs-body-color);
 }
 
 .scan-mode-btn:focus-visible {
-  outline: 2px solid var(--btn-color);
+  outline: 2px solid var(--scan-accent);
   outline-offset: 2px;
 }
 
 .scan-mode-btn.active {
-  border-color: var(--btn-color);
-  background: color-mix(in srgb, var(--btn-color) 18%, transparent);
-  box-shadow: 0 0 0 1px var(--btn-color) inset;
+  background: var(--scan-accent);
+  color: #fff;
 }
 
 [data-bs-theme="light"] .scan-mode-btn.active {
-  color: color-mix(in srgb, var(--btn-color) 45%, #000);
+  background: color-mix(in srgb, var(--scan-accent) 82%, #000);
 }
 
-.scan-mode-btn .scan-mode-check {
-  display: none;
-  font-size: 0.9rem;
+@media (max-width: 440px) {
+  .scan-mode-btn {
+    font-size: 0.82rem;
+    gap: 0.2rem;
+    padding: 0.4rem 0.35rem;
+  }
+  .scan-mode-btn .bi {
+    display: none;
+  }
 }
 
-.scan-mode-btn.active .scan-mode-check {
-  display: inline-block;
-}
-
-/* ---- Unified Scan Input Bar ---- */
-.scan-input-card {
-  border-radius: 1rem;
-  border: 1px solid var(--bs-border-color);
-  background: var(--bs-body-bg);
-  padding: 1rem 1.1rem;
-}
-
-.scan-input-row {
+/* ---- Single Unified Input Pill ---- */
+.scan-input-wrap {
   display: flex;
-  gap: 0.55rem;
-  flex-wrap: wrap;
-}
-
-.scan-input-row .scan-input-group {
-  flex: 1 1 260px;
-  min-width: 0;
-}
-
-.scan-input-row .form-control,
-.scan-input-row .btn {
-  min-height: 48px;
-}
-
-.scan-camera-actions {
-  display: flex;
+  align-items: stretch;
   gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.scan-input-field {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1.5px solid var(--bs-border-color);
+  background: var(--bs-body-bg);
+  padding: 0.2rem 0.3rem 0.2rem 1rem;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.scan-input-field:focus-within {
+  border-color: var(--scan-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--scan-accent) 22%, transparent);
+}
+
+.scan-input-field input {
+  border: 0;
+  background: transparent;
+  box-shadow: none !important;
+  min-height: 44px;
+  padding-left: 0;
+  font-size: 1rem;
+}
+
+.scan-go-btn {
+  border-radius: 999px;
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0 1rem;
+  font-weight: 600;
+  border: 0;
+  background: var(--scan-accent);
+  color: #fff;
   flex-shrink: 0;
 }
 
-.scan-camera-btn {
-  min-height: 48px;
-  padding-left: 1rem;
-  padding-right: 1rem;
-  font-weight: 600;
+.scan-go-btn:hover {
+  filter: brightness(1.08);
+  background: var(--scan-accent);
+  color: #fff;
 }
 
-.scan-secondary-links {
+[data-bs-theme="light"] .scan-go-btn {
+  background: color-mix(in srgb, var(--scan-accent) 82%, #000);
+}
+
+.scan-camera-btn {
+  min-width: 50px;
+  min-height: 50px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.2rem;
+  flex-shrink: 0;
+}
+
+/* Audit status pill (only in Audit mode) */
+.scan-audit-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
   flex-wrap: wrap;
-  margin-top: 0.65rem;
-  font-size: 0.85rem;
-  color: var(--bs-secondary-color);
+  padding: 0.55rem 0.9rem;
+  border-radius: 0.75rem;
+  background: var(--bs-tertiary-bg, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--bs-border-color);
+  font-size: 0.86rem;
+  margin-bottom: 0.75rem;
 }
 
-/* ---- Just Scanned Quick-Edit Card ---- */
+/* ---- Minimal Post-Scan Edit Card ---- */
 .just-scanned-card {
+  margin-top: 1.25rem;
   border-radius: 1rem;
-  border: 2px solid color-mix(in srgb, var(--scan-accent) 48%, var(--bs-border-color));
+  border: 1.5px solid color-mix(in srgb, var(--scan-accent) 45%, var(--bs-border-color));
   background: var(--bs-body-bg);
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.14);
-  overflow: hidden;
+  padding: 1rem 1.1rem;
 }
 
 .just-scanned-card.is-unknown {
   border-color: var(--bs-warning);
 }
 
-.just-scanned-header {
+.just-scanned-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.6rem;
-  padding: 0.75rem 1.1rem;
-  background: color-mix(in srgb, var(--scan-accent) 10%, var(--bs-tertiary-bg, transparent));
-  border-bottom: 1px solid var(--bs-border-color);
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
 }
 
-.just-scanned-card.is-unknown .just-scanned-header {
-  background: color-mix(in srgb, var(--bs-warning) 16%, transparent);
+.just-scanned-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--bs-secondary-color);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
 }
 
-.just-scanned-body {
-  padding: 1rem 1.1rem;
-}
-
-.expiry-chips {
+.expiry-row {
   display: flex;
+  align-items: center;
+  gap: 0.45rem;
   flex-wrap: wrap;
-  gap: 0.4rem;
-  margin-top: 0.5rem;
+  margin-top: 0.65rem;
+}
+
+.expiry-row input[type="date"] {
+  width: auto;
+  min-width: 158px;
+  min-height: 40px;
 }
 
 .expiry-chip {
   min-height: 36px;
-  padding: 0.25rem 0.7rem;
+  padding: 0.2rem 0.65rem;
   border-radius: 999px;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   font-weight: 600;
+}
+
+.just-scanned-more {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--bs-border-color);
 }
 
 .qty-stepper {
   display: inline-flex;
-  align-items: stretch;
-  max-width: 170px;
+  max-width: 150px;
 }
 
-.qty-stepper .btn {
-  min-width: 42px;
-  min-height: 42px;
-}
-
+.qty-stepper .btn,
 .qty-stepper .form-control {
+  min-height: 38px;
   text-align: center;
-  min-height: 42px;
 }
 
-.just-scanned-footer {
+.just-scanned-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.5rem;
   flex-wrap: wrap;
-  padding-top: 0.85rem;
   margin-top: 0.85rem;
+  padding-top: 0.75rem;
   border-top: 1px solid var(--bs-border-color);
 }
 
@@ -313,31 +298,44 @@
   transition: box-shadow 0.2s ease;
 }
 
-/* ---- Pending Queue / Recent Activity ---- */
-.scan-queue-card {
-  border-radius: 1rem;
-  border: 1px solid var(--bs-border-color);
-  background: var(--bs-body-bg);
+/* ---- Quiet Pending & Recent Lists (hidden when empty) ---- */
+.scan-list-section {
+  margin-top: 1.5rem;
 }
 
-.scan-queue-header {
+.scan-list-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.6rem;
-  flex-wrap: wrap;
-  padding: 0.85rem 1.1rem;
-  border-bottom: 1px solid var(--bs-border-color);
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+  padding: 0 0.15rem;
+}
+
+.scan-list-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--bs-secondary-color);
+  margin: 0;
+}
+
+.scan-list-box {
+  border-radius: 0.85rem;
+  border: 1px solid var(--bs-border-color);
+  background: var(--bs-body-bg);
+  overflow: hidden;
 }
 
 .pending-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.75rem 1.1rem;
+  gap: 0.65rem;
+  padding: 0.65rem 0.9rem;
   border-bottom: 1px solid var(--bs-border-color);
-  transition: background-color 0.15s ease;
+  transition: background-color 0.12s ease;
 }
 
 .pending-row:last-child {
@@ -345,7 +343,7 @@
 }
 
 .pending-row.is-selected {
-  background: color-mix(in srgb, var(--scan-accent) 10%, transparent);
+  background: color-mix(in srgb, var(--scan-accent) 9%, transparent);
 }
 
 .pending-row-main {
@@ -356,7 +354,7 @@
 
 .pending-row-title {
   font-weight: 600;
-  font-size: 0.98rem;
+  font-size: 0.95rem;
   display: flex;
   align-items: center;
   gap: 0.4rem;
@@ -364,38 +362,27 @@
 }
 
 .pending-row-meta {
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   color: var(--bs-secondary-color);
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-  margin-top: 0.18rem;
+  margin-top: 0.1rem;
 }
 
 .pending-row-actions {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.35rem;
   flex-shrink: 0;
 }
 
 .pending-row-actions .btn {
-  min-width: 40px;
-  min-height: 40px;
+  min-width: 38px;
+  min-height: 38px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
-/* Ensure touch targets stay comfortable on iPad and touch devices */
 @media (pointer: coarse) {
-  .expiry-chip {
-    min-height: 40px;
-    padding: 0.35rem 0.85rem;
-  }
-  .pending-row-actions .btn {
-    min-width: 44px;
-    min-height: 44px;
-  }
+  .expiry-chip { min-height: 40px; }
+  .pending-row-actions .btn { min-width: 44px; min-height: 44px; }
 }

@@ -1,60 +1,45 @@
-// PantryPal Scan Home (/ui/scan) page logic.
-// Barcode-Buddy-inspired scanner interface with shared mode syncing,
-// keyboard-wedge & camera scanning, inline post-scan rename/expiry editing,
-// and in-page Pending queue actions.
-//
+// PantryPal Scan Home (/ui/scan) — minimal Barcode-Buddy-inspired scanner logic.
 // Loaded with `defer` after kiosk-status.js and camera-barcode-scanner.js.
 (function () {
   var cfgEl = document.getElementById('scan-home-config');
   var cfg = (cfgEl && cfgEl.dataset) || {};
   var DEMO_MODE = cfg.demo === '1';
   var cameraScanner = window.PR && window.PR.cameraBarcodeScanner;
+  var hasLiveCamera = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
 
   var MODES = ['inventory', 'consume', 'shopping', 'audit'];
   var MODE_META = {
     inventory: {
-      pill: 'Add to stock',
-      icon: 'bi-plus-circle',
-      submit: 'Add',
-      placeholder: 'Scan or type barcode to add...',
-      sub: 'Scan with a barcode scanner, open the camera, or type a code below. Items save to Pending so you can rename and set expiration dates right here.',
-      hint: 'Hardware & Bluetooth scanners work anywhere on this page.',
+      sub: 'Adding to pending',
+      icon: 'bi-plus-lg',
+      placeholder: 'Scan or enter barcode...',
       inputMode: 'numeric',
       linkHref: 'ui/pending',
-      linkLabel: 'Full Review',
+      linkLabel: 'Review',
     },
     consume: {
-      pill: 'Remove from stock',
-      icon: 'bi-dash-circle',
-      submit: 'Remove',
-      placeholder: 'Scan or type barcode to remove...',
-      sub: 'Each scan removes 1 unit from your inventory immediately.',
-      hint: 'Scan an item wrapper as you finish it — no extra taps needed.',
+      sub: 'Removing from stock',
+      icon: 'bi-dash-lg',
+      placeholder: 'Scan or enter barcode...',
       inputMode: 'numeric',
       linkHref: 'ui/inventory',
-      linkLabel: 'Open Inventory',
+      linkLabel: 'Inventory',
     },
     shopping: {
-      pill: 'Shopping list',
-      icon: 'bi-cart-plus',
-      submit: 'Add',
-      placeholder: 'Scan barcode or type item name (e.g. Olive oil)...',
-      sub: 'Scan a barcode or type an item name to add it straight to your shopping list.',
-      hint: 'Numbers scan as barcodes; words add by name.',
+      sub: 'Adding to shopping list',
+      icon: 'bi-cart',
+      placeholder: 'Scan barcode or type item name...',
       inputMode: 'text',
       linkHref: 'ui/shopping',
-      linkLabel: 'Open Shopping List',
+      linkLabel: 'Shopping list',
     },
     audit: {
-      pill: 'Audit stock',
-      icon: 'bi-clipboard-check',
-      submit: 'Count',
-      placeholder: 'Scan or type barcode to count...',
-      sub: 'Read-only stock count. Scans compare against your inventory without changing stock.',
-      hint: 'Scanning starts a whole-pantry count automatically if none is active.',
+      sub: 'Counting stock (read-only)',
+      icon: 'bi-check2-square',
+      placeholder: 'Scan or enter barcode...',
       inputMode: 'numeric',
       linkHref: 'ui/audit',
-      linkLabel: 'Open Audit View',
+      linkLabel: 'Audit view',
     },
   };
 
@@ -66,16 +51,23 @@
   };
 
   var currentMode = 'inventory';
-  var pendingItems = [];          // newest-first list of pending item dicts
-  var pendingById = new Map();    // id -> item dict
-  var activeEditId = null;        // pending item currently open in #justScannedCard
-  var localDirty = new Set();     // fields user edited on activeEditId during enrichment
+  var pendingItems = [];
+  var pendingById = new Map();
+  var activeEditId = null;
+  var localDirty = new Set();
   var recentByMode = { consume: [], shopping: [], audit: [] };
   var _enrichTimer = null;
   var _shoppingSuggestTimer = null;
 
-  // -------------------------------------------------------------- helpers --
   function $(id) { return document.getElementById(id); }
+
+  function updateShellSpacing() {
+    if (!cfgEl) return;
+    var hasPending = currentMode === 'inventory' && pendingItems.length > 0;
+    var hasRecent = currentMode !== 'inventory' && (recentByMode[currentMode] || []).length > 0;
+    var hasEditor = activeEditId != null && currentMode === 'inventory';
+    cfgEl.classList.toggle('has-activity', hasPending || hasRecent || hasEditor);
+  }
 
   function showToast(msg, isErr) {
     var toastEl = $('scanToast');
@@ -84,7 +76,7 @@
     toastEl.className = 'toast align-items-center border-0 ' + (isErr ? 'text-bg-danger' : 'text-bg-success');
     msgEl.textContent = msg;
     if (window.bootstrap && window.bootstrap.Toast) {
-      window.bootstrap.Toast.getOrCreateInstance(toastEl, { delay: 2600 }).show();
+      window.bootstrap.Toast.getOrCreateInstance(toastEl, { delay: 2200 }).show();
     }
   }
 
@@ -94,7 +86,7 @@
     hero.classList.remove('hero-flash');
     void hero.offsetWidth;
     hero.classList.add('hero-flash');
-    setTimeout(function () { hero.classList.remove('hero-flash'); }, 550);
+    setTimeout(function () { hero.classList.remove('hero-flash'); }, 500);
   }
 
   function showStatus(html, type, cameraTitle) {
@@ -103,7 +95,7 @@
       if (!html) {
         el.innerHTML = '';
       } else {
-        el.innerHTML = '<div class="alert alert-' + type + ' py-2 px-3 small mb-0 d-flex align-items-center justify-content-between gap-2">'
+        el.innerHTML = '<div class="alert alert-' + type + ' py-2 px-3 small mb-2 d-flex align-items-center justify-content-between gap-2">'
           + '<div>' + html + '</div>'
           + '<button type="button" class="btn-close btn-sm" aria-label="Dismiss" data-on-click="clearScanStatus()"></button>'
           + '</div>';
@@ -145,17 +137,12 @@
   }
 
   function formatShortDate(iso) {
-    if (!iso) return 'No expiry';
+    if (!iso) return '';
     var parts = String(iso).split('-');
     if (parts.length !== 3) return iso;
     var dt = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
     if (isNaN(dt.getTime())) return iso;
-    return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-  }
-
-  function storageLabel(item) {
-    if (item && item.grocy_location) return item.grocy_location;
-    return STORAGES[item && item.storage_type] || (item && item.storage_type) || 'Refrigerated';
+    return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   }
 
   function formatTimeNow() {
@@ -178,16 +165,10 @@
       }
     });
 
-    var pillText = $('scanModePillText');
-    if (pillText) pillText.textContent = meta.pill;
-    var pillIcon = $('scanModePillIcon');
-    if (pillIcon) pillIcon.className = 'bi ' + meta.icon;
-    var sub = $('scanHeroSub');
-    if (sub) sub.textContent = meta.sub;
-    var submitLabel = $('scanSubmitLabel');
-    if (submitLabel) submitLabel.textContent = meta.submit;
-    var hint = $('scanInputHint');
-    if (hint) hint.textContent = meta.hint;
+    var iconEl = $('scanHeroIcon');
+    if (iconEl) iconEl.className = 'bi ' + meta.icon;
+    var modeText = $('scanHeroModeText');
+    if (modeText) modeText.textContent = meta.sub;
 
     var input = $('scanInput');
     if (input) {
@@ -196,13 +177,9 @@
     }
 
     var isAdd = mode === 'inventory';
-    var pendingSec = $('pendingQueueSection');
-    var recentSec = $('recentActivitySection');
-    var quickCard = $('justScannedCard');
     var auditBar = $('auditSummaryBar');
+    var quickCard = $('justScannedCard');
 
-    if (pendingSec) pendingSec.classList.toggle('d-none', !isAdd);
-    if (recentSec) recentSec.classList.toggle('d-none', isAdd);
     if (auditBar) auditBar.classList.toggle('d-none', mode !== 'audit');
     if (quickCard && !isAdd) quickCard.classList.add('d-none');
     if (quickCard && isAdd && activeEditId && pendingById.has(activeEditId)) {
@@ -221,11 +198,16 @@
     }
 
     if (isAdd) {
+      var recentSec = $('recentActivitySection');
+      if (recentSec) recentSec.classList.add('d-none');
       loadScanPending();
     } else {
+      var pendingSec = $('pendingQueueSection');
+      if (pendingSec) pendingSec.classList.add('d-none');
       renderRecentActivity();
       if (mode === 'audit') refreshAuditSummary();
     }
+    updateShellSpacing();
   }
 
   async function selectScanMode(mode) {
@@ -240,7 +222,7 @@
         var state = await r.json();
         if (state && state.mode && state.mode !== currentMode) applyScanMode(state.mode);
       }
-    } catch (e) { /* offline: poll will reconcile */ }
+    } catch (e) { /* poll reconciles */ }
   }
 
   var _modeTick = null;
@@ -287,16 +269,10 @@
     if (document.hidden || scanPingStopped) return;
     try {
       var r = await fetch('pending/scan-session/ping', { method: 'POST', signal: signal });
-      if (!r.ok) {
-        if (r.status === 403) {
-          var body = await r.json().catch(function () { return {}; });
-          if (body && body.error === 'demo_read_only') scanPingStopped = true;
-        }
-        return;
+      if (!r.ok && r.status === 403) {
+        var body = await r.json().catch(function () { return {}; });
+        if (body && body.error === 'demo_read_only') scanPingStopped = true;
       }
-      var s = await r.json();
-      var banner = $('scanner-live-banner');
-      if (banner) banner.classList.toggle('d-none', !s.active);
     } catch (e) { /* transient */ }
   }
 
@@ -345,26 +321,10 @@
         badge.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Looking up…';
       } else if (failed) {
         badge.className = 'badge text-bg-warning';
-        badge.textContent = 'Needs name';
+        badge.textContent = 'Rename below';
       } else {
         badge.className = 'badge text-bg-success';
-        badge.textContent = 'Saved in Pending';
-      }
-    }
-
-    var bc = $('quickEditBarcode');
-    if (bc) bc.textContent = item.barcode ? 'Barcode ' + item.barcode : '';
-
-    var notice = $('quickEditNotice');
-    if (notice) {
-      if (item.store_local) {
-        notice.innerHTML = '<i class="bi bi-camera me-1"></i>This looks like a store scale sticker. Rename it below, or discard and use <a href="ui/add">Photo</a>.';
-        notice.classList.remove('d-none');
-      } else if (failed) {
-        notice.innerHTML = '<i class="bi bi-exclamation-triangle me-1"></i>Barcode not recognized — type a product name below and it will save automatically.';
-        notice.classList.remove('d-none');
-      } else {
-        notice.classList.add('d-none');
+        badge.textContent = 'Pending';
       }
     }
 
@@ -379,19 +339,6 @@
       dateEl.value = item.best_by_date || '';
     }
 
-    var originEl = $('quickEditDateOrigin');
-    if (originEl) {
-      if (!item.best_by_date) {
-        originEl.textContent = 'No date set';
-      } else if (item.best_by_source === 'default') {
-        originEl.textContent = 'Estimated from shelf-life rules';
-      } else if (item.best_by_source === 'llm') {
-        originEl.textContent = 'Estimated by AI';
-      } else {
-        originEl.textContent = 'Custom date';
-      }
-    }
-
     var qtyEl = $('quickEditQty');
     if (qtyEl && document.activeElement !== qtyEl && !localDirty.has('quantity')) {
       qtyEl.value = item.quantity != null ? item.quantity : 1;
@@ -403,6 +350,13 @@
     }
 
     renderPendingList();
+    updateShellSpacing();
+  }
+
+  function toggleQuickEditMore() {
+    var box = $('quickEditMoreFields');
+    if (!box) return;
+    box.classList.toggle('d-none');
   }
 
   function closeQuickEdit() {
@@ -411,12 +365,13 @@
     var card = $('justScannedCard');
     if (card) card.classList.add('d-none');
     renderPendingList();
+    updateShellSpacing();
   }
 
   function openPendingForEdit(id) {
     var item = pendingById.get(id);
     if (!item) return;
-    renderQuickEdit(item, { heading: 'Editing pending item' });
+    renderQuickEdit(item, { heading: 'Editing' });
     var card = $('justScannedCard');
     if (card && card.scrollIntoView) {
       card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -442,19 +397,17 @@
       mergeItemIntoState(updated);
       if (el) {
         el.classList.add('field-saved');
-        setTimeout(function () { el.classList.remove('field-saved'); }, 800);
+        setTimeout(function () { el.classList.remove('field-saved'); }, 750);
       }
-      // Clear localDirty for this field now that the server holds our value.
       localDirty.delete(field);
       if (activeEditId === id) {
-        // If storage changed, server may have recomputed best_by_date — let it reflect.
         if (field === 'storage_type') localDirty.delete('best_by_date');
         renderQuickEdit(updated, { heading: $('quickEditHeading') ? $('quickEditHeading').textContent : 'Just scanned' });
       } else {
         renderPendingList();
       }
     } catch (e) {
-      showToast('Could not save change: ' + (e.message || e), true);
+      showToast('Save failed: ' + (e.message || e), true);
     }
   }
 
@@ -494,20 +447,20 @@
   }
 
   function renderPendingList() {
+    var sec = $('pendingQueueSection');
     var listEl = $('scanPendingList');
-    var emptyEl = $('scanPendingEmpty');
     var countEl = $('scanPendingCount');
-    var commitAllBtn = $('scanCommitAllBtn');
-    if (!listEl) return;
+    if (!listEl || !sec) return;
 
     var count = pendingItems.length;
     if (countEl) countEl.textContent = count;
-    if (emptyEl) emptyEl.classList.toggle('d-none', count > 0);
-    if (commitAllBtn) commitAllBtn.disabled = count === 0;
     refreshPendingBadge(count);
 
+    // Hide the entire Pending section when empty so the idle screen stays clean.
+    sec.classList.toggle('d-none', currentMode !== 'inventory' || count === 0);
     if (count === 0) {
       listEl.innerHTML = '';
+      updateShellSpacing();
       return;
     }
 
@@ -515,20 +468,27 @@
       var selected = item.id === activeEditId ? ' is-selected' : '';
       var badgeHtml = '';
       if (item.enriching) {
-        badgeHtml = '<span class="badge text-bg-info"><span class="spinner-border spinner-border-sm me-1"></span>Looking up</span>';
+        badgeHtml = '<span class="spinner-border spinner-border-sm text-info"></span>';
       } else if (item.lookup_failed) {
-        badgeHtml = '<span class="badge text-bg-warning"><i class="bi bi-exclamation-triangle me-1"></i>Needs name</span>';
+        badgeHtml = '<i class="bi bi-exclamation-triangle-fill text-warning" title="Needs name"></i>';
       }
-      var qtyTxt = (item.quantity != null ? item.quantity : 1) + (item.unit && item.unit !== 'item' ? ' ' + item.unit : '');
-      var dateBadge = item.best_by_date
-        ? '<span><i class="bi bi-calendar-event me-1"></i>' + PR.esc(formatShortDate(item.best_by_date)) + '</span>'
-        : '<span class="opacity-75"><i class="bi bi-calendar me-1"></i>No expiry</span>';
+      var metaParts = [];
+      if (item.quantity && item.quantity !== 1) {
+        metaParts.push('×' + item.quantity);
+      }
+      if (item.best_by_date) {
+        metaParts.push('Exp ' + formatShortDate(item.best_by_date));
+      }
+      var metaLine = metaParts.length
+        ? '<div class="pending-row-meta">' + PR.esc(metaParts.join(' · ')) + '</div>'
+        : '';
+
       var actionBtns = DEMO_MODE ? '' : (
-        '<button type="button" class="btn btn-sm btn-outline-success" title="Add to Inventory" '
-        + 'aria-label="Add ' + PR.esc(item.name || 'item') + ' to inventory" '
+        '<button type="button" class="btn btn-sm btn-outline-success" title="Add to pantry" '
+        + 'aria-label="Add ' + PR.esc(item.name || 'item') + ' to pantry" '
         + 'data-on-click="commitPendingItem(' + item.id + ')">'
-        + '<i class="bi bi-cloud-upload"></i></button>'
-        + '<button type="button" class="btn btn-sm btn-outline-danger" title="Discard scan" '
+        + '<i class="bi bi-check2"></i></button>'
+        + '<button type="button" class="btn btn-sm btn-outline-danger" title="Discard" '
         + 'aria-label="Discard ' + PR.esc(item.name || 'item') + '" '
         + 'data-on-click="discardPendingItem(' + item.id + ')">'
         + '<i class="bi bi-x-lg"></i></button>'
@@ -537,27 +497,13 @@
         + '<div class="pending-row-main" role="button" tabindex="0" '
         + 'data-on-click="openPendingForEdit(' + item.id + ')" '
         + 'data-on-enter="openPendingForEdit(' + item.id + ')">'
-        + '<div class="pending-row-title">'
-        + '<span>' + PR.esc(item.name || 'Unnamed item') + '</span>'
-        + badgeHtml
+        + '<div class="pending-row-title">' + badgeHtml + '<span>' + PR.esc(item.name || 'Unnamed item') + '</span></div>'
+        + metaLine
         + '</div>'
-        + '<div class="pending-row-meta">'
-        + '<span>Qty: ' + PR.esc(qtyTxt) + '</span>'
-        + '<span>&middot;</span>'
-        + '<span>' + PR.esc(storageLabel(item)) + '</span>'
-        + '<span>&middot;</span>'
-        + dateBadge
-        + '</div>'
-        + '</div>'
-        + '<div class="pending-row-actions">'
-        + '<button type="button" class="btn btn-sm btn-outline-secondary" title="Rename or set expiry" '
-        + 'aria-label="Edit ' + PR.esc(item.name || 'item') + '" '
-        + 'data-on-click="openPendingForEdit(' + item.id + ')">'
-        + '<i class="bi bi-pencil"></i></button>'
-        + actionBtns
-        + '</div>'
+        + '<div class="pending-row-actions">' + actionBtns + '</div>'
         + '</div>';
     }).join('');
+    updateShellSpacing();
   }
 
   var _pendingTick = null;
@@ -575,17 +521,15 @@
         pendingItems.filter(function (x) { return x.enriching; }).map(function (x) { return x.id; })
       );
       var list = (data.items || []).slice();
-      // Newest first (highest id first) so just-scanned items stay on top.
       list.sort(function (a, b) { return (b.id || 0) - (a.id || 0); });
       pendingItems = list;
       pendingById = new Map(list.map(function (it) { return [it.id, it]; }));
 
-      // Notify camera scanner toast when an earlier background lookup finishes.
       list.forEach(function (it) {
         if (prevEnriching.has(it.id) && !it.enriching && cameraScanner) {
           cameraScanner.queueResult(
             '<div>Barcode <strong>' + PR.esc(it.barcode || '') + '</strong></div>'
-              + (it.lookup_failed ? 'Could not identify — rename it on the Scan screen.'
+              + (it.lookup_failed ? 'Not recognized — rename on the Scan screen.'
                                   : '<strong>' + PR.esc(it.name || '') + '</strong>'),
             it.lookup_failed ? 'warning' : 'success',
             it.lookup_failed ? 'Lookup failed' : 'Product found'
@@ -623,7 +567,7 @@
     var statusEl = $('scanPendingStatus');
     if (statusEl) {
       statusEl.classList.remove('d-none');
-      statusEl.innerHTML = '<div class="alert alert-info py-1 px-2 small mb-2"><span class="spinner-border spinner-border-sm me-1"></span>Adding to inventory…</div>';
+      statusEl.innerHTML = '<div class="alert alert-info py-1 px-2 small mb-0"><span class="spinner-border spinner-border-sm me-1"></span>Adding to pantry…</div>';
     }
     try {
       var r = await fetch('pending/commit', {
@@ -636,37 +580,27 @@
       var errs = (d.results || []).filter(function (x) { return x.status === 'error'; });
       if (errs.length === 0) {
         if (statusEl) { statusEl.innerHTML = ''; statusEl.classList.add('d-none'); }
-        showToast('Added ' + d.imported + ' item' + (d.imported === 1 ? '' : 's') + ' to inventory');
+        showToast('Added ' + d.imported + ' item' + (d.imported === 1 ? '' : 's') + ' to pantry');
       } else if (statusEl) {
-        statusEl.innerHTML = '<div class="alert alert-warning py-1 px-2 small mb-2">'
-          + d.imported + ' imported, ' + errs.length + ' failed: '
+        statusEl.innerHTML = '<div class="alert alert-warning py-1 px-2 small mb-0">'
+          + d.imported + ' added, ' + errs.length + ' failed: '
           + errs.map(function (x) { return PR.esc(x.error); }).join('; ')
           + '</div>';
       }
-      if (ids && activeEditId != null && ids.indexOf(activeEditId) !== -1) {
-        closeQuickEdit();
-      } else if (!ids) {
+      if (!ids || (activeEditId != null && ids.indexOf(activeEditId) !== -1)) {
         closeQuickEdit();
       }
       await loadScanPending();
     } catch (e) {
       if (statusEl) {
-        statusEl.innerHTML = '<div class="alert alert-danger py-1 px-2 small mb-2">Commit failed: ' + PR.esc(e.message || String(e)) + '</div>';
+        statusEl.innerHTML = '<div class="alert alert-danger py-1 px-2 small mb-0">Failed: ' + PR.esc(e.message || String(e)) + '</div>';
       }
     }
   }
 
-  function commitQuickEditItem() {
-    if (activeEditId != null) commitPendingIds([activeEditId]);
-  }
-
-  function commitPendingItem(id) {
-    commitPendingIds([id]);
-  }
-
-  function commitAllScanPending() {
-    commitPendingIds(null);
-  }
+  function commitQuickEditItem() { if (activeEditId != null) commitPendingIds([activeEditId]); }
+  function commitPendingItem(id) { commitPendingIds([id]); }
+  function commitAllScanPending() { commitPendingIds(null); }
 
   async function discardPendingItem(id) {
     try {
@@ -679,15 +613,13 @@
       pendingItems = pendingItems.filter(function (x) { return x.id !== id; });
       pendingById.delete(id);
       renderPendingList();
-      showToast('Scan discarded');
+      showToast('Discarded');
     } catch (e) {
       showToast('Could not discard: ' + (e.message || e), true);
     }
   }
 
-  function discardQuickEditItem() {
-    if (activeEditId != null) discardPendingItem(activeEditId);
-  }
+  function discardQuickEditItem() { if (activeEditId != null) discardPendingItem(activeEditId); }
 
   // ------------------------------------------------------- recent activity --
   function addRecent(mode, iconClass, text) {
@@ -698,17 +630,19 @@
   }
 
   function renderRecentActivity() {
+    var sec = $('recentActivitySection');
     var listEl = $('recentActivityList');
-    var emptyEl = $('recentActivityEmpty');
-    if (!listEl || !emptyEl) return;
+    if (!sec || !listEl) return;
     var items = recentByMode[currentMode] || [];
-    emptyEl.classList.toggle('d-none', items.length > 0);
+    // Hide completely until something is scanned in this mode.
+    sec.classList.toggle('d-none', currentMode === 'inventory' || items.length === 0);
     listEl.innerHTML = items.map(function (entry) {
       return '<li class="list-group-item d-flex align-items-center justify-content-between gap-2 bg-transparent">'
         + '<span><i class="bi ' + PR.esc(entry.icon) + ' me-2"></i>' + entry.text + '</span>'
         + '<span class="small text-secondary">' + PR.esc(entry.time) + '</span>'
         + '</li>';
     }).join('');
+    updateShellSpacing();
   }
 
   // ------------------------------------------------------------------ scan --
@@ -716,7 +650,9 @@
     code = String(code || '').trim();
     if (!code) return;
     flashHero();
-    showStatus('<span class="spinner-border spinner-border-sm me-1"></span>Working…', 'info');
+    if (currentMode !== 'inventory') {
+      showStatus('<span class="spinner-border spinner-border-sm me-1"></span>Working…', 'info');
+    }
     var result;
     try {
       var r = await fetch('pending/scan', {
@@ -746,11 +682,11 @@
       case 'consumed':
         showStatus(
           result.message ? PR.esc(result.message)
-            : 'Removed <strong>' + PR.esc(result.name || code) + '</strong> (1 off stock)',
+            : 'Removed <strong>' + PR.esc(result.name || code) + '</strong>',
           'success'
         );
         if (result.log_offer) offerLogAsEaten(result.log_offer);
-        addRecent('consume', 'bi-check-circle text-success', '<strong>' + PR.esc(result.name || code) + '</strong> removed');
+        addRecent('consume', 'bi-check-circle text-success', '<strong>' + PR.esc(result.name || code) + '</strong>');
         break;
       case 'consume_failed':
         if (result.confirm && result.suggestion) {
@@ -764,20 +700,20 @@
         );
         break;
       case 'shopping_added':
-        showStatus('Added <strong>' + PR.esc(result.name || code) + '</strong> to the shopping list', 'success');
+        showStatus('Added <strong>' + PR.esc(result.name || code) + '</strong> to shopping list', 'success');
         addRecent('shopping', 'bi-cart-plus text-primary', '<strong>' + PR.esc(result.name || code) + '</strong>');
         break;
       case 'shopping_failed':
         showStatus('Could not add <strong>' + PR.esc(result.name || code) + '</strong>: ' + PR.esc(result.error || ''), 'warning');
         break;
       case 'matched':
-        showStatus('<strong>' + PR.esc(result.name || code) + '</strong> matched (count ' + result.count + ')', 'success');
-        addRecent('audit', 'bi-check-circle text-success', '<strong>' + PR.esc(result.name || code) + '</strong> &middot; count ' + result.count);
+        showStatus('<strong>' + PR.esc(result.name || code) + '</strong> matched (' + result.count + ')', 'success');
+        addRecent('audit', 'bi-check-circle text-success', '<strong>' + PR.esc(result.name || code) + '</strong> &middot; ' + result.count);
         refreshAuditSummary();
         break;
       case 'unexpected':
-        showStatus('<strong>' + PR.esc(result.name || code) + '</strong> is unexpected here (count ' + result.count + ')', 'warning');
-        addRecent('audit', 'bi-exclamation-circle text-warning', '<strong>' + PR.esc(result.name || code) + '</strong> &middot; unexpected (' + result.count + ')');
+        showStatus('<strong>' + PR.esc(result.name || code) + '</strong> unexpected (' + result.count + ')', 'warning');
+        addRecent('audit', 'bi-exclamation-circle text-warning', '<strong>' + PR.esc(result.name || code) + '</strong> &middot; unexpected');
         refreshAuditSummary();
         break;
       case 'no_audit_session':
@@ -785,7 +721,7 @@
         refreshAuditSummary();
         break;
       case 'rejected':
-        showStatus('That scan looked like several barcodes run together; try again.', 'warning');
+        showStatus('Scan looked like multiple barcodes; try again.', 'warning');
         break;
       default:
         handleInventoryScan(result);
@@ -796,6 +732,7 @@
     var item = result.item || {};
     var enriching = !!(result.enriching || item.enriching);
     var merged = result.status === 'merged';
+    clearScanStatus();
     if (item.id != null) {
       item.enriching = enriching;
       mergeItemIntoState(item);
@@ -804,15 +741,14 @@
       }
       if (enriching) ensureEnrichPoll();
     }
-    showStatus(
-      enriching
-        ? '<span class="spinner-border spinner-border-sm me-1"></span>Saved <strong>' + PR.esc(item.barcode || '') + '</strong>, looking up…'
-        : (merged
-            ? '<strong>' + PR.esc(item.name || '') + '</strong> (quantity bumped to ' + PR.esc(item.quantity) + ')'
-            : 'Saved to Pending: <strong>' + PR.esc(item.name || '') + '</strong>'),
-      'success',
-      enriching ? 'Barcode saved' : undefined
-    );
+    if (cameraScanner) {
+      cameraScanner.showToast(
+        enriching ? 'Saved <strong>' + PR.esc(item.barcode || '') + '</strong>, looking up…'
+                  : 'Saved: <strong>' + PR.esc(item.name || '') + '</strong>',
+        'success',
+        enriching ? 'Barcode saved' : undefined
+      );
+    }
     renderPendingList();
   }
 
@@ -821,19 +757,19 @@
     if (!status) return;
     var name = (result.suggestion && result.suggestion.name) || result.barcode;
     if (cameraScanner) {
-      cameraScanner.showToast('Close the camera to review the suggested product. Nothing was removed yet.', 'warning');
+      cameraScanner.showToast('Close camera to confirm product link.', 'warning');
     }
     status.innerHTML = '';
     var box = document.createElement('div');
-    box.className = 'alert alert-warning py-2 px-3 mb-0 small';
+    box.className = 'alert alert-warning py-2 px-3 mb-2 small';
     var msg = document.createElement('div');
-    msg.innerHTML = 'This barcode is not linked to a product yet. Link it to <strong>' + PR.esc(name) + '</strong> and remove 1?';
+    msg.innerHTML = 'Link this barcode to <strong>' + PR.esc(name) + '</strong> and remove 1?';
     var row = document.createElement('div');
-    row.className = 'mt-2 d-flex gap-2 flex-wrap';
+    row.className = 'mt-2 d-flex gap-2';
     var yes = document.createElement('button');
     yes.type = 'button';
     yes.className = 'btn btn-sm btn-warning';
-    yes.innerHTML = '<i class="bi bi-link-45deg me-1"></i>Link and remove';
+    yes.textContent = 'Link & remove';
     var no = document.createElement('button');
     no.type = 'button';
     no.className = 'btn btn-sm btn-outline-secondary';
@@ -843,9 +779,7 @@
     box.appendChild(msg);
     box.appendChild(row);
     status.appendChild(box);
-    no.addEventListener('click', function () {
-      showStatus('Nothing was removed.', 'secondary');
-    });
+    no.addEventListener('click', clearScanStatus);
     yes.addEventListener('click', async function () {
       yes.disabled = true;
       no.disabled = true;
@@ -862,16 +796,16 @@
         var reply = await r.json().catch(function () { return {}; });
         if (!r.ok) throw new Error(reply.detail || r.statusText);
         if (reply.status === 'consumed') {
-          showStatus('Linked and removed <strong>' + PR.esc(reply.name || name) + '</strong>', 'success');
+          showStatus('Removed <strong>' + PR.esc(reply.name || name) + '</strong>', 'success');
           if (reply.log_offer) offerLogAsEaten(reply.log_offer);
-          addRecent('consume', 'bi-check-circle text-success', '<strong>' + PR.esc(reply.name || name) + '</strong> linked &amp; removed');
+          addRecent('consume', 'bi-check-circle text-success', '<strong>' + PR.esc(reply.name || name) + '</strong>');
         } else {
-          showStatus('Could not remove <strong>' + PR.esc(reply.name || name) + '</strong>: ' + PR.esc(reply.error || 'no stock'), 'warning');
+          showStatus('Could not remove: ' + PR.esc(reply.error || 'no stock'), 'warning');
         }
       } catch (e) {
         yes.disabled = false;
         no.disabled = false;
-        showStatus('Could not link barcode: ' + PR.esc(e.message || String(e)), 'warning');
+        showStatus('Could not link: ' + PR.esc(e.message || String(e)), 'warning');
       }
     });
   }
@@ -880,13 +814,11 @@
     var status = $('scanStatus');
     if (!status || !offer || offer.calories == null) return;
     var wrap = document.createElement('div');
-    wrap.className = 'mt-2';
+    wrap.className = 'mb-2';
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn btn-sm btn-outline-success';
-    btn.innerHTML = '<i class="bi bi-heart-pulse me-1"></i>Log as eaten: ' + Math.round(offer.calories) + ' kcal'
-      + (offer.basis ? ' <span class="text-secondary">(' + PR.esc(offer.basis) + ')</span>' : '');
-    var note = document.createElement('span');
+    btn.innerHTML = '<i class="bi bi-heart-pulse me-1"></i>Log as eaten (' + Math.round(offer.calories) + ' kcal)';
     btn.addEventListener('click', async function () {
       btn.disabled = true;
       try {
@@ -894,28 +826,17 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            name: offer.name,
-            servings: 1,
-            calories: offer.calories,
-            protein: offer.protein,
-            carbs: offer.carbs,
-            fat: offer.fat,
-            source: 'barcode',
+            name: offer.name, servings: 1, calories: offer.calories,
+            protein: offer.protein, carbs: offer.carbs, fat: offer.fat, source: 'barcode',
           }),
         });
-        if (!r.ok) {
-          var err = await r.json().catch(function () { return {}; });
-          throw new Error(err.detail || r.statusText);
-        }
-        wrap.innerHTML = '<span class="text-success small"><i class="bi bi-check2-circle me-1"></i>'
-          + PR.esc(offer.name) + ' added to today\'s journal.</span>';
+        if (!r.ok) throw new Error(r.statusText);
+        wrap.innerHTML = '<span class="text-success small"><i class="bi bi-check2 me-1"></i>Logged to journal.</span>';
       } catch (e) {
         btn.disabled = false;
-        note.innerHTML = '<span class="text-warning small ms-2">Could not log: ' + PR.esc(e.message || String(e)) + '</span>';
       }
     });
     wrap.appendChild(btn);
-    wrap.appendChild(note);
     status.appendChild(wrap);
   }
 
@@ -936,7 +857,7 @@
         list.innerHTML = names.map(function (n) {
           return '<option value="' + PR.esc(n) + '"></option>';
         }).join('');
-      } catch (e) { /* fail soft */ }
+      } catch (e) { /* ignore */ }
     }, 250);
   }
 
@@ -959,10 +880,10 @@
         var err = await r.json().catch(function () { return {}; });
         throw new Error(err.detail || r.statusText);
       }
-      showStatus('Added <strong>' + PR.esc(note) + '</strong> to the shopping list', 'success');
+      showStatus('Added <strong>' + PR.esc(note) + '</strong> to shopping list', 'success');
       addRecent('shopping', 'bi-cart-plus text-primary', '<strong>' + PR.esc(note) + '</strong>');
     } catch (e) {
-      showStatus('Could not add item: ' + PR.esc(e.message || String(e)), 'warning');
+      showStatus('Could not add: ' + PR.esc(e.message || String(e)), 'warning');
     }
   }
 
@@ -990,31 +911,35 @@
       if (s && s.active) {
         var c = s.counts || {};
         textEl.innerHTML = 'Counting <strong>' + PR.esc(s.location || 'All areas') + '</strong>: '
-          + (c.seen || 0) + ' of ' + (c.expected || 0) + ' seen, '
-          + (c.missing || 0) + ' missing, ' + (c.unexpected || 0) + ' unexpected';
+          + (c.seen || 0) + '/' + (c.expected || 0) + ' seen, '
+          + (c.missing || 0) + ' missing';
       } else {
-        textEl.textContent = 'No audit running yet. Scan any item to count the whole pantry, or pick a location.';
+        textEl.textContent = 'Scan any item to start counting.';
       }
     } catch (e) { /* ignore */ }
   }
 
-  // ------------------------------------------------------- camera / photo --
-  function startScanCamera() {
-    if (!cameraScanner) return;
-    return cameraScanner.start({
-      title: 'Camera Scanner · ' + MODE_META[currentMode].pill,
-      onScan: submitScan,
-      onError: function (message, type) {
-        showStatus(PR.esc(message) + (type === 'warning' ? ' Use the input box or snap a photo instead.' : ''), type);
-      },
-    });
+  // ------------------------------------------------------- smart camera --
+  // One button: opens live camera on HTTPS, or falls back to snapping a photo on HTTP.
+  function triggerScanCamera() {
+    if (hasLiveCamera && cameraScanner) {
+      return cameraScanner.start({
+        title: 'Camera · ' + MODE_META[currentMode].sub,
+        onScan: submitScan,
+        onError: function (message, type) {
+          showStatus(PR.esc(message), type);
+        },
+      });
+    }
+    var photoInput = $('barcodePhotoInput');
+    if (photoInput) photoInput.click();
   }
 
   async function decodeScanPhoto(input) {
     var file = input.files && input.files[0];
     if (!file || !cameraScanner) return;
     input.value = '';
-    showStatus('<span class="spinner-border spinner-border-sm me-1"></span>Decoding barcode…', 'info');
+    showStatus('<span class="spinner-border spinner-border-sm me-1"></span>Reading barcode…', 'info');
     try {
       await cameraScanner.loadDecoder();
       var decoder = new Html5Qrcode('reader', {
@@ -1029,12 +954,11 @@
       var result = await decoder.scanFileV2(file, false);
       await submitScan(result.decodedText);
     } catch (e) {
-      showStatus('No barcode found in photo. Get closer, fill the frame, and avoid glare.', 'warning');
+      showStatus('No barcode found in photo — try closer with less glare.', 'warning');
     }
   }
 
   // ------------------------------------------------------- keyboard wedge --
-  // Capture rapid scanner bursts anywhere on the page (when not typing in a field).
   (function () {
     var buf = '';
     var last = 0;
@@ -1060,18 +984,12 @@
     });
   })();
 
-  // --------------------------------------------------------- client init --
   function initPage() {
-    var hasCamera = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
-    if (!hasCamera) {
-      var camBtn = $('startScanBtn');
-      if (camBtn) camBtn.classList.add('d-none');
-    }
     var isKiosk = false;
     try { isKiosk = localStorage.getItem('kioskMode') === 'true'; } catch (e) {}
     if (isKiosk) {
-      var controls = $('camera-scan-controls');
-      if (controls) controls.classList.add('d-none');
+      var camBtn = $('startScanBtn');
+      if (camBtn) camBtn.classList.add('d-none');
     }
     applyScanMode(currentMode);
   }
@@ -1082,14 +1000,15 @@
     initPage();
   }
 
-  // Register actions for lib/dom.js data-on-* handlers
   window.selectScanMode = selectScanMode;
   window.onScanInput = onScanInput;
   window.submitScanInput = submitScanInput;
-  window.startScanCamera = startScanCamera;
+  window.triggerScanCamera = triggerScanCamera;
+  window.startScanCamera = triggerScanCamera;
   window.decodeScanPhoto = decodeScanPhoto;
   window.clearScanStatus = clearScanStatus;
   window.closeQuickEdit = closeQuickEdit;
+  window.toggleQuickEditMore = toggleQuickEditMore;
   window.openPendingForEdit = openPendingForEdit;
   window.saveQuickEditField = saveQuickEditField;
   window.applyExpiryOffset = applyExpiryOffset;
