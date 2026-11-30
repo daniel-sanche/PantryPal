@@ -767,6 +767,7 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
             continue
         matched, staples, unmatched, expiring_used = [], [], [], []
         opt_matched, opt_staples, opt_unmatched = [], [], []
+        matched_stock: dict[str, list[str]] = {}
         uses_perishable = False
         current_section = ""
         for ing in ingredients:
@@ -778,7 +779,7 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
                 continue
             optional = is_optional_ingredient(text, current_section, ing)
             ing_keys = _ingredient_keys(text)
-            hit = None
+            hits = []
             short_hit = None
             for s in _candidates(by_head, ing_keys):
                 if not _owns(ing_keys, s["key"]):
@@ -787,15 +788,24 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
                     # In stock, but not enough of it once units are converted.
                     short_hit = short_hit or s
                     continue
-                hit = s
-                break
-            if hit:
+                hits.append(s)
+            if hits:
                 (opt_matched if optional else matched).append(text)
+                hit = hits[0]
                 if hit["perishable"]:
                     uses_perishable = True
                 d = hit["days_remaining"]
                 if d is not None and d <= soon and hit["name"] not in expiring_used:
                     expiring_used.append(hit["name"])
+                # Record all distinct matched stock names (in stock order) so
+                # the Cook UI can show which concrete pantry item(s) satisfied
+                # generic or "or"-alternative ingredient lines.
+                names = matched_stock.setdefault(text, [])
+                seen_names = {n.lower() for n in names}
+                for h in hits:
+                    if h["name"].lower() not in seen_names:
+                        names.append(h["name"])
+                        seen_names.add(h["name"].lower())
             elif _is_staple_ingredient(ing_toks):
                 (opt_staples if optional else staples).append(text)
             else:
@@ -852,6 +862,7 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
             "optional_matched_ingredients": opt_matched,
             "optional_staple_ingredients": opt_staples,
             "optional_unmatched_ingredients": opt_unmatched,
+            "matched_stock": matched_stock,
             "expiring_items_used": expiring_used,
             "coverage": round(coverage, 2),
             "score": round(score, 3),

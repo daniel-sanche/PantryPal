@@ -127,3 +127,36 @@ def test_suggest_endpoint_filters_both_local_and_web_by_category(monkeypatch, tm
                 assert web_brk == ["Fluffy Pancakes"]
     finally:
         os.chdir(cwd)
+
+
+def test_classify_recipes_reports_matched_stock_items():
+    from app.services import recipe_match as rm
+
+    stock = [
+        {"name": "Rao's Marinara Sauce", "amount": 1, "days_remaining": 2, "storage_bucket": "refrigerated"},
+        {"name": "Basil Pesto", "amount": 1, "days_remaining": 30},
+        {"name": "Penne Pasta", "amount": 1, "days_remaining": 120},
+        {"name": "Cremini Mushrooms", "amount": 1, "days_remaining": 10},
+    ]
+    recipes = [
+        {
+            "name": "Pasta",
+            "slug": "pasta",
+            "source": "mealie",
+            "recipeIngredient": [
+                {"display": "pasta", "note": "pasta"},
+                {"display": "pasta sauce or pesto or marinara or alfredo", "note": "pasta sauce or pesto or marinara or alfredo"},
+                {"display": "Mushrooms", "note": "Mushrooms", "title": "Optional"},
+            ],
+        },
+    ]
+    tiers = rm.classify_recipes(recipes, stock)
+    assert len(tiers["ready"]) == 1
+    item = tiers["ready"][0]
+    assert item["matched_stock"]["pasta"] == ["Penne Pasta"]
+    assert item["matched_stock"]["pasta sauce or pesto or marinara or alfredo"] == [
+        "Rao's Marinara Sauce",
+        "Basil Pesto",
+    ]
+    assert item["matched_stock"]["Mushrooms"] == ["Cremini Mushrooms"]
+    assert item["expiring_items_used"] == ["Rao's Marinara Sauce"]

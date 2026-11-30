@@ -19,9 +19,10 @@ Added first-class **optional ingredients** support for recipes: missing optional
 - **Recipe Editor (`service/app/templates/recipes.html`, `service/app/static/js/pages/recipes.js`)**:
   - Added a dedicated **Optional ingredients** textarea (`#ed-optional-ingredients`) to `#editorModal` that loads existing `Optional`-section lines and saves them with `section = "Optional"`.
   - Added helper text under **Ingredients** noting to use `or` for alternatives and parentheses for comments.
-- **Clean Cook Page (`service/app/static/js/pages/cook-clean.js`)**:
+- **Clean Cook Page (`service/app/static/js/pages/cook-clean.js`, `service/app/static/css/cook-clean.css`)**:
   - Displays `> 100%` coverage badges with a helpful tooltip (`All required ingredients + N optional in stock`).
   - Lists optional ingredients in the collapsible **Ingredients (N)** drawer with clear `(optional)`, `(optional, expires soon)`, and `(optional, staple)` labels.
+  - Shows which concrete inventory item(s) matched each ingredient (`→ Rao's Marinara Sauce, Basil Pesto`) via `matched_stock` from `classify_recipes()` whenever the matched stock name differs from the recipe ingredient (also used for exact `(expires soon)` highlighting).
   - Shows the **Shop** / **Add to cart** button whenever any required OR optional ingredients are missing.
 
 ### Files Added / Modified

@@ -109,17 +109,31 @@
       + exp.map(function (name) { return PR.esc(name); }).join(', ') + '</div>';
   }
 
-  function isExpiringIngredient(ingLine, expNames) {
+  function isExpiringIngredient(ingLine, expNames, matchedNames) {
     if (!expNames || !expNames.length) return false;
+    var expLower = expNames.map(function (n) { return String(n || '').trim().toLowerCase(); }).filter(Boolean);
+    if (matchedNames && matchedNames.length) {
+      return matchedNames.some(function (m) {
+        return expLower.indexOf(String(m || '').trim().toLowerCase()) !== -1;
+      });
+    }
     var low = String(ingLine || '').toLowerCase();
-    return expNames.some(function (name) {
-      var n = String(name || '').trim().toLowerCase();
-      if (!n) return false;
+    return expLower.some(function (n) {
       if (low.indexOf(n) !== -1) return true;
-      // Also match individual significant words (e.g. "Whole Milk" -> "milk")
       var words = n.split(/[^a-z0-9]+/).filter(function (w) { return w.length >= 4; });
       return words.some(function (w) { return low.indexOf(w) !== -1; });
     });
+  }
+
+  function matchedStockHtml(item, stockMap) {
+    var names = (stockMap && stockMap[item]) || [];
+    if (!names.length) return '';
+    if (names.length === 1 && names[0].trim().toLowerCase() === String(item || '').trim().toLowerCase()) {
+      return '';
+    }
+    var shown = names.slice(0, 3).map(function (n) { return PR.esc(n); }).join(', ');
+    var extra = names.length > 3 ? ' +' + (names.length - 3) : '';
+    return ' <small class="cook-matched-stock">&rarr; ' + shown + extra + '</small>';
   }
 
   function ingredientsDrawer(s, cid) {
@@ -130,17 +144,20 @@
     var optStaples = s.optional_staple_ingredients || [];
     var optMissing = s.optional_unmatched_ingredients || [];
     var expNames = s.expiring_items_used || [];
+    var stockMap = s.matched_stock || {};
     var total = matched.length + staples.length + missing.length
       + optMatched.length + optStaples.length + optMissing.length;
     if (!total) return '';
     var listId = 'ing-list-' + cid;
     var rows = []
       .concat(matched.map(function (item) {
-        if (isExpiringIngredient(item, expNames)) {
+        var matchHint = matchedStockHtml(item, stockMap);
+        if (isExpiringIngredient(item, expNames, stockMap[item])) {
           return '<li><i class="bi bi-clock-history text-success flex-shrink-0" title="In stock · expires soon"></i>'
-            + '<span>' + PR.esc(item) + ' <small class="text-success">(expires soon)</small></span></li>';
+            + '<span>' + PR.esc(item) + matchHint + ' <small class="text-success">(expires soon)</small></span></li>';
         }
-        return '<li><i class="bi bi-check-circle-fill text-success flex-shrink-0" title="In stock"></i><span>' + PR.esc(item) + '</span></li>';
+        return '<li><i class="bi bi-check-circle-fill text-success flex-shrink-0" title="In stock"></i>'
+          + '<span>' + PR.esc(item) + matchHint + '</span></li>';
       }))
       .concat(staples.map(function (item) {
         return '<li><i class="bi bi-box-seam text-info flex-shrink-0" title="Pantry staple"></i><span class="text-secondary">' + PR.esc(item) + ' <small>(staple)</small></span></li>';
@@ -149,12 +166,13 @@
         return '<li><i class="bi bi-cart-plus text-secondary flex-shrink-0" title="Missing"></i><span class="text-secondary">' + PR.esc(item) + ' <small>(missing)</small></span></li>';
       }))
       .concat(optMatched.map(function (item) {
-        if (isExpiringIngredient(item, expNames)) {
+        var matchHint = matchedStockHtml(item, stockMap);
+        if (isExpiringIngredient(item, expNames, stockMap[item])) {
           return '<li><i class="bi bi-clock-history text-success flex-shrink-0" title="Optional · in stock · expires soon"></i>'
-            + '<span>' + PR.esc(item) + ' <small class="text-success">(optional, expires soon)</small></span></li>';
+            + '<span>' + PR.esc(item) + matchHint + ' <small class="text-success">(optional, expires soon)</small></span></li>';
         }
         return '<li><i class="bi bi-check-circle-fill text-success flex-shrink-0" title="Optional · in stock"></i>'
-          + '<span>' + PR.esc(item) + ' <small class="text-secondary">(optional)</small></span></li>';
+          + '<span>' + PR.esc(item) + matchHint + ' <small class="text-secondary">(optional)</small></span></li>';
       }))
       .concat(optStaples.map(function (item) {
         return '<li><i class="bi bi-box-seam text-info flex-shrink-0" title="Optional pantry staple"></i>'

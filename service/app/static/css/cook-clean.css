@@ -171,6 +171,11 @@
   gap: 0.4rem;
 }
 
+.cook-matched-stock {
+  color: var(--bs-info-text-emphasis, var(--bs-info));
+  font-weight: 500;
+}
+
 .cook-card-actions {
   margin-top: auto;
   padding-top: 0.35rem;
