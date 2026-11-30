@@ -91,6 +91,7 @@
  "GET /mealie/mealplan/missing": "kitchen",
  "GET /mealie/mealplan/shopping-trips": "kitchen",
  "GET /mealie/mealplan/shopping-trips/preview": "kitchen",
+ "GET /mealie/mealplan/suggest": "kitchen",
  "GET /mealie/mealplan/summary": "kitchen",
  "GET /mealie/recipes": "kitchen",
  "GET /mealie/recipes/detail": "kitchen",

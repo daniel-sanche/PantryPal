@@ -85,14 +85,13 @@
 
 <!-- Add / Edit Meal Modal -->
 <div class="modal fade" id="mpMealModal" tabindex="-1" aria-labelledby="mp-modal-title">
-  <div class="modal-dialog modal-dialog-centered">
-    <div class="modal-content">
-      <form data-on-submit="mpSaveModal(event)">
-        <div class="modal-header">
-          <h5 class="modal-title" id="mp-modal-title">Plan a Meal</h5>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-        </div>
-        <div class="modal-body vstack gap-3">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
+    <form class="modal-content" data-on-submit="mpSaveModal(event)">
+      <div class="modal-header">
+        <h5 class="modal-title" id="mp-modal-title">Plan a Meal</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body vstack gap-3">
           {% if shopping_backend == 'grocy' %}
           <div id="mp-mode-switch" class="btn-group btn-group-sm w-100" role="group" aria-label="Entry type">
             <button type="button" class="btn btn-primary" disabled>
@@ -106,39 +105,35 @@
           <div id="mp-modal-err" class="alert alert-danger py-2 px-3 small d-none mb-0"></div>
 
           <div class="mp-ac-wrap" id="mp-ac-wrap">
-            <label class="form-label d-flex align-items-center justify-content-between" for="mp-title">
+            <label class="form-label small fw-semibold d-flex align-items-center justify-content-between mb-1" for="mp-title">
               <span>Meal or recipe</span>
               <span id="mp-eatout-pill" class="badge mp-badge-eatout d-none"><i class="bi bi-shop me-1"></i>Eat Out</span>
             </label>
             <input type="text" class="form-control" id="mp-title" autocomplete="off"
-                   placeholder="Search your recipes or type anything (e.g. Eat Out - Tacos)…"
+                   placeholder="Pick a suggestion below, search recipes, or type anything…"
                    role="combobox" aria-autocomplete="list" aria-expanded="false"
                    aria-controls="mp-recipe-dropdown"
                    data-on-input="mpTitleInput(this.value)">
             <div id="mp-recipe-dropdown" class="mp-ac-menu list-group shadow d-none" role="listbox"></div>
-            <div class="form-text" id="mp-recipe-hint">Pick a recipe from autocomplete or enter free-form text. Phrases containing "Eat Out" are highlighted automatically.</div>
           </div>
 
-          <div class="row g-2">
-            <div class="col-7">
-              <label class="form-label" for="mp-date">Start date</label>
-              <input type="date" class="form-control" id="mp-date" required data-on-change="mpUpdateRangeHint()">
+          <div class="row g-2 align-items-end">
+            <div class="col-12 col-sm-5">
+              <label class="form-label small fw-semibold mb-1" for="mp-date">Start date</label>
+              <input type="date" class="form-control form-control-sm" id="mp-date" required data-on-change="mpDateChanged()">
             </div>
-            <div class="col-5">
-              <label class="form-label" for="mp-type">Meal</label>
-              <select class="form-select" id="mp-type" data-on-change="mpMealTypeChanged()">
+            <div class="col-6 col-sm-4">
+              <label class="form-label small fw-semibold mb-1" for="mp-type">Meal</label>
+              <select class="form-select form-select-sm" id="mp-type" data-on-change="mpMealTypeChanged()">
                 <option value="dinner">Dinner</option>
                 <option value="lunch">Lunch</option>
                 <option value="breakfast">Breakfast</option>
                 <option value="side">Side / Snack</option>
               </select>
             </div>
-          </div>
-
-          <div>
-            <label class="form-label" for="mp-days">How many days</label>
-            <div class="d-flex align-items-center gap-2">
-              <div class="input-group" style="max-width: 170px;">
+            <div class="col-6 col-sm-3">
+              <label class="form-label small fw-semibold mb-1" for="mp-days">Days</label>
+              <div class="input-group input-group-sm">
                 <button type="button" class="btn btn-outline-secondary" data-on-click="mpStepDays(-1)" aria-label="One fewer day">
                   <i class="bi bi-dash-lg"></i>
                 </button>
@@ -148,8 +143,24 @@
                   <i class="bi bi-plus-lg"></i>
                 </button>
               </div>
-              <span class="small text-secondary" id="mp-days-hint">1 day</span>
             </div>
+          </div>
+          <div class="small text-secondary mt-n2" id="mp-days-hint">1 day</div>
+
+          <!-- Date-aware visual recipe suggestions (shown when adding a meal) -->
+          <div id="mp-suggest-section" class="mp-sug-section border-top pt-3 d-none">
+            <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+              <span class="small fw-semibold d-flex align-items-center gap-1" id="mp-suggest-heading">
+                <i class="bi bi-stars text-warning"></i><span>Suggested recipes</span>
+              </span>
+              <div class="btn-group btn-group-sm" role="group" aria-label="Filter suggested recipes">
+                <button type="button" class="btn btn-primary" id="mp-sug-filter-meal"
+                        data-on-click="mpSetSuggestFilter('meal')">Dinner</button>
+                <button type="button" class="btn btn-outline-secondary" id="mp-sug-filter-all"
+                        data-on-click="mpSetSuggestFilter('all')">All</button>
+              </div>
+            </div>
+            <div id="mp-suggest-body" class="mp-sug-scroll"></div>
           </div>
         </div>
 
@@ -169,8 +180,7 @@
             </button>
           </div>
         </div>
-      </form>
-    </div>
+    </form>
   </div>
 </div>
 

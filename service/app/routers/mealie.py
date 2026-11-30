@@ -351,6 +351,214 @@ async def get_mealplan_missing(
     return await mealplan_missing.get_missing_for_range(db, start_s, end_s)
 
 
+@router.get("/mealplan/suggest")
+async def get_mealplan_suggestions(
+    target_date: str = Query("", alias="date"),
+    category: str = Query(""),
+    top: int = Query(60, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    """Date-aware local recipe suggestions for the Meal Plan modal.
+
+    Evaluates the user's recipe library against simulated inventory on ``date``
+    (including scheduled shopping trips, automations, and expirations) using the
+    same tier/coverage/expiring-items scorer as the Cook tab.
+    """
+    from ..recipe_categories import filter_recipes_by_category
+    from ..services import inventory_sim
+
+    today = date.today()
+    raw_date = (target_date or "").strip()
+    if raw_date:
+        try:
+            parsed_d = date.fromisoformat(raw_date[:10])
+        except ValueError:
+            raise HTTPException(400, "Invalid date; expected YYYY-MM-DD.")
+    else:
+        parsed_d = today
+    date_iso = parsed_d.isoformat()
+
+    recipes: list[dict] = []
+    if _native():
+        recipes = await run_in_threadpool(recipe_store.list_with_ingredients, db)
+    else:
+        try:
+            recipes = await _client().get_recipes_with_ingredients()
+        except _mealie().MealieError as e:
+            raise HTTPException(502, str(e))
+
+    cat_clean = (category or "").strip()
+    if recipes and cat_clean and cat_clean.lower() != "all":
+        recipes = filter_recipes_by_category(recipes, cat_clean, is_external=False)
+
+    # Exclude recipes already planned or cooked within the 14 days leading up to parsed_d
+    def _load_recent_made() -> tuple[set[str], set[str], set[str]]:
+        from ..models.db_models import RecipeCookCount
+        from ..services import cook_counts
+
+        win_start = (parsed_d - timedelta(days=14)).isoformat()
+        win_end = date_iso
+        slugs_hit: set[str] = set()
+        keys_hit: set[str] = set()
+        titles_hit: set[str] = set()
+
+        for entry in meal_plan.list_range(db, win_start, win_end):
+            eslug = str(entry.get("recipe_slug") or "").strip().lower()
+            if eslug:
+                slugs_hit.add(eslug)
+            nt = cook_counts._norm_title(entry.get("title"))
+            if nt:
+                titles_hit.add(nt)
+
+        try:
+            for row in db.query(RecipeCookCount).all():
+                cooked_day = str(row.last_cooked_at or "")[:10]
+                if not cooked_day or not (win_start <= cooked_day <= win_end):
+                    continue
+                if row.recipe_key:
+                    keys_hit.add(str(row.recipe_key).strip().lower())
+                nt = cook_counts._norm_title(row.title)
+                if nt:
+                    titles_hit.add(nt)
+        except Exception:  # noqa: BLE001
+            pass
+
+        return slugs_hit, keys_hit, titles_hit
+
+    recent_slugs, recent_keys, recent_titles = await run_in_threadpool(_load_recent_made)
+    excluded_recent_count = 0
+    if recipes and (recent_slugs or recent_keys or recent_titles):
+        from ..services import cook_counts
+
+        filtered_recipes: list[dict] = []
+        for r in recipes:
+            rslug = str(r.get("slug") or "").strip().lower()
+            rname = str(r.get("name") or "")
+            nt = cook_counts._norm_title(rname)
+            rkey = cook_counts.cook_identity(
+                source=r.get("source") or "mealie",
+                external_id=r.get("external_id"),
+                slug=r.get("slug"),
+                title=rname,
+            ).lower()
+            if (
+                (rslug and rslug in recent_slugs)
+                or (rkey and rkey in recent_keys)
+                or (nt and nt in recent_titles)
+            ):
+                excluded_recent_count += 1
+                continue
+            filtered_recipes.append(r)
+        recipes = filtered_recipes
+
+    stock: list[dict] = []
+    is_projected = parsed_d > today
+    trips_applied: list[dict] = []
+    units = conversions = None
+    grocy_error: str | None = None
+
+    try:
+        sim = await inventory_sim.simulate_inventory(db, parsed_d)
+        stock = sim.get("items") or []
+        is_projected = bool(sim.get("is_projected"))
+        trips_applied = sim.get("trips_applied") or []
+        try:
+            units, conversions = await _unit_tables(GrocyClient())
+        except Exception:  # noqa: BLE001
+            units = conversions = None
+    except Exception as e:  # noqa: BLE001
+        grocy_error = getattr(e, "detail", None) or str(e)
+
+    def _rank() -> list[dict]:
+        by_slug = {str(r.get("slug") or ""): r for r in recipes}
+        tiers = recipe_match.classify_recipes(
+            recipes, stock, top_per_tier=top, units=units, conversions=conversions
+        )
+        ordered: list[dict] = []
+        seen_slugs: set[str] = set()
+        for tier_name in ("ready", "staples", "shopping"):
+            for item in tiers.get(tier_name) or []:
+                slug = str(item.get("slug") or "")
+                src = by_slug.get(slug) or {}
+                est_days = meal_plan.estimate_span_days(
+                    item.get("servings"), item.get("serving_size")
+                )
+                cats = [
+                    c.get("name") if isinstance(c, dict) else str(c)
+                    for c in (src.get("recipeCategory") or src.get("categories") or [])
+                    if c
+                ]
+                ordered.append({
+                    **item,
+                    "tier": tier_name,
+                    "estimated_days": est_days,
+                    "categories": cats,
+                })
+                if slug:
+                    seen_slugs.add(slug)
+
+        # Append any remaining recipes in this category (e.g., 0 pantry overlap)
+        # so the visual picker always lets users browse all recipes with photos.
+        remaining = [r for r in recipes if str(r.get("slug") or "") not in seen_slugs]
+        remaining.sort(key=lambda r: str(r.get("name") or "").lower())
+        for r in remaining:
+            if len(ordered) >= top:
+                break
+            servings = r.get("recipeYield") or r.get("servings") or ""
+            serving_size = r.get("serving_size") or ""
+            est_days = meal_plan.estimate_span_days(servings, serving_size)
+            cats = [
+                c.get("name") if isinstance(c, dict) else str(c)
+                for c in (r.get("recipeCategory") or r.get("categories") or [])
+                if c
+            ]
+            ings = r.get("recipeIngredient") or []
+            req_unmatched = [
+                recipe_match._ingredient_text(ing).strip()
+                for ing in ings
+                if recipe_match._ingredient_text(ing).strip()
+                and not recipe_match.is_optional_ingredient(
+                    recipe_match._ingredient_text(ing).strip(),
+                    (ing.get("title") if isinstance(ing, dict) else "") or "",
+                    ing,
+                )
+            ]
+            ordered.append({
+                "name": r.get("name"),
+                "slug": r.get("slug"),
+                "id": r.get("id"),
+                "source": r.get("source", "mealie"),
+                "image": r.get("image"),
+                "description": (r.get("description") or "")[:160],
+                "total_time": r.get("totalTime") or r.get("total_time") or "",
+                "servings": servings,
+                "serving_size": serving_size,
+                "calories_per_serving": r.get("calories_per_serving"),
+                "protein_per_serving": r.get("protein_per_serving"),
+                "unmatched_ingredients": req_unmatched[:5],
+                "expiring_items_used": [],
+                "optional_matched_ingredients": [],
+                "coverage": 0.0,
+                "score": 0.0,
+                "tier": "other",
+                "estimated_days": est_days,
+                "categories": cats,
+            })
+
+        return ordered[:top]
+
+    suggestions = await run_in_threadpool(_rank)
+    return {
+        "date": date_iso,
+        "is_projected": is_projected,
+        "category": cat_clean or "All",
+        "trips_applied": trips_applied,
+        "excluded_recent_count": excluded_recent_count,
+        "suggestions": suggestions,
+        "error": grocy_error,
+    }
+
+
 @router.get("/mealplan/shopping-trips/preview")
 async def get_mealplan_shopping_trip_preview(
     list_id: str,

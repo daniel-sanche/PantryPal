@@ -32,6 +32,10 @@
   var acMatches = [];
   var acIndex = -1;
   var estimateReason = '';
+  var suggestSeq = 0;
+  var suggestItems = [];
+  var suggestMeta = { date: '', is_projected: false, error: null };
+  var suggestFilterMode = 'meal'; // 'meal' | 'all'
 
   // Shopping trip modal state
   var editingTripId = null;
@@ -468,8 +472,206 @@
     }
   }
 
+  function safeImgUrl(u) {
+    var s = String(u || '').trim();
+    if (!s) return null;
+    if (s.indexOf('/') === 0 && s.indexOf('//') !== 0) return s.replace(/^\/+/, '');
+    if (/^https?:\/\//i.test(s)) return s;
+    return null;
+  }
+
+  function mealTypeToCategory(type) {
+    var t = normalizeMealType(type);
+    if (t === 'breakfast') return 'Breakfast';
+    if (t === 'lunch') return 'Lunch';
+    if (t === 'side') return 'Snacks';
+    return 'Dinner';
+  }
+
+  function syncSuggestFilterUI() {
+    var mealBtn = $('mp-sug-filter-meal');
+    var allBtn = $('mp-sug-filter-all');
+    var catLabel = mealTypeToCategory($('mp-type') ? $('mp-type').value : 'dinner');
+    if (mealBtn) {
+      mealBtn.textContent = catLabel;
+      mealBtn.className = suggestFilterMode === 'meal' ? 'btn btn-primary' : 'btn btn-outline-secondary';
+    }
+    if (allBtn) {
+      allBtn.className = suggestFilterMode === 'all' ? 'btn btn-primary' : 'btn btn-outline-secondary';
+    }
+  }
+
+  function renderMealSuggestions() {
+    var body = $('mp-suggest-body');
+    var heading = $('mp-suggest-heading');
+    if (!body) return;
+
+    var dt = ($('mp-date') && $('mp-date').value) || suggestMeta.date || todayIso();
+    if (heading) {
+      var projBadge = suggestMeta.is_projected
+        ? '<span class="badge text-bg-info text-dark ms-1" style="font-size:0.66rem;" title="Ranked using your projected pantry on this date">Projected</span>'
+        : '';
+      heading.innerHTML = '<i class="bi bi-stars text-warning"></i><span>Suggested for '
+        + PR.esc(prettyShortDate(dt)) + '</span>' + projBadge;
+    }
+
+    var typed = ($('mp-title') && $('mp-title').value || '').trim().toLowerCase();
+    var items = suggestItems || [];
+    if (typed && !selectedRecipeSlug) {
+      items = items.filter(function (s) {
+        return String(s.name || '').toLowerCase().indexOf(typed) !== -1;
+      });
+    }
+
+    if (!items.length) {
+      if (typed && !selectedRecipeSlug && suggestItems.length) {
+        body.innerHTML = '<div class="text-secondary small py-2 text-center">No suggested recipes match "' + PR.esc(typed) + '".</div>';
+      } else if (suggestFilterMode === 'meal') {
+        body.innerHTML = '<div class="text-secondary small py-2 text-center">No recipes in this category yet. '
+          + '<button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-on-click="mpSetSuggestFilter(\'all\')">Show all recipes</button></div>';
+      } else {
+        body.innerHTML = '<div class="text-secondary small py-2 text-center">No saved recipes yet.</div>';
+      }
+      return;
+    }
+
+    var cardsHtml = items.map(function (s) {
+      var slug = String(s.slug || '');
+      var isSel = !!(selectedRecipeSlug && slug && selectedRecipeSlug === slug);
+      var img = safeImgUrl(s.image);
+      var pct = Math.round((Number(s.coverage) || 0) * 100);
+      var badgeCls = s.tier === 'other'
+        ? 'text-bg-secondary'
+        : (pct >= 90 ? 'text-bg-success' : (pct >= 50 ? 'text-bg-info text-dark' : 'text-bg-warning text-dark'));
+      var badgeTxt = s.tier === 'other' ? 'Needs items' : (pct + '%');
+      var exp = s.expiring_items_used || [];
+      var expBadge = exp.length
+        ? '<span class="badge text-bg-warning text-dark" title="Uses expiring: ' + PR.esc(exp.join(', ')) + '">'
+          + '<i class="bi bi-clock-history me-1"></i>' + exp.length + '</span>'
+        : '';
+
+      var subHtml = '';
+      if (s.tier === 'ready' || s.tier === 'staples') {
+        subHtml = exp.length
+          ? '<span class="text-warning"><i class="bi bi-clock-history me-1"></i>Uses ' + PR.esc(exp[0]) + '</span>'
+          : '<span class="text-success"><i class="bi bi-check-circle me-1"></i>Ready to cook</span>';
+      } else {
+        var missing = s.unmatched_ingredients || [];
+        if (missing.length) {
+          var shown = missing.slice(0, 2).join(', ');
+          if (missing.length > 2) shown += ' +' + (missing.length - 2);
+          subHtml = '<span class="text-secondary">Needs: ' + PR.esc(shown) + '</span>';
+        }
+      }
+
+      var metaParts = [];
+      if (s.estimated_days && s.estimated_days > 1) metaParts.push('~' + s.estimated_days + 'd');
+      else if (s.servings) metaParts.push(String(s.servings));
+      if (s.total_time) metaParts.push(String(s.total_time));
+      if (s.calories_per_serving != null && s.calories_per_serving !== '') {
+        metaParts.push(Number(s.calories_per_serving) + ' cal');
+      }
+      var metaHtml = metaParts.length
+        ? '<div class="mp-sug-meta">' + metaParts.map(function (p) { return '<span>' + PR.esc(p) + '</span>'; }).join('') + '</div>'
+        : '';
+
+      return '<button type="button" class="mp-sug-card' + (isSel ? ' is-selected' : '') + '" '
+        + 'data-on-click="mpPickSuggestion(' + PR.escAttrJs(slug) + ')">'
+        + '<div class="mp-sug-img-wrap">'
+        + '<i class="bi bi-egg-fried mp-sug-placeholder" aria-hidden="true"></i>'
+        + (img ? '<img src="' + PR.esc(img) + '" alt="" class="mp-sug-img" loading="lazy" data-on-error="this.remove()">' : '')
+        + '<div class="mp-sug-badges">'
+        + '<span class="badge ' + badgeCls + '">' + PR.esc(badgeTxt) + '</span>'
+        + expBadge
+        + '</div>'
+        + (isSel ? '<span class="mp-sug-check" aria-hidden="true"><i class="bi bi-check-lg"></i></span>' : '')
+        + '</div>'
+        + '<div class="mp-sug-body">'
+        + '<div class="mp-sug-title">' + PR.esc(s.name || '') + '</div>'
+        + (subHtml ? '<div class="mp-sug-sub">' + subHtml + '</div>' : '')
+        + metaHtml
+        + '</div>'
+        + '</button>';
+    }).join('');
+
+    var recentNote = suggestMeta.excluded_recent_count
+      ? '<div class="small text-secondary mt-2"><i class="bi bi-calendar-check me-1"></i>'
+        + 'Hiding ' + suggestMeta.excluded_recent_count + ' '
+        + (suggestMeta.excluded_recent_count === 1 ? 'recipe' : 'recipes')
+        + ' made within the last 2 weeks (still searchable above).</div>'
+      : '';
+
+    body.innerHTML = '<div class="mp-sug-grid">' + cardsHtml + '</div>' + recentNote;
+  }
+
+  async function loadMealSuggestions() {
+    var sec = $('mp-suggest-section');
+    var body = $('mp-suggest-body');
+    if (!sec || !body || editingId != null) return;
+    syncSuggestFilterUI();
+    var dt = ($('mp-date') && $('mp-date').value) || todayIso();
+    var cat = suggestFilterMode === 'all' ? 'All' : mealTypeToCategory($('mp-type') ? $('mp-type').value : 'dinner');
+    var seq = ++suggestSeq;
+    body.innerHTML = '<div class="text-secondary small py-3 text-center">'
+      + '<span class="spinner-border spinner-border-sm me-2"></span>Finding best recipes for ' + PR.esc(prettyShortDate(dt)) + '…</div>';
+    try {
+      var params = new URLSearchParams({ date: dt, category: cat, top: '60' });
+      var r = await fetch('mealie/mealplan/suggest?' + params.toString());
+      if (seq !== suggestSeq) return;
+      var d = await r.json();
+      if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+      suggestItems = d.suggestions || [];
+      suggestMeta = {
+        date: d.date || dt,
+        is_projected: !!d.is_projected,
+        excluded_recent_count: Number(d.excluded_recent_count || 0),
+        error: d.error || null,
+      };
+      renderMealSuggestions();
+    } catch (e) {
+      if (seq !== suggestSeq) return;
+      suggestItems = [];
+      body.innerHTML = '<div class="text-secondary small py-2 text-center">Could not load suggestions right now.</div>';
+    }
+  }
+
+  function mpSetSuggestFilter(mode) {
+    suggestFilterMode = mode === 'all' ? 'all' : 'meal';
+    syncSuggestFilterUI();
+    loadMealSuggestions();
+  }
+
+  function mpPickSuggestion(slug) {
+    var rec = (suggestItems || []).find(function (s) { return String(s.slug || '') === String(slug); });
+    if (!rec) return;
+    selectedRecipeId = rec.id != null ? String(rec.id) : (rec.slug || null);
+    selectedRecipeSlug = rec.slug || null;
+    $('mp-title').value = rec.name || '';
+    var est = estimateSpanDays(rec.servings, rec.serving_size);
+    var days = rec.estimated_days || est.days || 1;
+    $('mp-days').value = String(clampSpan(days));
+    estimateReason = est.label;
+    closeAc();
+    updateEatOutPill();
+    mpUpdateRangeHint();
+    renderMealSuggestions();
+  }
+
+  function mpDateChanged() {
+    mpUpdateRangeHint();
+    if (editingId == null) {
+      loadMealSuggestions();
+    }
+  }
+
   function mpMealTypeChanged() {
     updateEatOutPill();
+    if (editingId == null) {
+      syncSuggestFilterUI();
+      if (suggestFilterMode === 'meal') {
+        loadMealSuggestions();
+      }
+    }
   }
 
   function mpUpdateRangeHint() {
@@ -537,6 +739,7 @@
     closeAc();
     updateEatOutPill();
     mpUpdateRangeHint();
+    if (editingId == null) renderMealSuggestions();
   }
 
   function mpTitleInput(val) {
@@ -545,6 +748,7 @@
     estimateReason = '';
     updateEatOutPill();
     mpUpdateRangeHint();
+    if (editingId == null) renderMealSuggestions();
 
     var q = String(val || '').trim().toLowerCase();
     if (!q) { closeAc(); return; }
@@ -589,10 +793,13 @@
     $('mp-days').value = '1';
     $('mp-delete-btn').classList.add('d-none');
     $('mp-cook-btn').classList.add('d-none');
+    suggestFilterMode = 'meal';
+    var sugSec = $('mp-suggest-section');
+    if (sugSec) sugSec.classList.remove('d-none');
     updateEatOutPill();
     mpUpdateRangeHint();
     bootstrap.Modal.getOrCreateInstance($('mpMealModal')).show();
-    setTimeout(function () { $('mp-title').focus(); }, 180);
+    loadMealSuggestions();
   }
 
   function openEditModal(entry) {
@@ -605,6 +812,8 @@
     $('mp-modal-title').textContent = 'Edit Planned Meal';
     var modeSwitch = $('mp-mode-switch');
     if (modeSwitch) modeSwitch.classList.add('d-none');
+    var sugSec = $('mp-suggest-section');
+    if (sugSec) sugSec.classList.add('d-none');
     $('mp-title').value = entry.title || '';
     $('mp-date').value = entry.date || todayIso();
     if ($('mp-type')) $('mp-type').value = normalizeMealType(entry.entry_type);
@@ -1941,6 +2150,9 @@
     window.mpDeleteTrip = mpDeleteTrip;
     window.mpTitleInput = mpTitleInput;
     window.mpPickRecipe = mpPickRecipe;
+    window.mpPickSuggestion = mpPickSuggestion;
+    window.mpSetSuggestFilter = mpSetSuggestFilter;
+    window.mpDateChanged = mpDateChanged;
     window.mpStepDays = mpStepDays;
     window.mpDaysManualInput = mpDaysManualInput;
     window.mpUpdateRangeHint = mpUpdateRangeHint;

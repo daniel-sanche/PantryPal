@@ -4,6 +4,30 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Date-Aware Visual Recipe Suggestions in Meal Plan Modal (`/ui/mealplan`)
+
+### Summary
+Added date-aware visual **Recipe Suggestions** with recipe photos directly inside the **Plan a Meal** modal (`/ui/mealplan`), ranked against the simulated pantry on the selected start date (accounting for scheduled shopping trips, shopping automations, and expirations).
+
+### What Changed
+- **Backend (`service/app/routers/mealie.py`, `tests/data/route_families.json`)**:
+  - Added `GET /mealie/mealplan/suggest?date=YYYY-MM-DD&category=...&top=...` (registered in `route_families.json` under `kitchen`).
+  - Simulates pantry inventory for the requested meal date via `inventory_sim.simulate_inventory()`, filters out recipes already planned (`meal_plan_entries`) or cooked (`recipe_cook_counts`) within the 14 days leading up to `date` (returning `excluded_recent_count`), scores local recipes with `recipe_match.classify_recipes()` (`ready` → `staples` → `shopping`, plus remaining category recipes under `other`), and returns image URLs (`/recipes/images/<id>`), coverage, expiring items used on that date, missing ingredients, and estimated meal span days.
+- **Meal Plan Modal UI (`service/app/templates/mealplan_month.html`, `service/app/static/css/mealplan-month.css`, `service/app/static/js/pages/mealplan-month.js`)**:
+  - Upgraded `#mpMealModal` to `modal-lg modal-dialog-scrollable` (`<form class="modal-content">` so header and Cancel/Save footer stay pinned) with a compact single-row Start Date / Meal / Days layout and a dedicated scrollable visual photo-card grid (`#mp-suggest-section`, `.mp-sug-scroll`, `.mp-sug-grid`, `.mp-sug-card`, up to 60 recipes) shown when adding a meal.
+  - Each card displays the recipe photo (with a clean placeholder fallback when a recipe has no photo), coverage badge, expiring-soon indicator, readiness/missing summary, and servings/time/calorie metadata.
+  - Automatically refreshes when **Start date** or **Meal** type changes, supports a 1-tap category / **`All`** toggle, live-filters as you type in **Meal or recipe**, and populates the recipe name, estimated days, and selected highlight on tap.
+
+### Files Added / Modified
+- Modified: `service/app/routers/mealie.py`
+- Modified: `service/app/templates/mealplan_month.html`
+- Modified: `service/app/static/css/mealplan-month.css`
+- Modified: `service/app/static/js/pages/mealplan-month.js`
+- Modified: `tests/data/route_families.json`
+- Modified: `tests/test_mealplan_month.py`
+
+---
+
 ## 2026-11-30 — One-Shot Shopping Automations & Shelf-Life-Aware Missing Ingredient Queueing
 
 ### Summary
