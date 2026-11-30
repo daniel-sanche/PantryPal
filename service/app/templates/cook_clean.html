@@ -115,25 +115,45 @@
 
 <!-- Add-to-mealplan modal -->
 <div class="modal fade" id="planModal" tabindex="-1" aria-labelledby="planModal-title">
-  <div class="modal-dialog modal-sm">
+  <div class="modal-dialog modal-dialog-centered modal-sm">
     <div class="modal-content">
       <div class="modal-header">
         <h6 class="modal-title" id="planModal-title">Plan: <span id="plan-recipe-name"></span></h6>
         <button type="button" class="btn-close" aria-label="Close" data-bs-dismiss="modal"></button>
       </div>
-      <div class="modal-body vstack gap-2">
-        <input type="date" class="form-control" id="plan-date">
-        <select class="form-select" id="plan-type">
-          <option value="breakfast">Breakfast</option>
-          <option value="lunch">Lunch</option>
-          <option value="dinner" selected>Dinner</option>
-          <option value="side">Side</option>
-        </select>
+      <div class="modal-body vstack gap-3">
+        <div>
+          <label class="form-label small fw-semibold mb-1" for="plan-date">Start date</label>
+          <input type="date" class="form-control form-control-sm" id="plan-date" data-on-change="updatePlanDaysHint()">
+        </div>
+        <div>
+          <label class="form-label small fw-semibold mb-1" for="plan-type">Meal</label>
+          <select class="form-select form-select-sm" id="plan-type">
+            <option value="breakfast">Breakfast</option>
+            <option value="lunch">Lunch</option>
+            <option value="dinner" selected>Dinner</option>
+            <option value="side">Side</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label small fw-semibold mb-1" for="plan-days">How many days</label>
+          <div class="input-group input-group-sm">
+            <button type="button" class="btn btn-outline-secondary" data-on-click="stepPlanDays(-1)" aria-label="One fewer day">
+              <i class="bi bi-dash-lg"></i>
+            </button>
+            <input type="number" class="form-control text-center" id="plan-days" min="1" max="14" value="1"
+                   inputmode="numeric" data-on-input="updatePlanDaysHint()">
+            <button type="button" class="btn btn-outline-secondary" data-on-click="stepPlanDays(1)" aria-label="One more day">
+              <i class="bi bi-plus-lg"></i>
+            </button>
+          </div>
+          <div class="form-text" id="plan-days-hint">1 day</div>
+        </div>
         <div class="text-danger small d-none" id="plan-error"></div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-        <button class="btn btn-primary" data-on-click="savePlan()">Add to Plan</button>
+        <button class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+        <button class="btn btn-primary btn-sm" data-on-click="savePlan()">Add to Plan</button>
       </div>
     </div>
   </div>

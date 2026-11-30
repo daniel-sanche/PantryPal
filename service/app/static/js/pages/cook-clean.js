@@ -250,7 +250,7 @@
       + '<div class="cook-card-actions">'
       + '<button type="button" class="btn btn-sm btn-primary" data-on-click="' + cookAction + '">'
       + '<i class="bi bi-fire me-1"></i>Cook</button>'
-      + (isLocal && s.id ? '<button type="button" class="btn btn-sm btn-outline-secondary" data-on-click="openPlan(' + PR.escAttrJs(s.id) + ', ' + PR.escAttrJs(s.name) + ')"><i class="bi bi-calendar-plus me-1"></i>Plan</button>' : '')
+      + (isLocal && s.id ? '<button type="button" class="btn btn-sm btn-outline-secondary" data-on-click="openPlan(' + PR.escAttrJs(String(s.id)) + ', ' + PR.escAttrJs(s.name) + ', ' + cidArg + ')"><i class="bi bi-calendar-plus me-1"></i>Plan</button>' : '')
       + (shoppableCount ? '<button type="button" class="btn btn-sm btn-outline-warning" data-on-click="addCardMissing(' + cidArg + ', this)"><i class="bi bi-cart-plus me-1"></i>Shop</button>' : '')
       + '</div>'
       + '</div>'
@@ -591,10 +591,106 @@
   }
 
   // ----------------------------------------------------------- meal plan --
-  function openPlan(recipeId, name) {
-    planRecipeId = recipeId;
+  var planEstimateReason = '';
+
+  function localTodayIso() {
+    var d = new Date();
+    var m = d.getMonth() + 1;
+    var day = d.getDate();
+    return d.getFullYear() + '-' + (m < 10 ? '0' + m : m) + '-' + (day < 10 ? '0' + day : day);
+  }
+
+  function clampPlanDays(n) {
+    var v = parseInt(n, 10);
+    if (!Number.isFinite(v) || v < 1) return 1;
+    return Math.min(14, v);
+  }
+
+  function estimatePlanSpanDays(servings, servingSize) {
+    var m1 = String(servings || '').match(/(\d+(?:\.\d+)?)/);
+    if (!m1) return { days: 1, label: '' };
+    var total = parseFloat(m1[1]);
+    if (!Number.isFinite(total) || total <= 0) return { days: 1, label: '' };
+    var unitOf = function (txt) {
+      var words = String(txt || '').toLowerCase().replace(/\d+(?:\.\d+)?/g, ' ').match(/[a-z]+/g);
+      if (!words || !words.length) return '';
+      var w = words[0];
+      return (w.length > 3 && w.endsWith('s')) ? w.slice(0, -1) : w;
+    };
+    var m2 = String(servingSize || '').match(/(\d+(?:\.\d+)?)/);
+    var perServing = m2 ? parseFloat(m2[1]) : 0;
+    var u1 = unitOf(servings);
+    var u2 = unitOf(servingSize);
+    var days = (perServing > 1 && u1 && u2 && u1 === u2 && u1 !== 'serving' && u1 !== 'portion')
+      ? Math.ceil(total / perServing)
+      : Math.round(total);
+    days = Math.max(1, Math.min(7, days));
+    var reason = 'Estimated from ' + String(servings).trim();
+    if (servingSize && perServing > 1 && u1 === u2) {
+      reason += ' (' + String(servingSize).trim() + '/day)';
+    }
+    return { days: days, label: reason };
+  }
+
+  function formatApiError(d, fallback) {
+    if (!d) return fallback || 'Request failed';
+    if (typeof d.detail === 'string' && d.detail) return d.detail;
+    if (Array.isArray(d.detail) && d.detail.length) {
+      return d.detail.map(function (x) {
+        return (x && typeof x === 'object') ? (x.msg || JSON.stringify(x)) : String(x);
+      }).join('; ');
+    }
+    if (typeof d.message === 'string' && d.message) return d.message;
+    if (typeof d.error === 'string' && d.error) return d.error;
+    return fallback || 'Request failed';
+  }
+
+  function updatePlanDaysHint(keepReason) {
+    if (!keepReason) planEstimateReason = '';
+    var daysEl = $('plan-days');
+    var hintEl = $('plan-days-hint');
+    var dateEl = $('plan-date');
+    if (!daysEl || !hintEl) return;
+    var days = clampPlanDays(daysEl.value);
+    var parts = [days === 1 ? '1 day' : days + ' days'];
+    if (dateEl && dateEl.value && days > 1) {
+      var p = dateEl.value.split('-').map(Number);
+      if (p.length === 3 && p[0] && p[1] && p[2]) {
+        var endD = new Date(p[0], p[1] - 1, p[2]);
+        endD.setDate(endD.getDate() + days - 1);
+        var wd = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][endD.getDay()];
+        var mo = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][endD.getMonth()];
+        parts.push('through ' + wd + ', ' + mo + ' ' + endD.getDate());
+      }
+    }
+    if (planEstimateReason) parts.push('· ' + planEstimateReason);
+    hintEl.textContent = parts.join(' ');
+  }
+
+  function stepPlanDays(delta) {
+    var el = $('plan-days');
+    if (!el) return;
+    el.value = String(clampPlanDays((parseInt(el.value, 10) || 1) + delta));
+    updatePlanDaysHint(false);
+  }
+
+  function openPlan(recipeId, name, cid) {
+    planRecipeId = recipeId != null ? String(recipeId) : null;
     $('plan-recipe-name').textContent = name || '';
-    $('plan-date').value = new Date().toISOString().slice(0, 10);
+    $('plan-date').value = localTodayIso();
+    var card = cid ? cardIndex[cid] : null;
+    var typeEl = $('plan-type');
+    if (typeEl) {
+      var cat = String(activeCategory || '').trim().toLowerCase();
+      if (cat === 'breakfast' || cat === 'lunch' || cat === 'dinner') typeEl.value = cat;
+      else if (cat === 'snacks' || cat === 'snack' || cat === 'baking') typeEl.value = 'side';
+      else typeEl.value = 'dinner';
+    }
+    var est = card ? estimatePlanSpanDays(card.servings, card.serving_size) : { days: 1, label: '' };
+    var daysEl = $('plan-days');
+    if (daysEl) daysEl.value = String(est.days);
+    planEstimateReason = est.label;
+    updatePlanDaysHint(true);
     $('plan-error').classList.add('d-none');
     bootstrap.Modal.getOrCreateInstance($('planModal')).show();
   }
@@ -603,19 +699,22 @@
     if (!planRecipeId) return;
     var err = $('plan-error');
     err.classList.add('d-none');
+    var daysEl = $('plan-days');
+    var spanDays = daysEl ? clampPlanDays(daysEl.value) : 1;
     try {
       var r = await fetch('mealie/mealplan', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           date: $('plan-date').value,
           entry_type: $('plan-type').value,
-          recipe_id: planRecipeId,
+          recipe_id: String(planRecipeId),
+          span_days: spanDays,
         }),
       });
       var d = await r.json().catch(function () { return {}; });
-      if (!r.ok) throw new Error(d.detail || r.statusText);
+      if (!r.ok) throw new Error(formatApiError(d, r.statusText));
       bootstrap.Modal.getInstance($('planModal')).hide();
-      showToast('Added to meal plan');
+      showToast('Added to meal plan (' + (spanDays === 1 ? '1 day' : spanDays + ' days') + ')');
     } catch (e) {
       err.textContent = e.message || String(e);
       err.classList.remove('d-none');
@@ -765,6 +864,8 @@
   window.printFromPreview = printFromPreview;
   window.openPlan = openPlan;
   window.savePlan = savePlan;
+  window.stepPlanDays = stepPlanDays;
+  window.updatePlanDaysHint = updatePlanDaysHint;
   window.loadAiSuggestions = loadAiSuggestions;
   window.openAiPreview = openAiPreview;
   window.saveAiRecipe = saveAiRecipe;

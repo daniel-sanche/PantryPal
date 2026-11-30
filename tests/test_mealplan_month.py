@@ -105,8 +105,23 @@ def test_monthly_mealplan_api_spans_estimation_overlap_and_edit(monkeypatch, tmp
             assert upd.json()["entry"]["date"] == "2026-12-02"
             assert upd.json()["entry"]["span_days"] == 5
 
+            # 5b. Integer recipe_id (as sent by Cook's Plan modal) + explicit span_days works without 422
+            p3 = client.post("/mealie/mealplan", json={
+                "date": "2026-12-09",
+                "entry_type": "dinner",
+                "recipe_id": int(rec["id"]),
+                "span_days": 3,
+            })
+            assert p3.status_code == 200
+            e3 = p3.json()["entry"]
+            assert e3["span_days"] == 3
+            assert e3["recipe_slug"] == slug
+            cook_tpl = (SERVICE / "app" / "templates" / "cook_clean.html").read_text()
+            assert 'id="plan-days"' in cook_tpl
+
             # 6. Clean up
             assert client.delete(f"/mealie/mealplan/{e1['id']}").status_code == 200
             assert client.delete(f"/mealie/mealplan/{e2['id']}").status_code == 200
+            assert client.delete(f"/mealie/mealplan/{e3['id']}").status_code == 200
     finally:
         os.chdir(cwd)

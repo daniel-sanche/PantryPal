@@ -221,7 +221,7 @@ async def get_mealplan(days: int = Query(7, ge=1, le=45),
 class MealplanEntryPayload(BaseModel):
     date: str
     entry_type: str = "dinner"   # breakfast | lunch | dinner | side
-    recipe_id: str | None = None
+    recipe_id: str | int | None = None
     title: str = ""
     span_days: int | None = None
 
@@ -229,7 +229,7 @@ class MealplanEntryPayload(BaseModel):
 class MealplanUpdatePayload(BaseModel):
     date: str | None = None
     entry_type: str | None = None
-    recipe_id: str | None = None
+    recipe_id: str | int | None = None
     title: str | None = None
     span_days: int | None = None
     clear_recipe: bool = False
@@ -238,13 +238,14 @@ class MealplanUpdatePayload(BaseModel):
 @router.post("/mealplan")
 async def add_mealplan_entry(payload: MealplanEntryPayload,
                              db: Session = Depends(get_db)):
-    if not payload.recipe_id and not payload.title:
+    recipe_id = str(payload.recipe_id) if payload.recipe_id is not None else None
+    if not recipe_id and not payload.title:
         raise HTTPException(400, "Provide a recipe or a free-text title.")
     if _native():
         try:
             entry = await run_in_threadpool(
                 lambda: meal_plan.add_entry(db, payload.date, payload.entry_type,
-                                            recipe_id=payload.recipe_id,
+                                            recipe_id=recipe_id,
                                             title=payload.title,
                                             span_days=payload.span_days))
         except ValueError as e:
@@ -254,7 +255,7 @@ async def add_mealplan_entry(payload: MealplanEntryPayload,
     try:
         entry = await m.add_mealplan_entry(
             payload.date, payload.entry_type,
-            recipe_id=payload.recipe_id, title=payload.title,
+            recipe_id=recipe_id, title=payload.title,
         )
     except _mealie().MealieError as e:
         raise HTTPException(502, str(e))
@@ -267,6 +268,7 @@ async def update_mealplan_entry(entry_id: int, payload: MealplanUpdatePayload,
     """Move, resize, or edit a planned meal (native store)."""
     if not _native():
         raise HTTPException(400, "Editing planned meals inline is supported on the native recipe library.")
+    recipe_id = str(payload.recipe_id) if payload.recipe_id is not None else None
     try:
         updated = await run_in_threadpool(
             lambda: meal_plan.update_entry(
@@ -274,7 +276,7 @@ async def update_mealplan_entry(entry_id: int, payload: MealplanUpdatePayload,
                 entry_id,
                 date=payload.date,
                 entry_type=payload.entry_type,
-                recipe_id=payload.recipe_id,
+                recipe_id=recipe_id,
                 title=payload.title,
                 span_days=payload.span_days,
                 clear_recipe=payload.clear_recipe,
