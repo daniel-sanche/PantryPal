@@ -105,7 +105,7 @@
         _showError(detail || `The camera did not send a picture (HTTP ${res.status}).`);
       }
     } catch (e) {
-      _showError('Could not reach Pantry Raider to load the camera. Check the connection and try again.');
+      _showError('Could not reach Pantry Pal to load the camera. Check the connection and try again.');
     }
   }
 

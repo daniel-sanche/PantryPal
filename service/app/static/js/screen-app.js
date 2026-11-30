@@ -1,5 +1,5 @@
 /*
- * A tablet or wall screen showing the whole interface ("Pantry Raider mode").
+ * A tablet or wall screen showing the whole interface ("Pantry Pal mode").
  *
  * Loaded only for a screen's own sign-in (templates add data-screen-id to
  * <html>). Two jobs:
@@ -65,7 +65,7 @@
     var b = document.createElement('button');
     b.type = 'button';
     b.className = 'sa-exit' + (onStart ? ' start' : '');
-    b.setAttribute('aria-label', 'Exit Pantry Raider');
+    b.setAttribute('aria-label', 'Exit Pantry Pal');
     b.textContent = 'Exit';
     b.addEventListener('click', function () {
       b.textContent = '\u2026';

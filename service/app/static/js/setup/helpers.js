@@ -932,7 +932,7 @@ async function _watchMealie() {
       if (!s || s.ok === false) continue;
       if (s.state === 'running') {
         running = true;
-        setResult('mealie-start-result', true, 'Mealie is running. Connecting it to Pantry Raider…');
+        setResult('mealie-start-result', true, 'Mealie is running. Connecting it to Pantry Pal…');
         _enableMealieLinks();
         await _mealieAutoConnect();
       } else if (s.state === 'not-installed') {
@@ -964,7 +964,7 @@ async function startMealie(btn) {
       return;
     }
     if (d.state === 'running') {
-      setResult('mealie-start-result', true, 'Mealie is running. Connecting it to Pantry Raider…');
+      setResult('mealie-start-result', true, 'Mealie is running. Connecting it to Pantry Pal…');
       _enableMealieLinks();
       await _mealieAutoConnect();
       return;
@@ -1038,7 +1038,7 @@ function firstRunMealie(btn) {
   return firstRunProvision('mealie', btn, 'mealie-firstrun-result', val('mealie_base_url'));
 }
 
-// Reveal the generated backend sign-in stored when Pantry Raider set the
+// Reveal the generated backend sign-in stored when Pantry Pal set the
 // backend up itself. Fetched on click only, never rendered into the page.
 async function revealFirstRunLogin(service, resultId) {
   const d = await postJson('setup/first-run/reveal', {service: service});

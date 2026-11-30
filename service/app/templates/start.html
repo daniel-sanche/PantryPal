@@ -19,7 +19,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <base href="{{ ingress_path }}/">
-  <title>Start: Pantry Raider</title>
+  <title>Start: Pantry Pal</title>
   {# Consolidated kiosk status poll (FoodAssistant-us1i): one loop feeds the
      Glance pills, the live tile footers, and the timer/deck-key faces below, so
      the Start page makes one request per tick instead of one per count. Loaded
@@ -475,7 +475,7 @@
     <div class="glance-hero wall-hero">
       <img src="static/icons/logo-mark.png" alt="" class="wall-hero-mark">
       <span class="glance-eyebrow wall-hero-hello" id="glance-greeting">Welcome back</span>
-      <h1 class="wall-hero-title"><span class="glance-accent">Pantry Raider</span></h1>
+      <h1 class="wall-hero-title"><span class="glance-accent">Pantry Pal</span></h1>
     </div>
     {# What this screen is cooking, filled in by static/js/wall.js. It stays
        hidden when nothing is open. #}
@@ -490,7 +490,7 @@
       <img src="static/icons/logo-mark.png" alt="" class="glance-mark">
       <div class="glance-hello">
         <span class="glance-eyebrow" id="glance-greeting">Welcome back</span>
-        <h1 class="glance-title">Welcome to <span class="glance-accent">Pantry Raider</span></h1>
+        <h1 class="glance-title">Welcome to <span class="glance-accent">Pantry Pal</span></h1>
         <p class="glance-tag">Your kitchen, at a glance. Where to?</p>
       </div>
     </div>
@@ -645,7 +645,7 @@
   <div id="status-icons-config" data-position="{{ status_icons.position }}" data-gap="52" hidden></div>
   <script src="static/js/status-icons.js?v={{ app_version }}"></script>
   {% endif %}
-  {% if screen_session and screen_session.app %}{# A tablet in "Pantry Raider mode": leaves the
+  {% if screen_session and screen_session.app %}{# A tablet in "Pantry Pal mode": leaves the
      start page by itself after five quiet minutes, and shows a finished timer. #}
   <script src="static/js/screen-app.js?v={{ app_version }}"></script>
   {% endif %}

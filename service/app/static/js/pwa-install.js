@@ -41,7 +41,7 @@
     var bar = document.createElement("div");
     bar.id = "pr-install-bar";
     bar.setAttribute("role", "dialog");
-    bar.setAttribute("aria-label", "Install Pantry Raider");
+    bar.setAttribute("aria-label", "Install Pantry Pal");
     bar.style.cssText = [
       "position:fixed", "left:50%", "bottom:16px", "transform:translateX(-50%)",
       "z-index:2000", "max-width:min(92vw,420px)", "display:flex",
@@ -73,7 +73,7 @@
     });
 
     if (kind === "prompt") {
-      text.innerHTML = "Install Pantry Raider as an app for a full-screen, " +
+      text.innerHTML = "Install Pantry Pal as an app for a full-screen, " +
                        "home-screen shortcut.";
       var install = document.createElement("button");
       install.type = "button";
@@ -90,7 +90,7 @@
       actions.appendChild(install);
     } else {
       // iOS: no programmatic install, so show the manual steps.
-      text.innerHTML = "Add Pantry Raider to your Home Screen: tap the " +
+      text.innerHTML = "Add Pantry Pal to your Home Screen: tap the " +
                        "<strong>Share</strong> button, then " +
                        "<strong>Add to Home Screen</strong>.";
     }

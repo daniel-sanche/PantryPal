@@ -20,12 +20,12 @@
   <base href="{{ ingress_path }}/">
   <title>{% block title %}{{ app_name }}{% endblock %}</title>
   {% if demo_mode %}{# The public demo gets a description and a link preview,
-     so a shared demo link reads as Pantry Raider rather than a bare URL. #}
-  <meta name="description" content="A live, read-only demo of Pantry Raider, the self-hosted food tracker: browse a sample kitchen's inventory, expiring food, recipes, and kitchen display.">
+     so a shared demo link reads as Pantry Pal rather than a bare URL. #}
+  <meta name="description" content="A live, read-only demo of Pantry Pal, the self-hosted food tracker: browse a sample kitchen's inventory, expiring food, recipes, and kitchen display.">
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="Pantry Raider">
-  <meta property="og:title" content="Pantry Raider live demo">
-  <meta property="og:description" content="Browse a sample kitchen in Pantry Raider, the self-hosted food tracker. Changes are turned off, so click anything.">
+  <meta property="og:site_name" content="Pantry Pal">
+  <meta property="og:title" content="Pantry Pal live demo">
+  <meta property="og:description" content="Browse a sample kitchen in Pantry Pal, the self-hosted food tracker. Changes are turned off, so click anything.">
   <meta property="og:image" content="https://pantryraider.app/og-image.png">
   <meta name="twitter:card" content="summary_large_image">
   {% endif %}
@@ -45,7 +45,7 @@
   <link rel="apple-touch-icon" href="static/pwa/apple-touch-icon-180.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="Pantry Raider">
+  <meta name="apple-mobile-web-app-title" content="Pantry Pal">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="virtual-keyboard" content="overlays-content">
   {% if theme_css %}
@@ -494,7 +494,7 @@
   <div id="status-icons-config" data-position="{{ status_icons.position }}" hidden></div>
   <script src="static/js/status-icons.js?v={{ app_version }}"></script>
   {% endif %}
-  {% if screen_session and screen_session.app %}{# A tablet in "Pantry Raider mode": leaves the
+  {% if screen_session and screen_session.app %}{# A tablet in "Pantry Pal mode": leaves the
      start page by itself after five quiet minutes, and shows a finished timer. #}
   <script src="static/js/screen-app.js?v={{ app_version }}"></script>
   {% endif %}

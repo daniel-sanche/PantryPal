@@ -321,7 +321,7 @@
       buttons = [];
       if (!recipe) {
         show(body, false); show(done, false); show(bar, false); show(runRow, false);
-        empty.textContent = 'No recipe is open. Ask for one, or pick one in Pantry Raider.';
+        empty.textContent = 'No recipe is open. Ask for one, or pick one in Pantry Pal.';
         show(empty, true);
         title.textContent = 'Cook mode';
         where.textContent = '';

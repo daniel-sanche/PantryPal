@@ -769,7 +769,7 @@ async def update_recipe(slug: str, payload: CreateRecipePayload,
     if not _native():
         raise HTTPException(
             400, "Editing recipes in the app is available when your recipes live "
-                 "in Pantry Raider. Your Mealie recipes are edited in Mealie.")
+                 "in Pantry Pal. Your Mealie recipes are edited in Mealie.")
     slug = (slug or "").strip()
     if not slug:
         raise HTTPException(400, "No recipe was chosen to edit.")

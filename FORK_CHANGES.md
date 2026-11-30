@@ -4,6 +4,18 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-29 — Rename App UI Branding to "Pantry Pal"
+
+### Summary
+Renamed user-facing app branding across the UI from **Pantry Raider** to **Pantry Pal** (navbar, page titles, PWA install manifest, setup wizard/settings, modals, and JS messages) while keeping internal identifiers, theme keys (`pantryraider`), and external links (`pantryraider.app`) intact.
+
+### What Changed
+- Updated `APP_NAME = "Pantry Pal"` and the brand theme label (`"Pantry Pal (brand)"`) in `service/app/config.py`.
+- Replaced `"Pantry Raider"` with `"Pantry Pal"` across all 50 HTML templates under `service/app/templates/` (titles, headings, navbar/meta tags, setup wizard, settings panes, and modals).
+- Updated `service/app/static/pwa/manifest.webmanifest` (`name` and `short_name`), `service/app/static/icons/favicon.svg`, user-facing JS strings in 13 files under `service/app/static/js/`, and recipe library UI strings in `service/app/integrations/recipes.py`, `service/app/routers/mealie.py`, and `service/app/routers/recipes.py`.
+
+---
+
 ## 2026-11-29 — Recipe Per-Serving Nutrition & Serving Size
 
 ### Summary

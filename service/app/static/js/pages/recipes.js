@@ -19,10 +19,10 @@ let userPickedCategoryTab = false;
 let lastLoadedItems = [];
 let lastLoadedSearch = '';
 
-// One-click migration: copy the whole Mealie library into Pantry Raider's own
+// One-click migration: copy the whole Mealie library into Pantry Pal's own
 // store (FoodAssistant-zwwe). Read-only toward Mealie and safe to re-run.
 async function migrateFromMealie(btn) {
-  if (!(await PR.confirmBox('Mealie itself is not changed.', { title: 'Copy all your Mealie recipes into Pantry Raider?', ok: 'Copy' }))) return;
+  if (!(await PR.confirmBox('Mealie itself is not changed.', { title: 'Copy all your Mealie recipes into Pantry Pal?', ok: 'Copy' }))) return;
   const orig = btn.innerHTML;
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Copying…';
@@ -1238,7 +1238,7 @@ function openShare(slug, name) {
   shareLink = null;
   document.getElementById('share-name').textContent = name || 'this recipe';
   // The download links work with no cloud at all, so they are always live:
-  // the import file for another Pantry Raider, the plain text for a person.
+  // the import file for another Pantry Pal, the plain text for a person.
   document.getElementById('share-download-btn').href =
     `mealie/recipes/export?slug=${encodeURIComponent(slug)}`;
   document.getElementById('share-download-text-btn').href =

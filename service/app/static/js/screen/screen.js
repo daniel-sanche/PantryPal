@@ -452,7 +452,7 @@
   function moveStep(which) {
     request('POST', 'api/screens/recipe/step', { screen: SCREEN, step: String(which), adopt: true }, 10000,
       function (d) {
-        if (!d) { toast({ level: 'error', message: 'Could not reach Pantry Raider. Try again.' }); return; }
+        if (!d) { toast({ level: 'error', message: 'Could not reach Pantry Pal. Try again.' }); return; }
         if (d.ok === false && d.speech) { toast({ message: d.speech }); return; }
         applyStep(d.step, true);
       });

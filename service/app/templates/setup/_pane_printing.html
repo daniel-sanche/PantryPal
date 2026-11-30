@@ -48,7 +48,7 @@ docker compose --profile with-printing up -d</code></pre>
               {% elif print_service_fix is defined and print_service_fix == 'source' %}
               <strong>Update your print service.</strong>
               Other programs on this server can change your printers without asking.
-              To fix it, update your copy of Pantry Raider (<code>git pull</code> in
+              To fix it, update your copy of Pantry Pal (<code>git pull</code> in
               its folder), then run <code>docker compose --profile with-printing up -d</code>
               there. Your printers and their settings are kept.
               {% else %}
@@ -211,7 +211,7 @@ docker compose --profile with-printing up -d</code></pre>
             </p>
             {% else %}
             <p class="mb-0 text-secondary small">
-              Bluetooth label printer setup is available on a Pantry Raider appliance today. On this server, connect a label printer over the network instead, using Find printers or Add by address above.
+              Bluetooth label printer setup is available on a Pantry Pal appliance today. On this server, connect a label printer over the network instead, using Find printers or Add by address above.
             </p>
             {% endif %}
           {% endcall %}
@@ -268,7 +268,7 @@ docker compose --profile with-printing up -d</code></pre>
               <div class="test-result mt-1" id="ld-printer-sizes-result"></div>
             {% endcall %}
             {% call srow('Preview', 'A sample label at the size above.',
-                         'Show logo prints the Pantry Raider logo in the corner of every food label, in black and white.') %}
+                         'Show logo prints the Pantry Pal logo in the corner of every food label, in black and white.') %}
               <div class="d-flex flex-wrap align-items-center gap-3">
                 <div class="border rounded d-inline-block p-2 bg-body-tertiary">
                   <img id="label-preview-img" alt="Label preview"

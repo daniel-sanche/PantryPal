@@ -44,7 +44,7 @@
         <span class="sc-card-sub" id="sc-home-recipe-step"></span>
       </a>
       <div id="sc-home-timers"></div>
-      <div class="sc-empty" id="sc-home-empty" hidden>Nothing is cooking. Ask for a recipe, or pick one in Pantry Raider.</div>
+      <div class="sc-empty" id="sc-home-empty" hidden>Nothing is cooking. Ask for a recipe, or pick one in Pantry Pal.</div>
     </div>
     {% elif page == 'timers' %}
     <div class="sc-timers" id="sc-timers"></div>
@@ -58,7 +58,7 @@
       <button class="sc-btn" data-start="1800">30 min</button>
     </div>
     {% else %}
-    <div class="sc-empty" id="sc-recipe-empty" hidden>No recipe is open. Ask for one, or pick one in Pantry Raider.</div>
+    <div class="sc-empty" id="sc-recipe-empty" hidden>No recipe is open. Ask for one, or pick one in Pantry Pal.</div>
     <div class="sc-recipe" id="sc-recipe" hidden>
       <h1 class="sc-title" id="sc-recipe-title"></h1>
       <div class="sc-meta"><span id="sc-recipe-meta"></span>
@@ -102,7 +102,7 @@
   </div>
 
   <div class="sc-toasts" id="sc-toasts"></div>
-  <div class="sc-offline" id="sc-offline" hidden>Reconnecting to Pantry Raider.</div>
+  <div class="sc-offline" id="sc-offline" hidden>Reconnecting to Pantry Pal.</div>
 
   {% if page == 'cook' %}<script src="static/js/cook-mode.js?v={{ app_version }}"></script>{% endif %}
   <script src="static/js/screen/screen.js?v={{ app_version }}"></script>

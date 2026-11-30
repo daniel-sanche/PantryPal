@@ -2,7 +2,7 @@
 // (the Updates card, Diagnostics, and the satellite Sync Status panel), so they
 // must render unconditionally. Gating them behind the wizard-only block left the
 // settings page calling undefined functions, so the update buttons silently did
-// nothing (Pantry Raider).
+// nothing (Pantry Pal).
 // Show an ISO-8601 UTC timestamp in the visitor's local time, e.g. for the
 // satellite Sync Status panel. Returns the raw string if it cannot be parsed.
 function fmtSyncTime(iso) {
@@ -50,7 +50,7 @@ function renderSyncStatus(ls) {
     PR.esc(fmtSyncTime(ls.at)) + '</span></span></div>' + body;
 }
 
-// Satellite: scan the LAN for a Pantry Raider server and fill the URL field.
+// Satellite: scan the LAN for a Pantry Pal server and fill the URL field.
 async function scanLanForServer(inputId, resultId) {
   const inp = document.getElementById(inputId);
   const out = document.getElementById(resultId);
@@ -73,7 +73,7 @@ async function scanLanForServer(inputId, resultId) {
     const servers = (d.found || []).filter(h => h.mode !== 'pi_remote' && h.mode !== 'satellite');
     if (!servers.length) {
       out.className = 'small mt-1 text-warning';
-      out.textContent = 'No Pantry Raider servers found on this subnet.';
+      out.textContent = 'No Pantry Pal servers found on this subnet.';
       return;
     }
     if (servers.length === 1) {
@@ -201,7 +201,7 @@ async function switchToHosted(btn) {
 }
 
 // Updates: server manual "Update now" triggers Watchtower immediately so the
-// user does not wait for the daily poll (Pantry Raider manual-server-update).
+// user does not wait for the daily poll (Pantry Pal manual-server-update).
 async function updateServerNow(btn) {
   const out = document.getElementById('update-result');
   const orig = btn.innerHTML;
@@ -576,7 +576,7 @@ async function checkForUpdates() {
   const logEl = document.getElementById('update-log');
   const btn = document.getElementById('update-btn');
   // Persistent, obvious progress state so the user does not press Update again
-  // or leave the page during a slow Pi Remote update (Pantry Raider).
+  // or leave the page during a slow Pi Remote update (Pantry Pal).
   if (out) {
     out.className = 'test-result text-info';
     out.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>'

@@ -9,7 +9,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <!-- Resolve all relative links against the app root (or the HA Ingress prefix) -->
   <base href="{{ ingress_path }}/">
-  <title>Sign In: Pantry Raider</title>
+  <title>Sign In: Pantry Pal</title>
   {% if theme_css %}
   <link href="{{ theme_css }}" rel="stylesheet">
   {% else %}
@@ -31,7 +31,7 @@
      and no worker registers, since the origin root belongs to Home Assistant. #}
   <link rel="manifest" href="{{ ingress_path }}/manifest.webmanifest" crossorigin="use-credentials">
   <meta name="theme-color" content="#212529">
-  <meta name="apple-mobile-web-app-title" content="Pantry Raider">
+  <meta name="apple-mobile-web-app-title" content="Pantry Pal">
   <script src="static/js/head-boot.js?v={{ app_version }}" data-sw="{{ 'off' if ingress_path else 'on' }}"></script>
   {# ?v= is not optional (FoodAssistant-9k2v): a kiosk caches this file and
    keeps running the copy it first saw, so panel scale, rotation, and
@@ -58,7 +58,7 @@
   <div class="card" style="width: 100%; max-width: 360px;">
     <div class="card-body p-4">
       <h5 class="card-title text-center mb-4">
-        <img src="static/icons/logo-mark.png" alt="" class="me-2" style="height:28px;width:auto;vertical-align:-6px">Pantry Raider
+        <img src="static/icons/logo-mark.png" alt="" class="me-2" style="height:28px;width:auto;vertical-align:-6px">Pantry Pal
       </h5>
       {% if error %}
       <div class="alert alert-danger py-2">{{ error }}</div>

@@ -74,7 +74,7 @@
                 <i class="bi bi-info-circle fs-5"></i>
                 <div>
                   The reader runs on the server itself and needs a Bluetooth radio
-                  there. To install it, run this on the server, in your Pantry Raider
+                  there. To install it, run this on the server, in your Pantry Pal
                   folder:
                   <div class="font-monospace small my-2">sudo ./scripts/image-build/foodassistant-gadgets-setup</div>
                   The <code>gadgets/README.md</code> file in that folder covers the
@@ -119,7 +119,7 @@
           {# ---- WiFi & DIY: ESPHome devices ---- #}
           <div class="gadget-section d-none" id="gadget-sec-wifi">
           {% call panel('From an ESP device',
-                        'DIY WiFi sensors built with ESPHome report straight to Pantry Raider over your network.',
+                        'DIY WiFi sensors built with ESPHome report straight to Pantry Pal over your network.',
                         pill_text=('On' if s.gadget_esp_enabled else 'Off'),
                         pill_kind=('good' if s.gadget_esp_enabled else 'neutral'),
                         pill_id='gadgets-esp-pill') %}
@@ -355,7 +355,7 @@
               <div class="alert alert-warning small py-2 d-flex align-items-start gap-2" role="note">
                 <i class="bi bi-shield-exclamation"></i>
                 <div>Bluetooth buttons are not secured: anyone within radio range could fake a
-                  press. Pantry Raider will not let a button run an action that unlocks, opens
+                  press. Pantry Pal will not let a button run an action that unlocks, opens
                   or disarms something. Map buttons to shopping-list adds, timers and similar.</div>
               </div>
               <div id="button-devices"><span class="text-secondary small">Loading…</span></div>
@@ -415,7 +415,7 @@
                 <div>
                   Plug-in accessories are found by the same reader as the
                   Bluetooth sensors, which runs on the server itself. To
-                  install it, run this on the server, in your Pantry Raider
+                  install it, run this on the server, in your Pantry Pal
                   folder:
                   <div class="font-monospace small my-2">sudo ./scripts/image-build/foodassistant-gadgets-setup</div>
                 </div>
@@ -437,7 +437,7 @@
                        name="neokey_rest_color" value="{{ s.neokey_rest_color or '#F2006E' }}"
                        aria-label="Resting key color">
                 <button type="button" class="btn btn-outline-secondary btn-sm"
-                        data-on-click="PR.setValueById('neokey_rest_color', '#F2006E')">Pantry Raider pink</button>
+                        data-on-click="PR.setValueById('neokey_rest_color', '#F2006E')">Pantry Pal pink</button>
               </div>
             {% endcall %}
             {% call srow('Timer color', 'The countdown bar, and the flash when time is up.',

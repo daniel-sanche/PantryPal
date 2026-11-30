@@ -9,7 +9,7 @@
              here. -->
         <div class="tab-pane fade" id="pane-devices">
           {% if features.satellite %}
-          <p class="pane-intro">This device is a satellite: it follows your main Pantry Raider server.{{ info('It runs the full app but pulls its backend config (Grocy, Mealie, AI keys, and expiry defaults) from the main server on every sync.') }}</p>
+          <p class="pane-intro">This device is a satellite: it follows your main Pantry Pal server.{{ info('It runs the full app but pulls its backend config (Grocy, Mealie, AI keys, and expiry defaults) from the main server on every sync.') }}</p>
           {{ upstream_cards() }}
 
           {# Sensor relay (FoodAssistant-me3t): a satellite usually sits in the
@@ -145,7 +145,7 @@
              from GET setup/screens when the pane opens. #}
           {% call panel('Screens', 'Tablets and wall panels that show your recipes and timers.') %}
             {% call srow('Connected screens', 'Each connects with its own screen key from Security.',
-                         'Wall tablet gives a screen bigger text, a short menu and fewer buttons while it shows the whole of Pantry Raider. It starts out on for a tablet running Kiosk Satellite and off for any other screen. Removing a screen takes it off this list until its app starts again; to keep it off, turn its key off in Settings, Security.') %}
+                         'Wall tablet gives a screen bigger text, a short menu and fewer buttons while it shows the whole of Pantry Pal. It starts out on for a tablet running Kiosk Satellite and off for any other screen. Removing a screen takes it off this list until its app starts again; to keep it off, turn its key off in Settings, Security.') %}
               <div id="screens-list">
                 <span class="text-secondary small"><span class="spinner-border spinner-border-sm me-2"></span>Loading...</span>
               </div>
@@ -167,7 +167,7 @@
             {% endcall %}
           {% endcall %}
 
-          {% call panel('Find devices on the LAN', 'Scan your local network for Pantry Raider instances that have not checked in yet.') %}
+          {% call panel('Find devices on the LAN', 'Scan your local network for Pantry Pal instances that have not checked in yet.') %}
             {% call srow('Scan', 'Leave the range blank for this server\'s subnet.') %}
               <div class="input-group" style="max-width:420px">
                 <input type="text" class="form-control" id="scan_cidr" placeholder="192.168.1.0/24 (optional)" autocomplete="off">

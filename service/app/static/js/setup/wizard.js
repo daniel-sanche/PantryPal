@@ -285,7 +285,7 @@ async function requestServerAccess() {
     });
     const d = await r.json();
     if (!d.ok) { _pairingMsg('text-danger', d.error || 'The server refused the pairing request.'); if (btn) btn.disabled = false; return; }
-    _pairingMsg('text-info', 'Confirm this code on your Pantry Raider server (a notification is showing there now):', d.code);
+    _pairingMsg('text-info', 'Confirm this code on your Pantry Pal server (a notification is showing there now):', d.code);
     const deadline = Date.now() + ((d.expires_in || 300) * 1000);
     // An approval can arrive before its key does (the server hands the key
     // out for a short while after approving); poll a few more times for it.
@@ -626,7 +626,7 @@ async function _wizServerInventoryStatus() {
 
 // Nothing answered. Name the one command that starts the built-in inventory and
 // open the address field for someone running their own, instead of leaving the
-// step with nothing to act on. Pantry Raider never runs that command itself: it
+// step with nothing to act on. Pantry Pal never runs that command itself: it
 // has no way to start services on the machine hosting it, and the access that
 // would give it is full control of that machine.
 function _wizServerInvNotFound() {
@@ -634,7 +634,7 @@ function _wizServerInvNotFound() {
   if (el) {
     el.innerHTML = '<span class="text-warning"><i class="bi bi-exclamation-circle-fill me-1"></i>'
       + 'No inventory service answered on this machine.</span>'
-      + '<div class="mt-1">Start the built-in one from the folder you installed Pantry Raider in:</div>'
+      + '<div class="mt-1">Start the built-in one from the folder you installed Pantry Pal in:</div>'
       + '<div class="mt-1"><code class="user-select-all">docker compose --profile with-grocy up -d</code></div>'
       + '<div class="mt-1">This step connects by itself once it is running. '
       + 'Already run your own? Enter its address below.</div>';
@@ -843,7 +843,7 @@ async function wizSaveAll() {
       resultEl.innerHTML = '<div class="alert alert-danger py-2 small"><i class="bi bi-x-circle-fill me-1"></i>' +
         'Server URL and API key are required. <a href="#" data-on-click="event.preventDefault();_wizShowStep(1)">Go to Welcome</a></div>';
       btn.disabled = false;
-      btn.innerHTML = '<i class="bi bi-rocket-takeoff me-2"></i>Start using Pantry Raider';
+      btn.innerHTML = '<i class="bi bi-rocket-takeoff me-2"></i>Start using Pantry Pal';
       return;
     }
   } else {
@@ -853,7 +853,7 @@ async function wizSaveAll() {
       resultEl.innerHTML = '<div class="alert alert-danger py-2 small"><i class="bi bi-x-circle-fill me-1"></i>' +
         'A password is required. <a href="#" data-on-click="event.preventDefault();_wizShowStep(2)">Go to Security</a></div>';
       btn.disabled = false;
-      btn.innerHTML = '<i class="bi bi-rocket-takeoff me-2"></i>Start using Pantry Raider';
+      btn.innerHTML = '<i class="bi bi-rocket-takeoff me-2"></i>Start using Pantry Pal';
       return;
     }
 
@@ -862,7 +862,7 @@ async function wizSaveAll() {
       resultEl.innerHTML = '<div class="alert alert-danger py-2 small"><i class="bi bi-x-circle-fill me-1"></i>' +
         'An inventory address is required. <a href="#" data-on-click="event.preventDefault();_wizShowStep(4)">Go to Inventory</a></div>';
       btn.disabled = false;
-      btn.innerHTML = '<i class="bi bi-rocket-takeoff me-2"></i>Start using Pantry Raider';
+      btn.innerHTML = '<i class="bi bi-rocket-takeoff me-2"></i>Start using Pantry Pal';
       return;
     }
   }
@@ -921,7 +921,7 @@ async function wizSaveAll() {
   } catch (e) {
     resultEl.innerHTML = `<div class="alert alert-danger py-2 small"><i class="bi bi-x-circle-fill me-1"></i>${e.message}</div>`;
     btn.disabled = false;
-    btn.innerHTML = '<i class="bi bi-rocket-takeoff me-2"></i>Start using Pantry Raider';
+    btn.innerHTML = '<i class="bi bi-rocket-takeoff me-2"></i>Start using Pantry Pal';
   }
 }
 

@@ -429,7 +429,7 @@ function actionItemCard(it) {
   } else if (grocyFix) {
     const where = document.createElement('div');
     where.className = 'meta-text';
-    where.textContent = 'To change this, ask whoever manages Pantry Raider to open this inbox on the main server.';
+    where.textContent = 'To change this, ask whoever manages Pantry Pal to open this inbox on the main server.';
     text.appendChild(where);
   }
   if (grocyFix && grocyFixErrors[it.id]) showGrocyFixError(text, grocyFixErrors[it.id]);
@@ -442,7 +442,7 @@ function actionItemCard(it) {
     } else {
       const where = document.createElement('div');
       where.className = 'meta-text';
-      where.textContent = 'To turn this off, ask whoever manages Pantry Raider to use Settings, Inventory & Storage on the main server.';
+      where.textContent = 'To turn this off, ask whoever manages Pantry Pal to use Settings, Inventory & Storage on the main server.';
       text.appendChild(where);
     }
   } else {
@@ -485,9 +485,9 @@ async function turnOffKitchenHistory() {
 // a proxy gave up waiting). A long merge carries on on the server regardless.
 const GROCY_LOCATION_FIXES = {
   grocy_two_fridges: { label: 'Merge', busy: 'Merging…', path: 'setup/grocy/merge-fridges',
-    noAnswer: 'No answer from Pantry Raider. The merge may still be running: wait a minute, then press Merge again to finish it.' },
+    noAnswer: 'No answer from Pantry Pal. The merge may still be running: wait a minute, then press Merge again to finish it.' },
   grocy_freezer_flag: { label: 'Mark as freezer', busy: 'Saving…', path: 'setup/grocy/mark-freezer',
-    noAnswer: 'Could not reach Pantry Raider. Try again.' },
+    noAnswer: 'Could not reach Pantry Pal. Try again.' },
 };
 
 // What Grocy answered when a fix failed, by item id, so the reason stays on

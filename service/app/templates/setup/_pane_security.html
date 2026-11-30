@@ -328,7 +328,7 @@
               <summary class="small">Advanced</summary>
               {% call srow('Keep new keys working if this kitchen goes back to an older version',
                            'A copy of each new key where older versions look.',
-                           'Keeps a copy of each new key where older versions of Pantry Raider look for keys, so devices keep working if you go back to an older version. Turning this off removes the copies. Keys created while it is off only work on this version and newer.') %}
+                           'Keeps a copy of each new key where older versions of Pantry Pal look for keys, so devices keep working if you go back to an older version. Turning this off removes the copies. Keys created while it is off only work on this version and newer.') %}
                 {{ toggle('sec-legacy-mirror', checked=s.legacy_mirror, label='Keep new keys working on older versions') }}
               {% endcall %}
               {% call srow('Retire old keys once nothing uses them',

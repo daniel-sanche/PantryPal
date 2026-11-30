@@ -226,10 +226,10 @@ async def migrate_from_mealie(db: Session = Depends(get_db)):
 
     total = imported + skipped
     message = (f"Copied {imported} recipe{'s' if imported != 1 else ''} into "
-               f"Pantry Raider" + (f", skipped {skipped} already here" if skipped else ""))
+               f"Pantry Pal" + (f", skipped {skipped} already here" if skipped else ""))
     if errors:
         message += f", {len(errors)} could not be copied"
-    message += ". Your recipes now live in Pantry Raider; Mealie was left untouched."
+    message += ". Your recipes now live in Pantry Pal; Mealie was left untouched."
     if not total and not errors:
         message = "Your Mealie library is empty, so there was nothing to copy."
     return {"ok": True, "imported": imported, "skipped": skipped,

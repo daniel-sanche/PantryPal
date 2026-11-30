@@ -191,7 +191,7 @@ function savePaneAi(btn) {
   }, btn, 'ai-save-result');
 }
 
-// AI token usage + budget (Pantry Raider).
+// AI token usage + budget (Pantry Pal).
 async function _loadAiUsage() {
   const el = document.getElementById('ai-usage-display');
   if (!el) return;
@@ -672,12 +672,12 @@ function savePaneRecipes(btn) {
   }, btn, 'recipes-save-result');
 }
 
-// Copy the Mealie recipe library into Pantry Raider's own store
+// Copy the Mealie recipe library into Pantry Pal's own store
 // (FoodAssistant-g0fd). Same endpoint the Recipes page button uses; safe to
 // run again (already-copied recipes are skipped) and Mealie is never changed.
 async function migrateRecipesFromMealie(btn) {
   const el = document.getElementById('recipes-migrate-result');
-  if (!(await PR.confirmBox('Mealie itself is not changed.', { title: 'Copy all your Mealie recipes into Pantry Raider and keep them here from now on?', ok: 'Copy' }))) return;
+  if (!(await PR.confirmBox('Mealie itself is not changed.', { title: 'Copy all your Mealie recipes into Pantry Pal and keep them here from now on?', ok: 'Copy' }))) return;
   const orig = btn.innerHTML;
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Copying…';

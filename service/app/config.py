@@ -24,7 +24,7 @@ APP_VERSION = "0.21.176"
 # updating; only the user-facing brand lives here. The mDNS hostname is the one
 # device-local identifier that IS branded: new installs answer at pr.local
 # (FoodAssistant-a8fn).
-APP_NAME = "Pantry Raider"
+APP_NAME = "Pantry Pal"
 
 # GitHub repo used by the in-app update checker.
 GITHUB_REPO = "Syracuse3DPrintingOrg/PantryRaider"
@@ -86,7 +86,7 @@ BUYMEACOFFEE_URL = _os.environ.get("BUYMEACOFFEE_URL", "https://www.buymeacoffee
 # "stylesheet" is None the default Bootstrap CSS is used (native light/dark).
 # Bootswatch files are vendored locally (no CDN) under static/vendor/themes/.
 THEMES = {
-    "pantryraider": {"label": "Pantry Raider (brand)", "mode": "dark", "stylesheet": None,
+    "pantryraider": {"label": "Pantry Pal (brand)", "mode": "dark", "stylesheet": None,
                    "overlay": "static/vendor/themes/pantryraider.css"},
     "dark":       {"label": "Dark",                "mode": "dark",  "stylesheet": None, "overlay": None},
     "light":      {"label": "Light",               "mode": "light", "stylesheet": None, "overlay": None},

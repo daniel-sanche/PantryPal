@@ -6,7 +6,7 @@
              streamdeck_ha_token, ha_events_enabled, ha_events_device,
              ha_camera_popup_seconds) and the setup snippet ids are unchanged. -->
         <div class="tab-pane fade" id="pane-home-assistant">
-          <p class="pane-intro">Connect Home Assistant to power the Stream Deck Home Assistant keys, camera discovery, and on-screen notifications. The easiest way is the Pantry Raider integration inside Home Assistant, which sets this page up for you. Home Assistant is optional: everything else works without it.</p>
+          <p class="pane-intro">Connect Home Assistant to power the Stream Deck Home Assistant keys, camera discovery, and on-screen notifications. The easiest way is the Pantry Pal integration inside Home Assistant, which sets this page up for you. Home Assistant is optional: everything else works without it.</p>
 
           {% call panel('Home Assistant connection', 'How this device reaches Home Assistant.') %}
             {% call srow('Status', 'Whether the connection is set up.') %}
@@ -26,11 +26,11 @@
               {% set _ha_admin = ha_status.admin %}
               {% set _ha_account = '' %}
               {% if _ha_kind == 'dedicated' %}
-                {% set _ha_account = 'A limited Pantry Raider account in Home Assistant.' %}
+                {% set _ha_account = 'A limited Pantry Pal account in Home Assistant.' %}
               {% elif _ha_kind == 'owner-legacy' and _ha_admin is sameas true %}
-                {% set _ha_account = 'Your owner account, which can change anything in Home Assistant. Update the Pantry Raider integration in HACS and approve its pairing, and it switches to a limited account.' %}
+                {% set _ha_account = 'Your owner account, which can change anything in Home Assistant. Update the Pantry Pal integration in HACS and approve its pairing, and it switches to a limited account.' %}
               {% elif _ha_kind == 'manual' and _ha_admin is sameas true %}
-                {% set _ha_account = 'A token you pasted here. It can change anything in Home Assistant. To let the Pantry Raider integration give this kitchen a limited account instead, clear the token here and reload the integration in Home Assistant.' %}
+                {% set _ha_account = 'A token you pasted here. It can change anything in Home Assistant. To let the Pantry Pal integration give this kitchen a limited account instead, clear the token here and reload the integration in Home Assistant.' %}
               {% elif _ha_kind == 'manual' and _ha_admin is sameas false %}
                 {% set _ha_account = 'A token you pasted here.' %}
               {% endif %}
@@ -40,7 +40,7 @@
               {% endcall %}
               {% endif %}
               {% if ha_status.expires_soon %}
-              <div class="alert alert-warning small py-2 mt-2 mb-2" id="ha-token-expiry">The Home Assistant token expires on {{ ha_status.expires }}. Reload the Pantry Raider integration in Home Assistant to renew it, or paste a new token.</div>
+              <div class="alert alert-warning small py-2 mt-2 mb-2" id="ha-token-expiry">The Home Assistant token expires on {{ ha_status.expires }}. Reload the Pantry Pal integration in Home Assistant to renew it, or paste a new token.</div>
               {% endif %}
               {% if ha_status.probe_alert and ha_status.probe_alert.ok is sameas false and ha_status.probe_alert.detail %}
               <div class="alert alert-warning small py-2 mt-2 mb-2" id="ha-probe-alert-status">{{ ha_status.probe_alert.detail }}</div>
@@ -49,7 +49,7 @@
             {% if ha_token_holders is defined and ha_token_holders %}
             <div class="alert alert-info small py-2 mt-2 mb-2" id="ha-token-holders">These screens still keep a copy of the Home Assistant token for their Stream Deck or thermometers: {% for h in ha_token_holders %}{{ (h.get('label') or h.get('hostname') or h.get('device_id') or '') if h is mapping else h }}{% if not loop.last %}, {% endif %}{% endfor %}. Each one stops keeping it once it is updated and no longer needs it.</div>
             {% endif %}
-            <p class="text-secondary small mt-2 mb-2">The recommended path runs from the Home Assistant side: install the <strong>Pantry Raider</strong> integration through HACS, add it in Home Assistant (it can find this device on your network by itself), and approve the pairing code shown on the kitchen screen. The connection here fills in automatically, and notifications and camera pop-ups work in Home Assistant out of the box: every Pantry Raider screen gets its own notify entity, no YAML needed. See the
+            <p class="text-secondary small mt-2 mb-2">The recommended path runs from the Home Assistant side: install the <strong>Pantry Pal</strong> integration through HACS, add it in Home Assistant (it can find this device on your network by itself), and approve the pairing code shown on the kitchen screen. The connection here fills in automatically, and notifications and camera pop-ups work in Home Assistant out of the box: every Pantry Pal screen gets its own notify entity, no YAML needed. See the
               <a href="https://docs.pantryraider.app/home-assistant-integration/" target="_blank" rel="noopener">Home Assistant integration guide</a> for the steps.</p>
             <details id="ha-advanced-connection">
               <summary class="small text-info" style="cursor:pointer">Advanced setup (manual address and token)</summary>
@@ -90,7 +90,7 @@
           {% call panel('On-screen notifications & camera pop-ups',
                         'Show messages and camera pop-ups pushed from Home Assistant on this device\'s screen.') %}
             {% call srow('Show notifications', 'The default for all devices.',
-                         'Notifications sent from Home Assistant appear on this device\'s screen and any open browser tab. With the Pantry Raider integration installed, an automation just uses this device\'s notify entity (or the Pantry Raider camera pop-up service); nothing to configure.') %}
+                         'Notifications sent from Home Assistant appear on this device\'s screen and any open browser tab. With the Pantry Pal integration installed, an automation just uses this device\'s notify entity (or the Pantry Pal camera pop-up service); nothing to configure.') %}
               {{ toggle('ha_events_enabled', checked=s.ha_events_enabled, disabled=features.satellite, label='Show Home Assistant notifications and camera pop-ups on screen') }}
             {% endcall %}
             {# Per-device override (FoodAssistant-vcuz): each device decides for
@@ -124,7 +124,7 @@
             {% endcall %}
             <details class="mt-2" id="ha-setup-details">
               <summary class="small text-info" style="cursor:pointer">Advanced setup (manual rest_command + automation)</summary>
-              <p class="text-secondary small mt-2 mb-1">This manual route is only needed when the Pantry Raider integration is not installed in Home Assistant; with the integration, notifications and camera pop-ups are built in.</p>
+              <p class="text-secondary small mt-2 mb-1">This manual route is only needed when the Pantry Pal integration is not installed in Home Assistant; with the integration, notifications and camera pop-ups are built in.</p>
               <p class="text-secondary small mt-2 mb-1">This device's URL is filled in below. Make a key for Home Assistant in
                 <a href="#" data-on-click="openSettingsPane('pane-security'); return false">Settings &gt; Security</a>
                 (choose Home Assistant sensors, buttons and ESPHome panels) and save it in your Home Assistant <code>secrets.yaml</code> as <code>foodassistant_api_key</code>. New installs and any install with a password need it. Then add this to your <code>configuration.yaml</code>:
@@ -209,7 +209,7 @@
                 <i class="bi bi-plus-lg me-1"></i>Appliance or other device
               </button>
             </div>
-            <p class="text-secondary small mt-2 mb-2">Pantry Raider only reads the Home Assistant devices you pick here, and your Bandit Remotes show the same icons as this server.</p>
+            <p class="text-secondary small mt-2 mb-2">Pantry Pal only reads the Home Assistant devices you pick here, and your Bandit Remotes show the same icons as this server.</p>
             <div class="d-flex gap-2 flex-wrap">
               <button type="button" class="btn btn-outline-info btn-sm" data-on-click="statusIconsSave(this)">
                 <i class="bi bi-check-lg me-1"></i>Save status icons

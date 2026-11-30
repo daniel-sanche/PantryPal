@@ -30,7 +30,7 @@ class NativeRecipeBackend(RecipeBackend):
     rows plus images under data_dir, always available, no setup needed."""
 
     name = NAME_NATIVE
-    label = "Pantry Raider recipe library"
+    label = "Pantry Pal recipe library"
 
     def enabled(self) -> bool:
         return True

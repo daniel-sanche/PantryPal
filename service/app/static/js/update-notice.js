@@ -1,5 +1,5 @@
 /*
- * On-screen "update available" popup (Pantry Raider, FoodAssistant-5wtc).
+ * On-screen "update available" popup (Pantry Pal, FoodAssistant-5wtc).
  *
  * On a normal page load this asks admin/update-notice whether a newer version
  * is out. When one is, and this browser has not already dismissed that exact
@@ -84,7 +84,7 @@
       '<button type="button" class="upd-update"></button>' +
       '</div>';
     box.querySelector('.upd-msg').textContent =
-      'Pantry Raider ' + d.latest + ' is ready. You are on ' + (d.current || '?') + '.';
+      'Pantry Pal ' + d.latest + ' is ready. You are on ' + (d.current || '?') + '.';
     var updateBtn = box.querySelector('.upd-update');
     updateBtn.textContent = inApp(d) ? 'Update now' : 'View update';
 
