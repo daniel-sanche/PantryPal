@@ -4,6 +4,35 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Meal Plan Shopping Trips with Live Embedded Lists & Projected Automations (`/ui/mealplan`)
+
+### Summary
+Added **Shopping Trips** directly on the Monthly Meal Plan calendar (`/ui/mealplan`). You can schedule a trip for any store on any date (via the **Shopping trip** button or by tapping any calendar date and switching to **Shopping trip**), drag trips between dates, and click a trip to interact with a live embedded view of that store's current shopping list plus any enabled Shopping Automations that will become due on or before the trip date.
+
+### What Changed
+- **Data Model & Service (`service/app/models/db_models.py`, `service/app/services/shopping_trips.py`)**:
+  - Added the `shopping_trips` SQLite table (`date`, `list_id`, `store_name`, `notes`).
+  - Added `projected_automations_for_date()`, `get_trips_for_range()`, and `get_trip_preview()` to combine live Grocy items for the target store with upcoming enabled `ShoppingAutomation` rules due `<= trip_date` (deduplicated against items already on the list).
+- **API & Routes (`service/app/routers/mealie.py`, `service/app/routers/ui.py`, `tests/data/route_families.json`)**:
+  - Added `GET /mealie/mealplan/shopping-trips`, `GET /mealie/mealplan/shopping-trips/preview`, `POST /mealie/mealplan/shopping-trips`, `PUT /mealie/mealplan/shopping-trips/{trip_id}`, and `DELETE /mealie/mealplan/shopping-trips/{trip_id}`.
+- **Calendar UI (`service/app/templates/mealplan_month.html`, `service/app/static/css/mealplan-month.css`, `service/app/static/js/pages/mealplan-month.js`)**:
+  - Rendered distinct cyan/teal shopping-trip bars with cart icon and live item-count badge (current unchecked + scheduled automations due by that date), with Pointer Events drag-to-move that recalculates projected counts for the new date.
+  - Added `#mpTripModal` with store/date pickers and a live embedded shopping list (inventory autocomplete quick-add, live check-off, delete, automated/custom indicators, and a **Scheduled automations** section with 1-tap early add).
+  - Updated the calendar legend to dynamically show only the entry types actually present on the currently visible month.
+
+### Files Added / Modified
+- Added: `service/app/services/shopping_trips.py`
+- Added: `tests/test_shopping_trips.py`
+- Modified: `service/app/models/db_models.py`
+- Modified: `service/app/routers/mealie.py`
+- Modified: `service/app/routers/ui.py`
+- Modified: `service/app/templates/mealplan_month.html`
+- Modified: `service/app/static/css/mealplan-month.css`
+- Modified: `service/app/static/js/pages/mealplan-month.js`
+- Modified: `tests/data/route_families.json`
+
+---
+
 ## 2026-11-30 — Shopping Automations Page & Automated Entry Indicator (`/ui/shopping-automations`)
 
 ### Summary

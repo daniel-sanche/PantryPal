@@ -299,6 +299,127 @@ async def delete_mealplan_entry(entry_id: int, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+# ── Meal Plan Shopping Trips ────────────────────────────────────────────────
+
+class ShoppingTripPayload(BaseModel):
+    date: str
+    list_id: str
+    notes: str = ""
+
+
+class ShoppingTripUpdatePayload(BaseModel):
+    date: str | None = None
+    list_id: str | None = None
+    notes: str | None = None
+
+
+@router.get("/mealplan/shopping-trips")
+async def get_mealplan_shopping_trips(
+    start: str = "",
+    end: str = "",
+    db: Session = Depends(get_db),
+):
+    from ..services import shopping_trips
+    today = date.today()
+    start_s = (start or "").strip() or today.isoformat()
+    end_s = (end or "").strip() or (today + timedelta(days=31)).isoformat()
+    return await shopping_trips.get_trips_for_range(db, start_s, end_s)
+
+
+@router.get("/mealplan/shopping-trips/preview")
+async def get_mealplan_shopping_trip_preview(
+    list_id: str,
+    date: str,
+    db: Session = Depends(get_db),
+):
+    if not _shopping_grocy():
+        raise HTTPException(400, "Shopping trips are supported on the Grocy shopping list backend.")
+    from ..services import shopping_trips
+    try:
+        return await shopping_trips.get_trip_preview(db, list_id, date)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except GrocyError as e:
+        raise HTTPException(502, str(e))
+
+
+@router.post("/mealplan/shopping-trips")
+async def create_mealplan_shopping_trip(
+    payload: ShoppingTripPayload,
+    db: Session = Depends(get_db),
+):
+    if not _shopping_grocy():
+        raise HTTPException(400, "Shopping trips are supported on the Grocy shopping list backend.")
+    from ..services import shopping_trips
+    store_name = ""
+    try:
+        lists = await GrocyClient().get_shopping_lists()
+        store_name = next(
+            (str(l.get("name") or "") for l in lists or [] if str(l.get("id")) == str(payload.list_id).strip()),
+            "",
+        )
+    except Exception:  # noqa: BLE001
+        store_name = ""
+    try:
+        trip = await run_in_threadpool(
+            lambda: shopping_trips.create_trip(
+                db,
+                trip_date=payload.date,
+                list_id=payload.list_id,
+                store_name=store_name,
+                notes=payload.notes,
+            )
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "trip": trip}
+
+
+@router.put("/mealplan/shopping-trips/{trip_id}")
+async def update_mealplan_shopping_trip(
+    trip_id: int,
+    payload: ShoppingTripUpdatePayload,
+    db: Session = Depends(get_db),
+):
+    if not _shopping_grocy():
+        raise HTTPException(400, "Shopping trips are supported on the Grocy shopping list backend.")
+    from ..services import shopping_trips
+    store_name: str | None = None
+    if payload.list_id is not None:
+        try:
+            lists = await GrocyClient().get_shopping_lists()
+            store_name = next(
+                (str(l.get("name") or "") for l in lists or [] if str(l.get("id")) == str(payload.list_id).strip()),
+                None,
+            )
+        except Exception:  # noqa: BLE001
+            store_name = None
+    try:
+        trip = await run_in_threadpool(
+            lambda: shopping_trips.update_trip(
+                db,
+                trip_id,
+                trip_date=payload.date,
+                list_id=payload.list_id,
+                store_name=store_name,
+                notes=payload.notes,
+            )
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if trip is None:
+        raise HTTPException(404, "That shopping trip could not be found.")
+    return {"ok": True, "trip": trip}
+
+
+@router.delete("/mealplan/shopping-trips/{trip_id}")
+async def delete_mealplan_shopping_trip(trip_id: int, db: Session = Depends(get_db)):
+    from ..services import shopping_trips
+    if not await run_in_threadpool(shopping_trips.delete_trip, db, trip_id):
+        raise HTTPException(404, "That shopping trip is already gone.")
+    return {"ok": True}
+
+
 # ── Recipes ──────────────────────────────────────────────────────────────────
 
 @router.get("/recipes")

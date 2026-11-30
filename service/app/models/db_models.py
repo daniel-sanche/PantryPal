@@ -373,3 +373,18 @@ class AutomatedShoppingEntry(Base):
     created_at = Column(
         String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )
+
+
+class ShoppingTrip(Base):
+    """A planned shopping trip on the Meal Plan calendar targeting a specific
+    store shopping list on a specific date (Pantry Pal)."""
+    __tablename__ = "shopping_trips"
+
+    id = Column(Integer, primary_key=True, index=True)
+    date = Column(String, nullable=False, index=True)      # local YYYY-MM-DD
+    list_id = Column(String, nullable=False, index=True)   # Grocy shopping_list id
+    store_name = Column(String, nullable=False, default="")
+    notes = Column(String, nullable=False, default="")
+    created_at = Column(
+        String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
+    )
