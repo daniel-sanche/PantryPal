@@ -30,10 +30,10 @@ _VALID_STORAGE_TYPE_SET = frozenset(VALID_STORAGE_TYPES)
 # Built-in categories. Order is the dashboard display order. `match` keywords
 # are mutually exclusive across the built-ins, so their relative order is safe.
 BUILTIN_CATEGORIES = [
-    {"key": "refrigerated", "label": "Refrigerated", "icon": "bi-thermometer-low",
+    {"key": "refrigerated", "label": "Fridge", "icon": "bi-thermometer-low",
      "color": "#74c0fc", "bg": "#0d3b5e", "location": "Refrigerator",
      "match": ["refriger", "fridge"], "storage_type": "refrigerated"},
-    {"key": "frozen", "label": "Frozen", "icon": "bi-snow",
+    {"key": "frozen", "label": "Freezer", "icon": "bi-snow",
      "color": "#a5b4fc", "bg": "#1a1a4d", "location": "Freezer",
      "match": ["freezer", "frozen"], "storage_type": "frozen"},
     {"key": "room_temp", "label": "Room Temp / Counter", "icon": "bi-sun",

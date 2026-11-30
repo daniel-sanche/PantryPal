@@ -144,10 +144,16 @@ function renderPanel(panelId, countId, items, bucket) {
     el.innerHTML = '<div class="panel-empty"><i class="bi bi-check-circle text-success me-1"></i>Empty</div>';
     return;
   }
+  // Only show a row's Grocy location subtitle when it adds information:
+  // in the catch-all "other" bucket (e.g. Spice Rack), or when a panel holds
+  // items from more than one distinct Grocy location.
+  const distinctLocs = new Set(
+    items.map(i => (i.location_name || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const showLocSubtitle = bucket === 'other' || distinctLocs.size > 1;
   el.innerHTML = items.map(item => {
     const loc = item.location_id || null;
-    // The row's own Grocy location, unless the panel name already says it.
-    const where = rowPlace(item, bucket);
+    const where = showLocSubtitle ? rowPlace(item, bucket) : '';
     const showLoc = !!where;
     const isProjected = simMode && (item.sim_source === 'shopping_trip' || item.sim_source === 'automation');
     const isSimExpired = simMode && item.urgency === 'expired';
