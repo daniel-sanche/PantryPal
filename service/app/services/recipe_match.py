@@ -692,15 +692,42 @@ def _is_perishable(stock_item: dict) -> bool:
     return d is not None and d <= settings.perishable_days
 
 
+_OPTIONAL_INLINE_RE = re.compile(
+    r"(?:\(\s*optional\s*\)|\[\s*optional\s*\]|,\s*optional\b|\boptional\s*:)",
+    re.IGNORECASE,
+)
+
+
+def is_optional_ingredient(text: str, section: str = "", ing=None) -> bool:
+    """Whether an ingredient line is optional.
+
+    Recognizes:
+    - an explicit ``optional=True`` flag on the ingredient dict,
+    - a section heading containing "optional" (e.g. "Optional", "Optional Toppings"),
+    - inline markers like "(optional)", "[optional]", or ", optional".
+    """
+    if isinstance(ing, dict) and ing.get("optional"):
+        return True
+    if section and "optional" in section.lower():
+        return True
+    return bool(_OPTIONAL_INLINE_RE.search(text or ""))
+
+
 def classify_recipes(recipes: list[dict], stock: list[dict],
                      top_per_tier: int = 8,
                      units: list[dict] | None = None,
                      conversions: list[dict] | None = None) -> dict[str, list[dict]]:
     """Sort recipes into three cookability tiers against current inventory.
 
-    ready   : every ingredient matches an item in stock
-    staples : in stock + common pantry staples (eggs, butter, flour, ...)
+    ready   : every required ingredient matches an item in stock
+    staples : required items in stock + common pantry staples (eggs, butter, flour, ...)
     shopping: uses at least one perishable stock item but needs a shop run
+
+    Optional ingredients (under an "Optional" section or marked inline with
+    "(optional)") never block a recipe from reaching ``ready`` or ``staples``.
+    Matched optional ingredients boost ranking score (and push ``ready``
+    coverage above 100%), while missing optional ingredients are still included
+    when adding missing items to the shopping list.
 
     Recipes that need shopping without using any perishables are dropped:
     they don't help eat down the inventory.
@@ -732,12 +759,17 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
         if not ingredients:
             continue
         matched, staples, unmatched, expiring_used = [], [], [], []
+        opt_matched, opt_staples, opt_unmatched = [], [], []
         uses_perishable = False
+        current_section = ""
         for ing in ingredients:
+            if isinstance(ing, dict) and ing.get("title"):
+                current_section = str(ing["title"]).strip()
             text = _ingredient_text(ing).strip()
             ing_toks = _tokens(text)
             if not text or not ing_toks or ing_toks <= _FREEBIE_TOKENS:
                 continue
+            optional = is_optional_ingredient(text, current_section, ing)
             ing_keys = _ingredient_keys(text)
             hit = None
             short_hit = None
@@ -751,16 +783,16 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
                 hit = s
                 break
             if hit:
-                matched.append(text)
+                (opt_matched if optional else matched).append(text)
                 if hit["perishable"]:
                     uses_perishable = True
                 d = hit["days_remaining"]
                 if d is not None and d <= soon and hit["name"] not in expiring_used:
                     expiring_used.append(hit["name"])
             elif _is_staple_ingredient(ing_toks):
-                staples.append(text)
+                (opt_staples if optional else staples).append(text)
             else:
-                unmatched.append(text)
+                (opt_unmatched if optional else unmatched).append(text)
                 if short_hit is not None:
                     # The recipe wants more than is on hand, so the ingredient
                     # needs buying, but cooking it still eats down the stock
@@ -777,7 +809,7 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
         # tier when its short-stocked ingredients use up perishables (only
         # possible with conversion data; without it this gate reads exactly as
         # the old "if not matched").
-        if not matched and not uses_perishable:
+        if not matched and not opt_matched and not uses_perishable:
             continue
         if not unmatched and not staples:
             tier = "ready"
@@ -788,8 +820,11 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
         else:
             continue
 
-        coverage = len(matched) / max(len(matched) + len(staples) + len(unmatched), 1)
-        score = coverage + 0.35 * len(expiring_used)
+        req_total = len(matched) + len(staples) + len(unmatched)
+        base_coverage = (len(matched) / req_total) if req_total else 1.0
+        opt_bonus = 0.10 * len(opt_matched)
+        coverage = (base_coverage + opt_bonus) if tier == "ready" else base_coverage
+        score = base_coverage + opt_bonus + 0.03 * len(opt_staples) + 0.35 * len(expiring_used)
         tiers[tier].append({
             "name": r.get("name"),
             "slug": r.get("slug"),
@@ -807,6 +842,9 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
             "matched_ingredients": matched,
             "staple_ingredients": staples,
             "unmatched_ingredients": unmatched,
+            "optional_matched_ingredients": opt_matched,
+            "optional_staple_ingredients": opt_staples,
+            "optional_unmatched_ingredients": opt_unmatched,
             "expiring_items_used": expiring_used,
             "coverage": round(coverage, 2),
             "score": round(score, 3),

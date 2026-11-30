@@ -4,6 +4,33 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-29 — Optional Recipe Ingredients (`>100%` Ready Coverage, Ranking Boost & Shopping)
+
+### Summary
+Added first-class **optional ingredients** support for recipes: missing optional ingredients never prevent a recipe from appearing as **Ready to Cook** (or **With Pantry Staples**), matched optional ingredients push ready coverage above `100%` (e.g. `110%`, `120%`) and rank recipes with more optional ingredients on hand higher, and missing optional ingredients are still added to the shopping list when tapping **Shop** / **Add to cart**.
+
+### What Changed
+- **Matching, tiering & ranking (`service/app/services/recipe_match.py`)**:
+  - Added `is_optional_ingredient()` recognizing an `"Optional"` ingredient section (e.g. `Optional`, `Optional Toppings`), an explicit `optional: true` flag, or inline markers (`(optional)`, `[optional]`, `, optional`, `optional:`).
+  - Updated `classify_recipes()` to separate optional ingredients into `optional_matched_ingredients`, `optional_staple_ingredients`, and `optional_unmatched_ingredients`.
+  - Tier placement ignores missing optional ingredients; in the `ready` tier each matched optional adds `+10%` to `coverage` (`> 100%`), and across all tiers matched optional ingredients (`+0.10`) and optional staples (`+0.03`) boost ranking `score`. Matched expiring optional ingredients also credit `expiring_items_used`.
+  - `partition_recipe_ingredients()` (used by `POST /mealie/suggest/add-missing`) continues to include all non-owned, non-staple ingredients—required and optional—in `needed`, so missing optionals are added to the shopping list.
+- **Recipe Editor (`service/app/templates/recipes.html`, `service/app/static/js/pages/recipes.js`)**:
+  - Added a dedicated **Optional ingredients** textarea (`#ed-optional-ingredients`) to `#editorModal` that loads existing `Optional`-section lines and saves them with `section = "Optional"`.
+- **Clean Cook Page (`service/app/static/js/pages/cook-clean.js`)**:
+  - Displays `> 100%` coverage badges with a helpful tooltip (`All required ingredients + N optional in stock`).
+  - Lists optional ingredients in the collapsible **Ingredients (N)** drawer with clear `(optional)`, `(optional, expires soon)`, and `(optional, staple)` labels.
+  - Shows the **Shop** / **Add to cart** button whenever any required OR optional ingredients are missing.
+
+### Files Added / Modified
+- Added: `tests/test_optional_ingredients.py`
+- Modified: `service/app/services/recipe_match.py`
+- Modified: `service/app/templates/recipes.html`
+- Modified: `service/app/static/js/pages/recipes.js`
+- Modified: `service/app/static/js/pages/cook-clean.js`
+
+---
+
 ## 2026-11-29 — Decluttered Category-Filtered Cook Page (`/ui/cook`)
 
 ### Summary

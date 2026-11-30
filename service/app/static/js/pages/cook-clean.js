@@ -88,7 +88,11 @@
   function coverageBadge(s) {
     var pct = Math.round((s.coverage || 0) * 100);
     var color = pct >= 90 ? 'success' : (pct >= 50 ? 'info' : 'warning');
-    return '<span class="badge text-bg-' + color + '">' + pct + '%</span>';
+    var optInStock = (s.optional_matched_ingredients || []).length;
+    var title = pct > 100
+      ? ' title="All required ingredients + ' + optInStock + ' optional in stock"'
+      : '';
+    return '<span class="badge text-bg-' + color + '"' + title + '>' + pct + '%</span>';
   }
 
   function expiringBadge(s) {
@@ -122,8 +126,12 @@
     var matched = s.matched_ingredients || [];
     var staples = s.staple_ingredients || [];
     var missing = s.unmatched_ingredients || [];
+    var optMatched = s.optional_matched_ingredients || [];
+    var optStaples = s.optional_staple_ingredients || [];
+    var optMissing = s.optional_unmatched_ingredients || [];
     var expNames = s.expiring_items_used || [];
-    var total = matched.length + staples.length + missing.length;
+    var total = matched.length + staples.length + missing.length
+      + optMatched.length + optStaples.length + optMissing.length;
     if (!total) return '';
     var listId = 'ing-list-' + cid;
     var rows = []
@@ -139,6 +147,22 @@
       }))
       .concat(missing.map(function (item) {
         return '<li><i class="bi bi-cart-plus text-secondary flex-shrink-0" title="Missing"></i><span class="text-secondary">' + PR.esc(item) + ' <small>(missing)</small></span></li>';
+      }))
+      .concat(optMatched.map(function (item) {
+        if (isExpiringIngredient(item, expNames)) {
+          return '<li><i class="bi bi-clock-history text-success flex-shrink-0" title="Optional · in stock · expires soon"></i>'
+            + '<span>' + PR.esc(item) + ' <small class="text-success">(optional, expires soon)</small></span></li>';
+        }
+        return '<li><i class="bi bi-check-circle-fill text-success flex-shrink-0" title="Optional · in stock"></i>'
+          + '<span>' + PR.esc(item) + ' <small class="text-secondary">(optional)</small></span></li>';
+      }))
+      .concat(optStaples.map(function (item) {
+        return '<li><i class="bi bi-box-seam text-info flex-shrink-0" title="Optional pantry staple"></i>'
+          + '<span class="text-secondary">' + PR.esc(item) + ' <small>(optional, staple)</small></span></li>';
+      }))
+      .concat(optMissing.map(function (item) {
+        return '<li><i class="bi bi-plus-circle text-secondary flex-shrink-0" title="Optional · not in stock"></i>'
+          + '<span class="text-secondary">' + PR.esc(item) + ' <small>(optional)</small></span></li>';
       }));
     return '<div>'
       + '<button type="button" class="cook-ing-toggle" aria-expanded="false" aria-controls="' + listId + '" '
@@ -173,6 +197,8 @@
     var isLocal = s.source === 'mealie';
     var img = safeUrl(s.image);
     var missing = s.unmatched_ingredients || [];
+    var optMissing = s.optional_unmatched_ingredients || [];
+    var shoppableCount = missing.length + optMissing.length;
     var cookAction = isLocal
       ? 'cookThis(' + PR.escAttrJs(s.slug) + ', this)'
       : 'cookExternal(' + PR.escAttrJs(s.external_id) + ', ' + PR.escAttrJs(s.source) + ', this)';
@@ -199,7 +225,7 @@
       + '<button type="button" class="btn btn-sm btn-primary" data-on-click="' + cookAction + '">'
       + '<i class="bi bi-fire me-1"></i>Cook</button>'
       + (isLocal && s.id ? '<button type="button" class="btn btn-sm btn-outline-secondary" data-on-click="openPlan(' + PR.escAttrJs(s.id) + ', ' + PR.escAttrJs(s.name) + ')"><i class="bi bi-calendar-plus me-1"></i>Plan</button>' : '')
-      + (missing.length ? '<button type="button" class="btn btn-sm btn-outline-warning" data-on-click="addCardMissing(' + cidArg + ', this)"><i class="bi bi-cart-plus me-1"></i>Shop</button>' : '')
+      + (shoppableCount ? '<button type="button" class="btn btn-sm btn-outline-warning" data-on-click="addCardMissing(' + cidArg + ', this)"><i class="bi bi-cart-plus me-1"></i>Shop</button>' : '')
       + '</div>'
       + '</div>'
       + '</div>';
@@ -337,7 +363,7 @@
     var openBtn = $('cpv-open');
     openBtn.classList.add('d-none');
     var cartBtn = $('cpv-cart');
-    var hasMissing = (s.unmatched_ingredients || []).length > 0;
+    var hasMissing = ((s.unmatched_ingredients || []).length + (s.optional_unmatched_ingredients || []).length) > 0;
     cartBtn.classList.toggle('d-none', !hasMissing);
     cartBtn.disabled = false;
     cartBtn.className = 'btn btn-outline-warning' + (hasMissing ? '' : ' d-none');
@@ -488,13 +514,19 @@
     var s = cardIndex[cid];
     if (!s) return;
     if (s.source === 'mealie') return addMissing(s.slug, btn);
-    return addExternalMissing(s.unmatched_ingredients, btn);
+    return addExternalMissing(
+      (s.unmatched_ingredients || []).concat(s.optional_unmatched_ingredients || []),
+      btn
+    );
   }
 
   function cartFromPreview(btn) {
     if (!cookPreview) return;
     if (cookPreview.source === 'mealie') return addMissing(cookPreview.slug, btn);
-    return addExternalMissing(cookPreview.unmatched_ingredients, btn);
+    return addExternalMissing(
+      (cookPreview.unmatched_ingredients || []).concat(cookPreview.optional_unmatched_ingredients || []),
+      btn
+    );
   }
 
   async function printFromPreview(btn) {

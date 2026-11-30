@@ -296,7 +296,11 @@
         {% endif %}
         <div>
           <label class="form-label" for="ed-ingredients">Ingredients <span class="text-secondary small">(one per line; end a line with a colon to start a group, like "Sauce:")</span></label>
-          <textarea class="form-control font-monospace" id="ed-ingredients" rows="7"></textarea>
+          <textarea class="form-control font-monospace" id="ed-ingredients" rows="6"></textarea>
+        </div>
+        <div>
+          <label class="form-label" for="ed-optional-ingredients">Optional ingredients <span class="text-secondary small">(one per line; not required to be Ready to Cook, boost rank when in stock, still added to shopping list)</span></label>
+          <textarea class="form-control font-monospace" id="ed-optional-ingredients" rows="3" placeholder="e.g. Cheese&#10;Mushrooms"></textarea>
         </div>
         <div>
           <label class="form-label" for="ed-instructions">Instructions <span class="text-secondary small">(one step per line)</span></label>
