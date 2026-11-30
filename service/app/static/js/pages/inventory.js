@@ -109,10 +109,23 @@ function bestByWords(bestBy) {
   return `best by ${shortDate(bestBy)}`;
 }
 
-// The row's unit, plural unless the amount as shown is one ("12 Pieces",
-// "1 Piece"), so 0.999 shown as "1.0" reads "1.0 Piece", not "1.0 Pieces".
+// The row's unit, plural unless the amount as shown is one ("12 Units",
+// "1 Unit"), so 0.999 shown as "1.0" reads "1.0 Unit", not "1.0 Units".
 function unitLabel(item) {
   return (Number(amountText(item.amount)) === 1 ? item.unit : item.unit_plural || item.unit) || '';
+}
+
+// Generic count units where a single unit (0/1 default) is omitted on rows.
+const _DEFAULT_UNITS = new Set(['', 'unit', 'units', 'piece', 'pieces', 'item', 'items']);
+
+function rowQtyHtml(item, bbd) {
+  const amtStr = amountText(item.amount);
+  const unitLow = String(item.unit || '').trim().toLowerCase();
+  if (Number(amtStr) === 1 && _DEFAULT_UNITS.has(unitLow)) return '';
+  const titleAttr = (bbd && item.product_amount != null)
+    ? ` title="${amountText(item.product_amount)} in all"`
+    : '';
+  return `<span class="item-qty"${titleAttr}>${amtStr}${item.unit ? ' ' + PR.esc(unitLabel(item)) : ''}</span>`;
 }
 
 // An amount written the way a row writes its own: whole, or to one decimal.
@@ -167,7 +180,7 @@ function renderPanel(panelId, countId, items, bucket) {
         ${item.best_by_dates && item.best_by_dates.length > 1 ? bestByLine(item.best_by_dates) : ''}
       </div>
       ${showAdded && item.added_date ? `<span class="item-qty">${PR.esc(item.added_date.slice(0,10))}</span>` : ''}
-      <span class="item-qty"${bbd && item.product_amount != null ? ` title="${amountText(item.product_amount)} in all"` : ''}>${item.amount % 1 === 0 ? item.amount : item.amount.toFixed(1)}${item.unit ? ' ' + PR.esc(unitLabel(item)) : ''}</span>
+      ${rowQtyHtml(item, bbd)}
       ${item.amount_opened > 0 ? `<span class="expiry-badge badge-opened" title="${item.amount_opened % 1 === 0 ? item.amount_opened : item.amount_opened.toFixed(1)} of these ${PR.esc(item.name)} already open">Opened</span>` : ''}
       ${expiryBadge(item)}
       ${simMode ? '' : (WALL ? wallRowActions(item, loc, bbdArg, named, where) : `<div class="item-actions">
