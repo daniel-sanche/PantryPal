@@ -181,6 +181,7 @@ before this change keeps the keys it already holds, and never needs them.
 | `shopping_backend` | | Editable | Editable | Inherited (read-only) |
 | `shopping_list_order` | | Editable | Editable | Inherited (read-only) |
 | `shopping_item_order` | | Editable | Editable | Inherited (read-only) |
+| `default_shopping_list_id` | | Editable | Editable | Inherited (read-only) |
 | `themealdb_api_key` | Secret | Editable | Editable | Inherited (read-only) |
 | `spoonacular_api_key` | Secret | Editable | Editable | Inherited (read-only) |
 | `recipe_catalogs` | | Editable | Editable | Not synced |

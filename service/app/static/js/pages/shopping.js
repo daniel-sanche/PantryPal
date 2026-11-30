@@ -6,6 +6,7 @@ const SHOPPING_BACKEND = SHOPPING_DATA.backend;
 const IS_GROCY = SHOPPING_BACKEND === 'grocy';
 
 let storeLists = [];          // [{id, name, items: [...]}]
+let defaultListId = '';       // default store list ID for quick-add & recipe ingredients
 let itemsById = {};           // id -> item (with list_id)
 let storeModalEditingId = null;
 let activeStoreTab = null;    // string listId (focused single store) or '__all__'
@@ -61,6 +62,7 @@ function syncSuggestionStoreSelect() {
   sel.innerHTML = storeLists.map(l =>
     `<option value="${PR.esc(l.id)}">${PR.esc(l.name)}</option>`).join('');
   if (prev && storeLists.some(l => String(l.id) === prev)) sel.value = prev;
+  else if (defaultListId && storeLists.some(l => String(l.id) === defaultListId)) sel.value = defaultListId;
   sel.classList.remove('d-none');
 }
 
@@ -228,8 +230,20 @@ function renderStoreCard(lst, idx, totalStores, isAllMode) {
        </button>`
     : '';
 
+  const isDefault = IS_GROCY && String(defaultListId) === lid;
+  const defaultBtn = (editMode && IS_GROCY && totalStores > 1)
+    ? `<button type="button" class="btn btn-sm ${isDefault ? 'btn-warning' : 'btn-outline-secondary'} btn-icon"
+               data-on-click="setDefaultStore(${lidArg})"
+               title="${isDefault ? 'Default store for quick-add & recipe ingredients' : 'Set as default store for quick-add & recipe ingredients'}"
+               aria-label="${isDefault ? PR.esc(lst.name) + ' is the default store' : 'Set ' + PR.esc(lst.name) + ' as default store'}"
+               aria-pressed="${isDefault ? 'true' : 'false'}">
+         <i class="bi ${isDefault ? 'bi-star-fill' : 'bi-star'}"></i>
+       </button>`
+    : '';
+
   const manageBtns = (editMode && IS_GROCY)
-    ? `<button type="button" class="btn btn-sm btn-outline-secondary btn-icon"
+    ? defaultBtn
+      + `<button type="button" class="btn btn-sm btn-outline-secondary btn-icon"
                data-on-click="openStoreModal(${lidArg}, ${nameArg})" title="Rename store" aria-label="Rename ${PR.esc(lst.name)}">
          <i class="bi bi-pencil"></i>
        </button>`
@@ -371,6 +385,7 @@ async function load() {
       return;
     }
     storeLists = data.lists || [];
+    defaultListId = String(data.default_list_id || (storeLists[0] && storeLists[0].id) || '');
     renderBoard();
   } catch (e) {
     board.innerHTML = `<div class="col-12"><div class="alert alert-danger">Could not load the shopping lists. ${PR.esc(shoppingReason(e))}</div></div>`;
@@ -469,6 +484,27 @@ async function moveStore(listId, delta) {
   storeLists.splice(next, 0, moved);
   renderBoard();
   await persistStoreOrder();
+}
+
+async function setDefaultStore(listId) {
+  const lid = String(listId || '');
+  if (!lid || lid === defaultListId) return;
+  try {
+    const r = await fetch('mealie/shopping/lists/default', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({list_id: lid}),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+    defaultListId = String(d.default_list_id || lid);
+    const sel = document.getElementById('suggestions-store-select');
+    if (sel && storeLists.some(l => String(l.id) === defaultListId)) sel.value = defaultListId;
+    shoppingMsg('');
+    renderBoard();
+  } catch (e) {
+    shoppingMsg('Could not set default store. ' + shoppingReason(e));
+  }
 }
 
 // ── Item Actions ─────────────────────────────────────────────────────────────

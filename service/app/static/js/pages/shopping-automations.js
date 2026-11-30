@@ -5,6 +5,7 @@
   var DATA = JSON.parse(document.getElementById('sa-data').textContent);
   var rules = [];
   var stores = [];
+  var defaultListId = '';
   var activeFilter = 'all';
 
   var acTimer = null;
@@ -50,6 +51,8 @@
       sel.value = prev;
     } else if (activeFilter !== 'all' && stores.some(function (s) { return String(s.id) === activeFilter; })) {
       sel.value = activeFilter;
+    } else if (defaultListId && stores.some(function (s) { return String(s.id) === defaultListId; })) {
+      sel.value = defaultListId;
     }
   }
 
@@ -188,6 +191,7 @@
       var d = await r.json();
       if (d.error) showMsg('Grocy warning: ' + d.error, 'warning');
       stores = d.lists || [];
+      defaultListId = String(d.default_list_id || '');
       rules = d.rules || [];
       populateNewStoreSelect();
       renderRules();

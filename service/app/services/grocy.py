@@ -2841,9 +2841,13 @@ class GrocyClient:
         self._cache.pop("/objects/shopping_lists", None)
 
     async def ensure_shopping_list(self) -> int:
-        """Return the first shopping list id, creating one if none exist."""
+        """Return the default shopping list id (honoring user default/order), creating one if none exist."""
         lists = await self.get_shopping_lists()
         if lists:
+            from .shopping_source import resolve_default_list_id
+            resolved = resolve_default_list_id(lists)
+            if resolved and resolved.isdigit():
+                return int(resolved)
             return int(lists[0]["id"])
         result = await self._post("/objects/shopping_lists", {"name": "Shopping list"})
         new_id = int(result["created_object_id"])

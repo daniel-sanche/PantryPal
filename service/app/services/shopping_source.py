@@ -132,6 +132,40 @@ def order_lists(lists: list[dict], order: list[str] | None = None) -> list[dict]
     )
 
 
+def resolve_default_list_id(
+    lists: list[dict],
+    preferred_id: str | None = None,
+    order: list[str] | None = None,
+) -> str:
+    """Resolve the default store list ID from available lists. Pure.
+
+    Honors ``preferred_id`` (or ``settings.default_shopping_list_id``) when it
+    still matches an existing list; otherwise falls back to the first list in
+    saved display order.
+    """
+    if not lists:
+        return ""
+    if preferred_id is None:
+        from ..config import settings
+        preferred_id = str(settings.default_shopping_list_id or "").strip()
+    else:
+        preferred_id = str(preferred_id or "").strip()
+    if preferred_id:
+        for lst in lists:
+            if str(lst.get("id")) == preferred_id:
+                return preferred_id
+    ordered = order_lists(lists, order=order)
+    return str(ordered[0]["id"])
+
+
+def save_default_list_id(list_id: str) -> str:
+    """Persist the default shopping list ID (empty string clears the override)."""
+    from ..config import settings
+    cleaned = str(list_id or "").strip()
+    settings.save({"default_shopping_list_id": cleaned})
+    return cleaned
+
+
 def sort_items_wire(items: list[dict], item_order: list[str] | None = None) -> list[dict]:
     """Unchecked first, honoring saved per-list item order, then alphabetical."""
     pos = {str(iid): idx for idx, iid in enumerate(item_order or []) if str(iid).strip()}
@@ -259,7 +293,10 @@ async def grocy_get_all_shopping(db=None) -> dict:
         }
         for l in wire_lists
     ]
-    return {"lists": result_lists}
+    return {
+        "lists": result_lists,
+        "default_list_id": resolve_default_list_id(wire_lists),
+    }
 
 
 def save_list_order(order: list[str]) -> list[str]:
@@ -501,10 +538,12 @@ async def grocy_unchecked_items() -> tuple[list[dict], str]:
     lists = await g.get_shopping_lists()
     if not lists:
         return [], ""
-    rows = await g.get_shopping_items(int(lists[0]["id"]))
+    default_id = resolve_default_list_id(lists)
+    chosen = next((l for l in lists if str(l["id"]) == default_id), lists[0])
+    rows = await g.get_shopping_items(int(chosen["id"]))
     items = [grocy_item_wire(r) for r in rows]
     return ([i for i in items if not i["checked"]],
-            lists[0].get("name") or "Shopping list")
+            chosen.get("name") or "Shopping list")
 
 
 async def grocy_suggest_products(prefix: str, limit: int = 8) -> list[str]:

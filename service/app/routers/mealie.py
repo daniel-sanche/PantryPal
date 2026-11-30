@@ -2318,6 +2318,10 @@ class ShoppingListOrderPayload(BaseModel):
     order: list[str]
 
 
+class DefaultShoppingListPayload(BaseModel):
+    list_id: str = ""
+
+
 class MoveShoppingItemPayload(BaseModel):
     list_id: str
 
@@ -2360,6 +2364,22 @@ async def reorder_shopping_lists(payload: ShoppingListOrderPayload):
     return {"ok": True, "order": saved}
 
 
+@router.put("/shopping/lists/default")
+async def set_default_shopping_list(payload: DefaultShoppingListPayload):
+    if not _shopping_grocy():
+        raise HTTPException(400, "Setting a default store list is supported on the Grocy shopping list.")
+    lid = str(payload.list_id or "").strip()
+    if lid:
+        try:
+            lists = await GrocyClient().get_shopping_lists()
+        except GrocyError as e:
+            raise HTTPException(502, str(e))
+        if not any(str(l.get("id")) == lid for l in lists or []):
+            raise HTTPException(404, "That store list could not be found.")
+    saved = shopping_source.save_default_list_id(lid)
+    return {"ok": True, "default_list_id": saved}
+
+
 @router.put("/shopping/lists/{list_id}")
 async def rename_shopping_list(list_id: str, payload: ShoppingListNamePayload):
     if not _shopping_grocy():
@@ -2391,6 +2411,8 @@ async def delete_shopping_list(list_id: str):
     cur_order = [lid for lid in (settings.shopping_list_order or []) if str(lid) != str(list_id)]
     if settings.shopping_list_order:
         shopping_source.save_list_order(cur_order)
+    if str(settings.default_shopping_list_id or "") == str(list_id):
+        shopping_source.save_default_list_id("")
     return {"ok": True}
 
 
@@ -2448,7 +2470,12 @@ async def get_shopping_automations(db: Session = Depends(get_db)):
             ])
         except Exception as e:
             grocy_error = getattr(e, "detail", None) or str(e)
-    return {"rules": rules, "lists": lists, "error": grocy_error}
+    return {
+        "rules": rules,
+        "lists": lists,
+        "default_list_id": shopping_source.resolve_default_list_id(lists),
+        "error": grocy_error,
+    }
 
 
 @router.post("/shopping/automations")

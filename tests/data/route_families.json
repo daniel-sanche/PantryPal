@@ -462,6 +462,7 @@
  "PUT /mealie/shopping/automations/{rule_id}": "kitchen",
  "PUT /mealie/shopping/items/order": "kitchen",
  "PUT /mealie/shopping/items/{item_id}": "kitchen",
+ "PUT /mealie/shopping/lists/default": "kitchen",
  "PUT /mealie/shopping/lists/order": "kitchen",
  "PUT /mealie/shopping/lists/{list_id}": "kitchen",
  "DELETE /setup/recipe-catalogs/{catalog_id}": "admin",

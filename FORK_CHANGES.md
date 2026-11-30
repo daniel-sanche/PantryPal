@@ -46,13 +46,14 @@ Upgraded `/ui/shopping` into a multi-store shopping board (one list card per sto
 
 ### What Changed
 - **Store & item ordering (`service/app/config.py`, `service/app/services/grocy.py`, `service/app/services/shopping_source.py`)**:
-  - Added `shopping_list_order` and `shopping_item_order` settings (`pull=True`, documented in `docs/settings-matrix.md` and `tests/test_settings_metadata.py`), `order_lists()`, `save_list_order()`, and `save_item_order()` / custom-ordered `sort_items_wire()`.
+  - Added `shopping_list_order`, `shopping_item_order`, and `default_shopping_list_id` settings (`pull=True`, documented in `docs/settings-matrix.md` and `tests/test_settings_metadata.py`), `order_lists()`, `resolve_default_list_id()`, `save_default_list_id()`, and `save_item_order()` / custom-ordered `sort_items_wire()`.
+  - Updated `GrocyClient.ensure_shopping_list()`, `grocy_get_shopping()`, `grocy_get_all_shopping()`, and `grocy_unchecked_items()` so all quick-add / Cook missing-ingredient / Scan / Manage Pantry / Restock / Automations defaults route to the user-selected default store (falling back to the first store in display order if unset or deleted).
   - Added `create_shopping_list()`, `rename_shopping_list()`, `delete_shopping_list()`, `get_all_shopping_items()`, and `move_shopping_item()` on `GrocyClient`, plus `grocy_get_all_shopping()`.
 - **Multi-store API (`service/app/routers/mealie.py`, `tests/data/route_families.json`)**:
-  - Added `GET /mealie/shopping/all`, `POST /mealie/shopping/lists`, `PUT /mealie/shopping/lists/order`, `PUT /mealie/shopping/lists/{list_id}`, `DELETE /mealie/shopping/lists/{list_id}`, `POST /mealie/shopping/items/{item_id}/move`, and `PUT /mealie/shopping/items/order`.
+  - Added `GET /mealie/shopping/all`, `POST /mealie/shopping/lists`, `PUT /mealie/shopping/lists/order`, `PUT /mealie/shopping/lists/default`, `PUT /mealie/shopping/lists/{list_id}`, `DELETE /mealie/shopping/lists/{list_id}`, `POST /mealie/shopping/items/{item_id}/move`, and `PUT /mealie/shopping/items/order`.
 - **Focused Single-Store + Edit Mode UI (`service/app/templates/shopping.html`, `service/app/static/css/shopping.css`, `service/app/static/js/pages/shopping.js`)**:
   - Added a horizontal store pill tab bar (`Costco`, `Trader Joe's`, …, **`All stores`**, defaulting to `All stores` in a centered 2-column-max layout, with 1-tap focus into a single store) with checkboxes on the far left, swipe-left-to-reveal-Delete in Shopping Mode, a quiet muted pencil icon for custom entries, and instant-add on autocomplete selection with no extra `+` click needed.
-  - Added an **Edit / Done** mode toggle that reveals inline item renaming (auto-relinking `product_id` in Grocy when renamed to match an inventory item via `PUT /mealie/shopping/items/{item_id}`), delete buttons, right-side drag grips (for within-store reordering and cross-store moving onto store tabs/cards), and store management/reordering controls.
+  - Added an **Edit / Done** mode toggle that reveals a star toggle (`bi-star` / `bi-star-fill`) to choose the default store, inline item renaming (auto-relinking `product_id` in Grocy when renamed to match an inventory item via `PUT /mealie/shopping/items/{item_id}`), delete buttons, right-side drag grips (for within-store reordering and cross-store moving onto store tabs/cards), and store management/reordering controls.
   - Added a store selector on **Restock suggestions** so suggestions can be added directly into any store list.
 
 ---

@@ -263,3 +263,71 @@ def test_record_done_moves_checked_items_to_pending_and_clears_them(monkeypatch,
             db.commit()
     finally:
         os.chdir(cwd)
+
+
+def test_default_shopping_list_setting_api_and_fallbacks(monkeypatch, tmp_path):
+    lists = [
+        {"id": "1", "name": "Fred Meyer"},
+        {"id": "2", "name": "Costco"},
+        {"id": "3", "name": "Amazon Fresh"},
+    ]
+    assert ss.resolve_default_list_id(lists, preferred_id="3", order=["2", "1", "3"]) == "3"
+    assert ss.resolve_default_list_id(lists, preferred_id="999", order=["2", "1", "3"]) == "2"
+    assert ss.resolve_default_list_id(lists, preferred_id="", order=["2", "1", "3"]) == "2"
+
+    cwd = os.getcwd()
+    os.chdir(SERVICE)
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(settings, "auth_required", False, raising=False)
+    monkeypatch.setattr(settings, "shopping_backend", "grocy", raising=False)
+    monkeypatch.setattr(settings, "shopping_list_order", [], raising=False)
+    monkeypatch.setattr(settings, "default_shopping_list_id", "", raising=False)
+
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.services import grocy as grocy_mod
+
+    fake_lists = [{"id": 1, "name": "Fred Meyer"}, {"id": 2, "name": "Costco"}, {"id": 3, "name": "Amazon Fresh"}]
+    added_calls: list[tuple[str, str]] = []
+
+    async def fake_add_item(list_id, note, quantity=1.0):
+        added_calls.append((str(list_id), note))
+        return {"id": 900}
+
+    async def fake_delete_list(self, lid):
+        fake_lists[:] = [x for x in fake_lists if int(x["id"]) != int(lid)]
+
+    try:
+        client = TestClient(app)
+        with patch.object(type(settings), "is_configured", lambda self: True), \
+             patch.object(grocy_mod.GrocyClient, "get_shopping_lists", AsyncMock(side_effect=lambda: list(fake_lists))), \
+             patch.object(grocy_mod.GrocyClient, "get_all_shopping_items", AsyncMock(return_value=[])), \
+             patch.object(grocy_mod.GrocyClient, "get_shopping_items", AsyncMock(return_value=[])), \
+             patch.object(grocy_mod.GrocyClient, "get_products", AsyncMock(return_value=[])), \
+             patch.object(grocy_mod.GrocyClient, "delete_shopping_list", fake_delete_list), \
+             patch.object(ss, "grocy_add_item", side_effect=fake_add_item):
+
+            # Set Amazon Fresh (3) as default
+            r = client.put("/mealie/shopping/lists/default", json={"list_id": "3"})
+            assert r.status_code == 200
+            assert r.json()["default_list_id"] == "3"
+
+            # Unknown list ID rejected
+            assert client.put("/mealie/shopping/lists/default", json={"list_id": "999"}).status_code == 404
+
+            # GET /mealie/shopping/all and GET /mealie/shopping both honor default_list_id = "3"
+            assert client.get("/mealie/shopping/all").json()["default_list_id"] == "3"
+            assert client.get("/mealie/shopping").json()["list"]["id"] == "3"
+
+            # Adding missing recipe ingredients without list_id lands on Amazon Fresh (3)
+            add_r = client.post("/mealie/shopping/add-items", json={"items": ["Avocado"]})
+            assert add_r.status_code == 200
+            assert add_r.json()["list_name"] == "Amazon Fresh"
+            assert added_calls == [("3", "Avocado")]
+
+            # Deleting the default store clears default_shopping_list_id and falls back cleanly
+            assert client.delete("/mealie/shopping/lists/3").status_code == 200
+            assert settings.default_shopping_list_id == ""
+            assert client.get("/mealie/shopping/all").json()["default_list_id"] == "1"
+    finally:
+        os.chdir(cwd)
