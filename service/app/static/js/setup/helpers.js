@@ -255,6 +255,91 @@ async function saveStorageCategories() {
   }
 }
 
+function moveRecipeCatRow(btn, dir) {
+  const row = btn.closest('.recipe-cat-row');
+  if (!row || !row.parentElement) return;
+  if (dir < 0 && row.previousElementSibling) {
+    row.parentElement.insertBefore(row, row.previousElementSibling);
+  } else if (dir > 0 && row.nextElementSibling) {
+    row.parentElement.insertBefore(row.nextElementSibling, row);
+  }
+  syncRecipeDefaultSelect();
+}
+
+function removeRecipeCatRow(btn) {
+  const row = btn.closest('.recipe-cat-row');
+  if (row) row.remove();
+  syncRecipeDefaultSelect();
+}
+
+function addRecipeCatRow() {
+  const editor = document.getElementById('recipe-cat-editor');
+  if (!editor) return;
+  const tpl = `<div class="recipe-cat-row border rounded px-2 py-2 d-flex align-items-center gap-2">
+    <div class="btn-group btn-group-sm flex-shrink-0" role="group" aria-label="Reorder category">
+      <button type="button" class="btn btn-outline-secondary" data-on-click="moveRecipeCatRow(this, -1)" title="Move up" aria-label="Move up"><i class="bi bi-arrow-up"></i></button>
+      <button type="button" class="btn btn-outline-secondary" data-on-click="moveRecipeCatRow(this, 1)" title="Move down" aria-label="Move down"><i class="bi bi-arrow-down"></i></button>
+    </div>
+    <input class="form-control form-control-sm recipe-cat-name" placeholder="e.g. Desserts"
+           aria-label="Category name" data-on-input="syncRecipeDefaultSelect()">
+    <button type="button" class="btn btn-outline-danger btn-sm flex-shrink-0"
+            data-on-click="removeRecipeCatRow(this)" title="Remove"><i class="bi bi-trash"></i></button>
+  </div>`;
+  editor.insertAdjacentHTML('beforeend', tpl);
+  const inputs = editor.querySelectorAll('.recipe-cat-name');
+  if (inputs.length) inputs[inputs.length - 1].focus();
+}
+
+function syncRecipeDefaultSelect() {
+  const sel = document.getElementById('recipeDefaultCategory');
+  if (!sel) return;
+  const prev = sel.value;
+  const names = [...document.querySelectorAll('#recipe-cat-editor .recipe-cat-name')]
+    .map(i => i.value.trim())
+    .filter(n => n && n.toLowerCase() !== 'all' && n.toLowerCase() !== 'uncategorized');
+  const seen = new Set();
+  const unique = names.filter(n => {
+    const k = n.toLowerCase();
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  sel.innerHTML = unique.map(n => `<option value="${PR.esc(n)}">${PR.esc(n)}</option>`).join('')
+    + '<option value="All">All</option>';
+  if (prev === 'All' || unique.includes(prev)) sel.value = prev;
+  else sel.value = unique[0] || 'All';
+}
+
+async function saveRecipeCategories() {
+  const btn = document.getElementById('recipeCatSaveBtn');
+  const result = document.getElementById('recipeCatSaveResult');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving…';
+  result.textContent = '';
+  const categories = [...document.querySelectorAll('#recipe-cat-editor .recipe-cat-name')]
+    .map(i => i.value.trim())
+    .filter(Boolean);
+  const default_category = (document.getElementById('recipeDefaultCategory')?.value || 'Dinner').trim();
+  try {
+    const r = await fetch('setup/recipe-categories', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({categories, default_category}),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || r.statusText);
+    result.className = 'small text-success';
+    result.textContent = 'Saved';
+    setTimeout(() => { result.textContent = ''; }, 3000);
+  } catch (e) {
+    result.className = 'small text-danger';
+    result.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="bi bi-check2 me-1"></i>Save categories';
+  }
+}
+
 function toggleAuthRequired() {
   const on = document.getElementById('auth_required').checked;
   const hint = document.getElementById('auth-pw-hint');

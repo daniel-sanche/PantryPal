@@ -1,0 +1,189 @@
+/* PantryPal Clean Cook Page (/ui/cook) */
+
+.cook-clean-shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 0.75rem 0 2.5rem;
+}
+
+.cook-cat-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.4rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 0.25rem;
+}
+.cook-cat-tabs::-webkit-scrollbar { display: none; }
+
+.cook-cat-tab {
+  white-space: nowrap;
+  border-radius: 999px;
+  min-height: 38px;
+  padding: 0.3rem 0.95rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.cook-section-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+}
+
+.cook-section-heading h2 {
+  font-size: 1.05rem;
+  font-weight: 700;
+  margin: 0;
+}
+
+/* Collapsible drawer cards for Worth a Shop Run & From the Web */
+.cook-collapse-card {
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.85rem;
+  background: var(--bs-body-bg);
+  overflow: hidden;
+}
+
+.cook-collapse-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.05rem;
+  min-height: 52px;
+  background: var(--bs-tertiary-bg, rgba(255, 255, 255, 0.03));
+  border: 0;
+  color: var(--bs-body-color);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.cook-collapse-toggle:hover {
+  background: var(--bs-secondary-bg);
+}
+
+.cook-collapse-toggle .cook-chevron {
+  transition: transform 0.18s ease;
+  color: var(--bs-secondary-color);
+}
+
+.cook-collapse-toggle[aria-expanded="true"] .cook-chevron {
+  transform: rotate(90deg);
+}
+
+.cook-collapse-body {
+  padding: 1rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+/* Recipe card cleanliness */
+.min-width-0 { min-width: 0; }
+
+.recipe-desc {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overflow: hidden;
+  max-height: 2.8em;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+#cpv-description,
+#aipv-description {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.cook-card {
+  border-radius: 0.85rem;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.cook-card .card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.9rem;
+  flex: 1 1 auto;
+}
+
+.cook-card-thumb {
+  width: 88px;
+  height: 88px;
+  object-fit: cover;
+  border-radius: 0.6rem;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.cook-ing-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--bs-secondary-color);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.cook-ing-toggle:hover {
+  color: var(--bs-body-color);
+}
+
+.cook-ing-toggle .cook-ing-chev {
+  transition: transform 0.16s ease;
+  font-size: 0.78rem;
+}
+
+.cook-ing-toggle[aria-expanded="true"] .cook-ing-chev {
+  transform: rotate(90deg);
+}
+
+.cook-ing-list {
+  list-style: none;
+  padding: 0.45rem 0.65rem;
+  margin: 0.15rem 0 0;
+  border-radius: 0.55rem;
+  background: var(--bs-tertiary-bg, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--bs-border-color);
+  font-size: 0.82rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.cook-ing-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+
+.cook-card-actions {
+  margin-top: auto;
+  padding-top: 0.35rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.cook-card-actions .btn {
+  min-height: 36px;
+}
+
+@media (pointer: coarse) {
+  .cook-cat-tab { min-height: 42px; }
+  .cook-card-actions .btn { min-height: 40px; }
+}

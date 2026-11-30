@@ -22,6 +22,31 @@
 }
 /* The recipe read view shows the whole description: wrap, never clamp. */
 #pv-description { overflow-wrap: anywhere; word-break: break-word; }
+.recipe-cat-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.4rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 0.25rem;
+}
+.recipe-cat-tabs::-webkit-scrollbar { display: none; }
+.recipe-cat-tab {
+  white-space: nowrap;
+  border-radius: 999px;
+  min-height: 36px;
+  padding: 0.25rem 0.85rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.recipe-cat-pill-pick {
+  border-radius: 999px;
+  min-height: 36px;
+  padding: 0.25rem 0.8rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
 </style>
 
 {% if not recipes_enabled %}
@@ -117,7 +142,7 @@
     {% if ai_configured and not ai_can_write_recipes %}
     <p class="text-secondary small mb-2"><i class="bi bi-info-circle me-1"></i>{{ ai_writing_note }}</p>
     {% endif %}
-    <div class="d-flex gap-3 mb-3">
+    <div class="d-flex gap-3 mb-2">
       <div class="form-check form-check-inline mb-0">
         <input class="form-check-input" type="checkbox" id="chk-mine" checked data-on-change="reloadRecipes()">
         <label class="form-check-label small" for="chk-mine">My recipes</label>
@@ -128,6 +153,8 @@
           <span class="text-secondary">({% if forager_recipes_active %}web + community{% else %}web{% endif %}{% if recipe_catalogs_enabled %} + your databases{% endif %})</span></label>
       </div>
     </div>
+    <div id="recipe-cat-tabs" class="recipe-cat-tabs mb-2 d-none" role="tablist" aria-label="Recipe categories"></div>
+    <div id="recipe-cat-search-note" class="small text-secondary mb-2 d-none"></div>
     <div id="recipe-list" class="vstack gap-2">
       <div class="text-secondary"><span class="spinner-border spinner-border-sm me-2"></span>Loading recipes…</div>
     </div>
@@ -228,6 +255,10 @@
         <div>
           <label class="form-label" for="ed-description">Description</label>
           <input type="text" class="form-control" id="ed-description">
+        </div>
+        <div>
+          <label class="form-label d-block mb-1">Categories</label>
+          <div id="ed-categories" class="d-flex flex-wrap gap-2" role="group" aria-label="Recipe categories"></div>
         </div>
         <div class="row g-2">
           <div class="col-sm-3">
@@ -415,7 +446,7 @@
 
 {% block scripts %}
 {% if recipes_enabled %}
-<script type="application/json" id="recipes-data">{{ ({'mealie_url': mealie_url, 'native_backend': recipes_backend == 'native', 'library_name': library_name, 'forager_linked': true if forager_linked else false, 'ai_configured': true if ai_can_write_recipes else false, 'share_attribution_default': share_attribution_default | default('')}) | tojson }}</script>
+<script type="application/json" id="recipes-data">{{ ({'mealie_url': mealie_url, 'native_backend': recipes_backend == 'native', 'library_name': library_name, 'forager_linked': true if forager_linked else false, 'ai_configured': true if ai_can_write_recipes else false, 'share_attribution_default': share_attribution_default | default(''), 'recipe_categories': recipe_categories | default(['Dinner', 'Breakfast', 'Lunch', 'Snacks', 'Baking']), 'recipe_default_category': recipe_default_category | default('Dinner')}) | tojson }}</script>
 <script src="static/js/pages/recipes.js?v={{ app_version }}"></script>
 {% endif %}
 {% endblock %}

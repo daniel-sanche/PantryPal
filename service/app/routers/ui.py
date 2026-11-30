@@ -939,6 +939,7 @@ async def pending_page(request: Request):
 
 @router.get("/recipes", response_class=HTMLResponse)
 async def recipes_page(request: Request):
+    from ..recipe_categories import configured_recipe_categories, default_recipe_category
     from ..services import recipe_catalogs, recipe_source
     backend = recipe_source.active_backend()
     return templates.TemplateResponse(request, "recipes.html", {
@@ -952,6 +953,8 @@ async def recipes_page(request: Request):
         "recipes_backend": backend,
         "recipes_enabled": backend == "native" or settings.mealie_configured(),
         "library_name": "Mealie" if backend == "mealie" else "My Recipes",
+        "recipe_categories": configured_recipe_categories(),
+        "recipe_default_category": default_recipe_category(),
         # Whether the Share-to-community action and the community source show
         # (FoodAssistant-l2hk): the install must be linked to a Forager account.
         "forager_linked": settings.cloud_linked(),
@@ -966,9 +969,10 @@ async def recipes_page(request: Request):
 
 @router.get("/cook", response_class=HTMLResponse)
 async def cook_page(request: Request):
+    from ..recipe_categories import configured_recipe_categories, default_recipe_category
     from ..services import recipe_catalogs, recipe_source
     backend = recipe_source.active_backend()
-    return templates.TemplateResponse(request, "cook.html", {
+    return templates.TemplateResponse(request, "cook_clean.html", {
         "request": request,
         "active": "cook",
         # The recipe library is built in, so the page always works; the Mealie
@@ -977,6 +981,8 @@ async def cook_page(request: Request):
         "library_name": "Mealie" if backend == "mealie" else "My Recipes",
         "mealie_url": settings.mealie_link_url() if backend == "mealie" else None,
         "recipe_catalogs_enabled": bool(recipe_catalogs.enabled()),
+        "recipe_categories": configured_recipe_categories(),
+        "recipe_default_category": default_recipe_category(),
     })
 
 

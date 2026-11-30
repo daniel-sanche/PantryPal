@@ -21,6 +21,7 @@ from ...hardware import is_raspberry_pi, board_model, supports_local_stack
 from ...navigation import all_tabs, default_tabs, split_pane_pages
 from ...services import tunnel as tunnel_service
 from ...services.host_panel import mealie_action_state
+from ...recipe_categories import configured_recipe_categories, default_recipe_category
 from ...storage_categories import builtin_categories_for_editor, custom_categories, editor_categories
 from ...templating import templates
 from ._common import router, _SECRET_FIELDS, _ha_slot_review
@@ -266,6 +267,8 @@ async def setup_page(request: Request):
         "builtin_categories": builtin_categories_for_editor(),
         "custom_categories": custom_categories(),
         "editor_categories": editor_categories(),
+        "recipe_categories": configured_recipe_categories(),
+        "recipe_default_category": default_recipe_category(),
         "themes": THEMES,
         # Saved named custom themes for the Theme dropdown, plus the colour set
         # and name to seed the builder from the active theme (FoodAssistant-nw49).

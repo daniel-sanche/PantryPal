@@ -4,6 +4,69 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-29 — Decluttered Category-Filtered Cook Page (`/ui/cook`)
+
+### Summary
+Replaced the default `/ui/cook` view with a cleaner PantryPal Cook variation that filters both local and **"From the Web"** suggestions using your customizable recipe categories, removes the heavy tuning/wizard chrome, and collapses **Worth a Shop Run** and **From the Web** by default.
+
+### What Changed
+- **Category filtering on `GET /mealie/suggest?category=...`**:
+  - Added `matches_category()` and `filter_recipes_by_category()` in `service/app/recipe_categories.py`.
+  - Local recipes filter by exact case-insensitive match on their saved `categories`.
+  - External ("From the Web") recipes now carry normalized `categories` from TheMealDB (`strCategory` + `strTags`) and Spoonacular (`dishTypes`) via `service/app/services/recipes_external.py`, and filter using word-boundary category/keyword matching (so e.g. *Dinner* excludes pure breakfast/dessert/starter web items, while *Breakfast*, *Baking*, *Snacks*, *Lunch*, and custom categories each match cleanly).
+  - Filtering runs before tiering in `service/app/routers/mealie.py` so top slots aren't wasted on other categories.
+- **Clean Cook UI (`cook_clean.html`, `cook-clean.css`, `cook-clean.js`)**:
+  - Removed the "What Can I Cook?" banner, full-width "Launch cook wizard" CTA, "Tune My Suggestions" mega-panel, and extra header button pile.
+  - Added the same horizontal category pill tabs as `/ui/recipes` (defaulting to **Dinner** and placing **`All` last**).
+  - Kept **Ready to Cook** and **With Pantry Staples** front and center; made **Worth a Shop Run** and **From the Web** collapsible drawer cards that start **collapsed** with live item counts.
+  - Added larger `88×88` clickable recipe thumbnails and a collapsible **Ingredients (N)** list inside each card showing in-stock, pantry staple, and missing ingredients at a glance.
+  - Preserved in-app quick view (`#cookPreviewModal`), **Cook**, **Plan**, **Add missing**, **Print**, **Ask AI**, and `/ui/cook?generate=<dish>` deep links, while keeping upstream `cook.html` intact on disk.
+
+### Files Added / Modified
+- Added: `service/app/templates/cook_clean.html`
+- Added: `service/app/static/css/cook-clean.css`
+- Added: `service/app/static/js/pages/cook-clean.js`
+- Added: `tests/test_cook_clean.py`
+- Modified: `service/app/recipe_categories.py`
+- Modified: `service/app/services/recipes_external.py`
+- Modified: `service/app/routers/mealie.py`
+- Modified: `service/app/routers/ui.py`
+
+---
+
+## 2026-11-29 — Customizable Recipe Categories & Category Tabs (`/ui/recipes`)
+
+### Summary
+Added customizable recipe categories (`Dinner`, `Breakfast`, `Lunch`, `Snacks`, `Baking` by default) with a pill tab bar on `/ui/recipes` (defaulting to **Dinner** and placing **All** last), a 1-tap multi-category picker in the Recipe Editor modal, and a reorderable **Recipe categories** editor on **Settings → Kitchen → Recipes**.
+
+### What Changed
+- **Recipe category settings & registry**:
+  - Added `recipe_categories` (default `["Dinner", "Breakfast", "Lunch", "Snacks", "Baking"]`) and `recipe_default_category` (default `"Dinner"`) in `service/app/config.py`, plus normalization helpers in `service/app/recipe_categories.py`.
+  - Added `POST /setup/recipe-categories` in `service/app/routers/setup/save.py` and a reorderable **Recipe categories** panel (↑/↓ reorder, add/remove, Default tab selector) in `service/app/templates/setup/_pane_personalization_recipes.html` and `service/app/static/js/setup/helpers.js`.
+- **Recipe APIs & UI (`/ui/recipes`)**:
+  - Exposed `categories` on `GET /mealie/recipes`, `GET /mealie/recipes/detail`, `POST /mealie/recipes/create`, and `PUT /mealie/recipes/{slug}` (wired into the existing `Recipe.categories` column in `recipe_store.py`).
+  - Added a horizontal category pill bar above the recipe list (`Dinner`, `Breakfast`, `Lunch`, `Snacks`, `Baking`, optional `Uncategorized` when present, and **`All` last**). Opens on the configured default tab (falling back to `All` if that tab has no recipes yet), searches across all categories when typing in the search box, and displays compact category badges on cards.
+  - Added tappable multi-select category pills inside the Recipe Editor modal so recipes can be tagged in one tap.
+
+### Files Added / Modified
+- Added: `service/app/recipe_categories.py`
+- Added: `tests/test_recipe_categories.py`
+- Modified: `service/app/config.py`
+- Modified: `service/app/services/recipe_store.py`
+- Modified: `service/app/routers/mealie.py`
+- Modified: `service/app/routers/ui.py`
+- Modified: `service/app/routers/setup/page.py`
+- Modified: `service/app/routers/setup/save.py`
+- Modified: `service/app/templates/recipes.html`
+- Modified: `service/app/static/js/pages/recipes.js`
+- Modified: `service/app/templates/setup/_pane_personalization_recipes.html`
+- Modified: `service/app/static/js/setup/helpers.js`
+- Modified: `docs/settings-matrix.md`
+- Modified: `tests/test_settings_metadata.py`
+- Modified: `tests/data/route_families.json`
+
+---
+
 ## 2026-11-29 — Configurable, Reorderable Storage Areas & Custom Category Storage Types
 
 ### Summary

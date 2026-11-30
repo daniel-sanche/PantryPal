@@ -13,4 +13,39 @@
              connection settings live in one place under Kitchen; the personal
              taste tuning is a separate pane (Recipe suggestions). #}
           {{ recipe_connection_cards() }}
+
+          {% if not features.satellite %}
+          {% call panel('Recipe categories',
+                        'Customize the category tabs shown on the Recipes page and pick which tab opens first.') %}
+            <p class="text-secondary small mt-2 mb-2">Use the arrows to change tab order. <strong>All</strong> always appears last. Assign categories to any recipe from its Edit modal.</p>
+            <div class="vstack gap-2 mb-3" id="recipe-cat-editor">
+              {% for cat in recipe_categories %}
+              <div class="recipe-cat-row border rounded px-2 py-2 d-flex align-items-center gap-2">
+                <div class="btn-group btn-group-sm flex-shrink-0" role="group" aria-label="Reorder {{ cat }}">
+                  <button type="button" class="btn btn-outline-secondary" data-on-click="moveRecipeCatRow(this, -1)" title="Move up" aria-label="Move {{ cat }} up"><i class="bi bi-arrow-up"></i></button>
+                  <button type="button" class="btn btn-outline-secondary" data-on-click="moveRecipeCatRow(this, 1)" title="Move down" aria-label="Move {{ cat }} down"><i class="bi bi-arrow-down"></i></button>
+                </div>
+                <input class="form-control form-control-sm recipe-cat-name" value="{{ cat }}" placeholder="Category name"
+                       aria-label="Category name" data-on-input="syncRecipeDefaultSelect()">
+                <button type="button" class="btn btn-outline-danger btn-sm flex-shrink-0"
+                        data-on-click="removeRecipeCatRow(this)" title="Remove"><i class="bi bi-trash"></i></button>
+              </div>
+              {% endfor %}
+            </div>
+            <div class="mb-3" style="max-width: 280px;">
+              <label class="form-label small fw-semibold mb-1" for="recipeDefaultCategory">Default tab</label>
+              <select class="form-select form-select-sm" id="recipeDefaultCategory">
+                {% for cat in recipe_categories %}
+                <option value="{{ cat }}" {% if recipe_default_category == cat %}selected{% endif %}>{{ cat }}</option>
+                {% endfor %}
+                <option value="All" {% if recipe_default_category == 'All' %}selected{% endif %}>All</option>
+              </select>
+            </div>
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+              <button type="button" class="btn btn-outline-secondary btn-sm" data-on-click="addRecipeCatRow()"><i class="bi bi-plus-lg me-1"></i>Add category</button>
+              <button type="button" class="btn btn-primary btn-sm" data-on-click="saveRecipeCategories()" id="recipeCatSaveBtn"><i class="bi bi-check2 me-1"></i>Save categories</button>
+              <span id="recipeCatSaveResult" class="small"></span>
+            </div>
+          {% endcall %}
+          {% endif %}
         </div>

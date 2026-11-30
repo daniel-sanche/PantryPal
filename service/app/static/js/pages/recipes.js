@@ -9,6 +9,15 @@ const LIBRARY_NAME = RECIPES_DATA.library_name;
 const FORAGER_LINKED = RECIPES_DATA.forager_linked;
 const AI_CONFIGURED = RECIPES_DATA.ai_configured;
 const SHARE_ATTRIBUTION_DEFAULT = RECIPES_DATA.share_attribution_default;
+const RECIPE_CATEGORIES = Array.isArray(RECIPES_DATA.recipe_categories)
+  ? RECIPES_DATA.recipe_categories
+  : ['Dinner', 'Breakfast', 'Lunch', 'Snacks', 'Baking'];
+const RECIPE_DEFAULT_CATEGORY = RECIPES_DATA.recipe_default_category || 'Dinner';
+
+let activeCategoryTab = RECIPE_DEFAULT_CATEGORY;
+let userPickedCategoryTab = false;
+let lastLoadedItems = [];
+let lastLoadedSearch = '';
 
 // One-click migration: copy the whole Mealie library into Pantry Raider's own
 // store (FoodAssistant-zwwe). Read-only toward Mealie and safe to re-run.
@@ -67,6 +76,12 @@ function recipeRow(r) {
     // goes through PR.esc, so no recipe text can become markup or code.
     const slugArg = PR.escAttrJs(r.slug);
     const nameArg = PR.escAttrJs(r.name);
+    const cats = Array.isArray(r.categories) ? r.categories.filter(Boolean) : [];
+    const catHtml = cats.length
+      ? '<div class="d-flex flex-wrap gap-1 mt-1">' + cats.map(c =>
+          `<span class="badge text-bg-secondary bg-opacity-25 text-body border" style="font-size:0.72rem;font-weight:500;">${PR.esc(c)}</span>`
+        ).join('') + '</div>'
+      : '';
     return `
       <div class="card">
         <div class="card-body py-2 d-flex align-items-center justify-content-between gap-2">
@@ -74,6 +89,7 @@ function recipeRow(r) {
             <a href="#" class="fw-semibold" title="Read this recipe in the app"
                data-on-click="openMealiePreview(${slugArg}, ${nameArg}); return false;">${PR.esc(r.name)}</a>${sourceBadge(r)}${madeBadge(r)}
             ${r.description ? `<div class="small text-secondary recipe-desc">${PR.esc(r.description)}</div>` : ''}
+            ${catHtml}
           </div>
           <div class="d-flex align-items-center gap-2 flex-shrink-0">
             ${r.total_time ? `<span class="badge bg-secondary"><i class="bi bi-clock me-1"></i>${PR.esc(r.total_time)}</span>` : ''}
@@ -277,30 +293,140 @@ async function parseIngredients(btn) {
   }
 }
 
+function recipeHasCategory(r, cat) {
+  const target = String(cat || '').toLowerCase();
+  return (r.categories || []).some(c => String(c || '').trim().toLowerCase() === target);
+}
+
+function selectCategoryTab(tab) {
+  activeCategoryTab = tab;
+  userPickedCategoryTab = true;
+  renderCategoryTabsAndList();
+}
+
+function renderCategoryTabsAndList() {
+  const el = document.getElementById('recipe-list');
+  const tabsEl = document.getElementById('recipe-cat-tabs');
+  const noteEl = document.getElementById('recipe-cat-search-note');
+  const mine = document.getElementById('chk-mine').checked;
+  const external = document.getElementById('chk-external').checked;
+  const search = lastLoadedSearch;
+  const items = lastLoadedItems;
+
+  if (!items.length) {
+    if (tabsEl) tabsEl.classList.add('d-none');
+    if (noteEl) noteEl.classList.add('d-none');
+    let hint = search ? ' matching that search.' : ' yet, import one above!';
+    if (!mine && external && !search) hint = '. Type a search to look up web recipes.';
+    el.innerHTML = `<div class="text-secondary small p-2">No recipes${hint}</div>`;
+    return;
+  }
+
+  const saved = items.filter(r => r.source === 'mealie');
+  const showTabs = mine && saved.length > 0 && RECIPE_CATEGORIES.length > 0;
+
+  if (tabsEl) {
+    if (!showTabs) {
+      tabsEl.classList.add('d-none');
+    } else {
+      // Build tab list: configured categories in order, any extra categories on
+      // saved recipes, Uncategorized (only if needed), and All LAST.
+      const configuredLower = new Set(RECIPE_CATEGORIES.map(c => c.toLowerCase()));
+      const extras = [];
+      saved.forEach(r => {
+        (r.categories || []).forEach(c => {
+          const name = String(c || '').trim();
+          const low = name.toLowerCase();
+          if (name && !configuredLower.has(low) && low !== 'all' && low !== 'uncategorized') {
+            configuredLower.add(low);
+            extras.push(name);
+          }
+        });
+      });
+      const uncatCount = saved.filter(r => !(r.categories || []).length).length;
+      const tabs = [];
+      [...RECIPE_CATEGORIES, ...extras].forEach(name => {
+        tabs.push({ key: name, label: name, count: saved.filter(r => recipeHasCategory(r, name)).length });
+      });
+      if (uncatCount > 0) {
+        tabs.push({ key: '__uncategorized__', label: 'Uncategorized', count: uncatCount });
+      }
+      tabs.push({ key: 'All', label: 'All', count: saved.length });
+
+      // Default-tab fallback: on initial load, if the default category (e.g.
+      // Dinner) has no recipes yet, show All instead of an empty screen.
+      if (!userPickedCategoryTab && activeCategoryTab !== 'All') {
+        const match = tabs.find(t => t.key.toLowerCase() === activeCategoryTab.toLowerCase());
+        if (!match || match.count === 0) activeCategoryTab = 'All';
+        else activeCategoryTab = match.key;
+      } else if (!tabs.some(t => t.key === activeCategoryTab)) {
+        activeCategoryTab = 'All';
+      }
+
+      tabsEl.classList.remove('d-none');
+      tabsEl.innerHTML = tabs.map(t => {
+        const isActive = !search && activeCategoryTab === t.key;
+        const keyArg = PR.escAttrJs(t.key);
+        return `<button type="button" role="tab" aria-selected="${isActive ? 'true' : 'false'}"
+                        class="btn btn-sm recipe-cat-tab ${isActive ? 'btn-primary' : 'btn-outline-secondary'}"
+                        data-on-click="selectCategoryTab(${keyArg})">
+                  ${PR.esc(t.label)} <span class="opacity-75 ms-1">${t.count}</span>
+                </button>`;
+      }).join('');
+    }
+  }
+
+  let visible = items;
+  if (showTabs && !search && activeCategoryTab !== 'All') {
+    visible = items.filter(r => {
+      if (r.source !== 'mealie') return true;
+      if (activeCategoryTab === '__uncategorized__') return !(r.categories || []).length;
+      return recipeHasCategory(r, activeCategoryTab);
+    });
+  }
+
+  if (noteEl) {
+    if (showTabs && search && activeCategoryTab !== 'All') {
+      noteEl.textContent = 'Showing search matches across all categories.';
+      noteEl.classList.remove('d-none');
+    } else {
+      noteEl.classList.add('d-none');
+    }
+  }
+
+  if (!visible.length) {
+    const label = activeCategoryTab === '__uncategorized__' ? 'Uncategorized' : activeCategoryTab;
+    el.innerHTML = `<div class="text-secondary small p-3 border rounded text-center">
+      No recipes in <strong>${PR.esc(label)}</strong> yet. Edit a recipe to add it here, or switch to
+      <a href="#" data-on-click="selectCategoryTab('All'); return false;">All</a>.
+    </div>`;
+    return;
+  }
+
+  let html = visible.map(recipeRow).join('');
+  if (external && !search) {
+    html += '<div class="text-secondary small p-2"><i class="bi bi-info-circle me-1"></i>Type a search to include recipes from the web too.</div>';
+  }
+  el.innerHTML = html;
+}
+
 async function loadRecipes(search = '') {
   const el = document.getElementById('recipe-list');
   const mine = document.getElementById('chk-mine').checked;
   const external = document.getElementById('chk-external').checked;
   if (!mine && !external) {
+    const tabsEl = document.getElementById('recipe-cat-tabs');
+    if (tabsEl) tabsEl.classList.add('d-none');
     el.innerHTML = '<div class="text-secondary small p-2">Select at least one recipe source above.</div>';
     return;
   }
   try {
-    const params = new URLSearchParams({per_page: 100, search, mine, external});
+    const params = new URLSearchParams({per_page: 200, search, mine, external});
     const r = await fetch(`mealie/recipes?${params}`);
     if (!r.ok) throw new Error(await prErrText(r));
-    const items = await r.json();
-    if (!items.length) {
-      let hint = search ? ' matching that search.' : ' yet, import one above!';
-      if (!mine && external && !search) hint = '. Type a search to look up web recipes.';
-      el.innerHTML = `<div class="text-secondary small p-2">No recipes${hint}</div>`;
-      return;
-    }
-    let html = items.map(recipeRow).join('');
-    if (external && !search) {
-      html += '<div class="text-secondary small p-2"><i class="bi bi-info-circle me-1"></i>Type a search to include recipes from the web too.</div>';
-    }
-    el.innerHTML = html;
+    lastLoadedItems = await r.json();
+    lastLoadedSearch = search;
+    renderCategoryTabsAndList();
   } catch (e) {
     el.innerHTML = `<div class="alert alert-danger">Could not load recipes: ${PR.esc(e.message)}</div>`;
   }
@@ -703,6 +829,45 @@ function parseIngredientLines(text) {
   return { ingredients, ingredient_sections };
 }
 
+function toggleEditorCategory(btn) {
+  const active = btn.getAttribute('aria-pressed') === 'true';
+  const next = !active;
+  btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+  btn.classList.toggle('btn-primary', next);
+  btn.classList.toggle('btn-outline-secondary', !next);
+}
+
+function renderEditorCategories(selected) {
+  const wrap = document.getElementById('ed-categories');
+  if (!wrap) return;
+  const sel = Array.isArray(selected) ? selected.map(s => String(s || '').trim()).filter(Boolean) : [];
+  const selLower = new Set(sel.map(s => s.toLowerCase()));
+  const options = [...RECIPE_CATEGORIES];
+  const optLower = new Set(options.map(c => c.toLowerCase()));
+  sel.forEach(c => {
+    if (!optLower.has(c.toLowerCase())) {
+      optLower.add(c.toLowerCase());
+      options.push(c);
+    }
+  });
+  wrap.innerHTML = options.map(cat => {
+    const on = selLower.has(cat.toLowerCase());
+    return `<button type="button" class="btn btn-sm recipe-cat-pill-pick ${on ? 'btn-primary' : 'btn-outline-secondary'}"
+                    aria-pressed="${on ? 'true' : 'false'}" data-category="${PR.esc(cat)}"
+                    data-on-click="toggleEditorCategory(this)">
+              ${PR.esc(cat)}
+            </button>`;
+  }).join('');
+}
+
+function editorSelectedCategories() {
+  const wrap = document.getElementById('ed-categories');
+  if (!wrap) return [];
+  return [...wrap.querySelectorAll('button[aria-pressed="true"]')]
+    .map(b => b.dataset.category)
+    .filter(Boolean);
+}
+
 // Fill the editor fields from a recipe object. Shared by openEditor (fresh
 // modal) and optimizeDraft (already-open modal), so an optimize pass drops the
 // tidied draft straight into the same fields the user reviews.
@@ -716,6 +881,7 @@ function fillEditorFields(recipe) {
   document.getElementById('ed-time').value = recipe?.total_time || '';
   document.getElementById('ed-ingredients').value = ingredientsToText(recipe);
   document.getElementById('ed-instructions').value = (recipe?.instructions || []).join('\n');
+  renderEditorCategories(recipe?.categories || []);
 }
 
 // Read the current editor fields back into a recipe object (draft to save/optimize).
@@ -729,6 +895,7 @@ function editorToRecipe() {
     prep_time: document.getElementById('ed-prep').value.trim(),
     cook_time: cookEl ? cookEl.value.trim() : '',
     total_time: document.getElementById('ed-time').value.trim(),
+    categories: editorSelectedCategories(),
     ingredients: parsedIngredients.ingredients,
     ingredient_sections: parsedIngredients.ingredient_sections,
     instructions: document.getElementById('ed-instructions').value.split('\n').map(s => s.trim()).filter(Boolean),
@@ -791,6 +958,7 @@ async function openRecipeEditor(slug, name) {
       name: d.name, description: d.description,
       servings: d.servings, prep_time: d.prep_time, cook_time: d.cook_time,
       total_time: d.total_time, image: d.image,
+      categories: d.categories || [],
       ingredients: d.ingredients, ingredient_sections: d.ingredient_sections,
       instructions: d.instructions,
     }, '', slug);
@@ -829,7 +997,7 @@ async function optimizeDraft(btn) {
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
-    fillEditorFields(d.recipe);
+    fillEditorFields({...d.recipe, categories: d.recipe?.categories?.length ? d.recipe.categories : body.categories});
     const noteEl = document.getElementById('editor-note');
     noteEl.textContent = d.message || 'Tidied up. Review and save.';
     noteEl.classList.remove('d-none');

@@ -408,6 +408,7 @@
  "POST /setup/security/signout-everywhere": "admin",
  "POST /setup/security/local-trust": "admin",
  "POST /setup/security/settings": "admin",
+ "POST /setup/recipe-categories": "admin",
  "POST /setup/storage-categories": "admin",
  "POST /setup/streamdeck/config": "admin",
  "POST /setup/streamdeck/install": "admin",

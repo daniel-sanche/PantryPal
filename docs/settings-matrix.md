@@ -192,6 +192,8 @@ before this change keeps the keys it already holds, and never needs them.
 | `custom_storage_categories` | | Editable | Editable | Inherited (read-only) |
 | `disabled_storage_categories` | | Editable | Editable | Inherited (read-only) |
 | `storage_category_order` | | Editable | Editable | Inherited (read-only) |
+| `recipe_categories` | | Editable | Editable | Inherited (read-only) |
+| `recipe_default_category` | | Editable | Editable | Inherited (read-only) |
 
 `recipes_backend` says where the recipe library lives: empty means automatic
 (an install with Mealie connected keeps using it until you copy the recipes

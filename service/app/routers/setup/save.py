@@ -682,3 +682,21 @@ async def save_storage_categories(payload: StorageCategoriesPayload):
         order = normalize_category_order(settings.storage_category_order, valid_keys)
     settings.save(updates)
     return {"ok": True, "categories": clean, "disabled_builtins": disabled, "order": order}
+
+
+class RecipeCategoriesPayload(BaseModel):
+    categories: list[str] = []
+    default_category: str = "Dinner"
+
+
+@router.post("/recipe-categories")
+async def save_recipe_categories(payload: RecipeCategoriesPayload):
+    """Save customizable recipe categories (display order) and default tab."""
+    from ...recipe_categories import normalize_default_category, normalize_recipe_categories
+    clean = normalize_recipe_categories(payload.categories)
+    default_cat = normalize_default_category(payload.default_category, clean)
+    settings.save({
+        "recipe_categories": clean,
+        "recipe_default_category": default_cat,
+    })
+    return {"ok": True, "categories": clean, "default_category": default_cat}

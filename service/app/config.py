@@ -2011,6 +2011,14 @@ class Settings(BaseSettings):
     # Display order of storage category keys (built-in and custom interleaved)
     # on the Inventory dashboard and Move menu. Empty = built-ins then customs.
     storage_category_order: list = setting([], pull=True)
+    # Customizable recipe categories shown as tabs on the Recipes page and as
+    # one-tap pills in the recipe editor. See recipe_categories.py.
+    recipe_categories: list = setting(
+        ["Dinner", "Breakfast", "Lunch", "Snacks", "Baking"], pull=True
+    )
+    # Which category tab opens by default on the Recipes page ("Dinner", any
+    # configured category name, or "All").
+    recipe_default_category: str = setting("Dinner", pull=True)
     # Inventory page: a product with more than one best-by date in one place
     # gets a row for each date, and that row's buttons act only on the stock
     # with that date. On by default. Off, each product gets one row per place,

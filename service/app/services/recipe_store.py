@@ -311,6 +311,7 @@ def list_recipes(db: Session, search: str = "", limit: int = 50) -> list[dict]:
             "totalTime": r.total_time or "",
             "orgURL": r.source_url,
             "origin": r.source,
+            "categories": _loads_list(r.categories),
             "image": f"/recipes/images/{r.id}" if r.image_path else None,
             "rating": None,
         })

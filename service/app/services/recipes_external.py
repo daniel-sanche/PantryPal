@@ -203,6 +203,14 @@ def _mealdb_normalize(meal: dict) -> dict:
         s.strip() for s in re.split(r"[\r\n]+", meal.get("strInstructions") or "")
         if s.strip()
     ]
+    cats = []
+    if meal.get("strCategory"):
+        cats.append(str(meal["strCategory"]).strip())
+    if meal.get("strTags"):
+        for t in str(meal["strTags"]).split(","):
+            t = t.strip()
+            if t and t not in cats:
+                cats.append(t)
     return _normalized(
         name=meal.get("strMeal"),
         external_id=str(meal.get("idMeal")),
@@ -213,6 +221,7 @@ def _mealdb_normalize(meal: dict) -> dict:
         ingredients=ingredients,
         instructions=instructions,
         cuisine=(meal.get("strArea") or "").strip(),
+        categories=cats,
     )
 
 
@@ -461,6 +470,8 @@ async def _spoon_lookup(recipe_id: str) -> dict | None:
         instructions=steps,
         servings=str(info.get("servings") or ""),
         total_time=f"{info['readyInMinutes']} minutes" if info.get("readyInMinutes") else "",
+        cuisine=", ".join(info.get("cuisines") or []),
+        categories=[str(d).strip() for d in (info.get("dishTypes") or []) if str(d).strip()],
     )
     _recipe_cache[ck] = recipe
     return recipe
@@ -469,7 +480,8 @@ async def _spoon_lookup(recipe_id: str) -> dict | None:
 # ── Common interface ──────────────────────────────────────────────────────────
 
 def _normalized(name, external_id, source, description, image, source_url,
-                ingredients, instructions, servings="", total_time="", cuisine="") -> dict:
+                ingredients, instructions, servings="", total_time="", cuisine="",
+                categories=None) -> dict:
     return {
         "name": name,
         "slug": None,                       # not in Mealie (yet)
@@ -481,6 +493,7 @@ def _normalized(name, external_id, source, description, image, source_url,
         "image": image,
         "source_url": source_url,
         "cuisine": cuisine,                 # source's region/area, for post-filtering
+        "categories": list(categories or []),
         "ingredients": ingredients,
         "instructions": instructions,
         # tier classifier reads Mealie's field name

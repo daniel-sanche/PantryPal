@@ -267,6 +267,7 @@ async def search_recipes(search: str = "", per_page: int = Query(50, ge=1, le=20
             "image": r.get("image"),
             "description": (r.get("description") or "")[:160],
             "total_time": r.get("totalTime"),
+            "categories": list(r.get("categories") or []),
             "rating": None,
         } for r in items]
     elif mine:
@@ -286,6 +287,10 @@ async def search_recipes(search: str = "", per_page: int = Query(50, ge=1, le=20
             "badge": recipe_source.source_badge("mealie", bool(r.get("orgURL"))),
             "description": (r.get("description") or "")[:160],
             "total_time": r.get("totalTime"),
+            "categories": [
+                c.get("name") for c in (r.get("recipeCategory") or [])
+                if isinstance(c, dict) and c.get("name")
+            ],
             "rating": r.get("rating"),
         } for r in items]
 
@@ -673,6 +678,7 @@ class CreateRecipePayload(BaseModel):
     # a recipe with no sections simply omits it.
     ingredient_sections: list[str] = []
     instructions: list[str] = []
+    categories: list[str] = []
 
 
 @router.post("/recipes/optimize")
@@ -789,6 +795,7 @@ async def suggest(
     portions: int = Query(3, ge=1, le=5),
     dietary: str = Query(""),
     cuisine: str = Query(""),
+    category: str = Query(""),
     db: Session = Depends(get_db),
 ):
     """Recipes sorted into three cookability tiers against current inventory:
@@ -818,6 +825,9 @@ async def suggest(
         # already in the user's own recipes (FoodAssistant-nomr).
         recipes = recipes_external.filter_native_recipes(
             recipes, cuisine=cuisine, dietary=dietary)
+    from ..recipe_categories import filter_recipes_by_category
+    if recipes and category:
+        recipes = filter_recipes_by_category(recipes, category, is_external=False)
     grocy_error = None
     units = conversions = None
     try:
@@ -862,6 +872,8 @@ async def suggest(
             ext_recipes = catalog_recipes + ext_recipes
         mealie_names = {(r.get("name") or "").lower() for r in recipes}
         ext_recipes = [r for r in ext_recipes if (r.get("name") or "").lower() not in mealie_names]
+        if ext_recipes and category:
+            ext_recipes = filter_recipes_by_category(ext_recipes, category, is_external=True)
 
     # Classify each source into its own tier set. Local (Mealie) recipes fill the
     # main tiers; web recipes fill their own "From the Web" section on the Cook
@@ -886,6 +898,7 @@ async def suggest(
     return {
         "tiers": tiers,
         "external_tiers": external_tiers,
+        "category": category,
         "recipes_considered": len(recipes) + len(ext_recipes),
         "external_considered": len(ext_recipes),
         "inventory_items": len(stock),
@@ -969,6 +982,12 @@ def _mealie_recipe_preview(detail: dict, slug: str) -> dict:
         text = text.strip()
         if text:
             steps.append(text)
+    raw_cats = d.get("categories") or d.get("recipeCategory") or []
+    cats = []
+    for c in raw_cats:
+        cname = (c.get("name") if isinstance(c, dict) else str(c or "")).strip()
+        if cname and cname not in cats:
+            cats.append(cname)
     # Mealie serves the header image from a stable per-recipe path.
     image = f"{settings.mealie_link_url()}/api/media/recipes/{d.get('id')}/images/original.webp" if d.get("id") else None
     return {
@@ -982,6 +1001,7 @@ def _mealie_recipe_preview(detail: dict, slug: str) -> dict:
         "cook_time": str(d.get("performTime") or d.get("cookTime") or "").strip(),
         "total_time": str(d.get("totalTime") or "").strip(),
         "image": image,
+        "categories": cats,
         "ingredients": ings,
         "ingredient_sections": ing_sections,
         "instructions": steps,
