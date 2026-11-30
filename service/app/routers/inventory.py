@@ -379,6 +379,7 @@ async def simulate_inventory_dashboard(
         "target_date": sim["target_date"],
         "is_projected": sim["is_projected"],
         "trips_applied": sim["trips_applied"],
+        "meals_consumed": sim.get("meals_consumed", []),
         "expired_items": sim["expired_items"],
         "summary": sim["summary"],
     }

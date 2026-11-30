@@ -317,7 +317,12 @@
         </div>
         {% endif %}
         <div>
-          <label class="form-label" for="ed-ingredients">Ingredients <span class="text-secondary small">(one per line; use "or" for alternatives, parentheses for comments; end a line with a colon to start a group, like "Sauce:")</span></label>
+          <label class="form-label mb-1" for="ed-ingredients">Ingredients</label>
+          <ul class="small text-secondary mb-2 ps-3">
+            <li>One per line; end a line with <code>:</code> to start a group (e.g. <code>Sauce:</code>)</li>
+            <li>Use <code>or</code> for alternatives and parentheses for comments</li>
+            <li>Add <code>[consumes]</code> if the recipe uses up one full inventory unit (e.g. a whole can, jar, or frozen meal)</li>
+          </ul>
           <textarea class="form-control font-monospace" id="ed-ingredients" rows="6"></textarea>
         </div>
         <div>

@@ -57,10 +57,11 @@ def _clean_ingredient_label(ing: dict, fallback_text: str) -> str:
     """Produce a clean, shopping-list-friendly name from a structured or raw ingredient."""
     food = ing.get("food") if isinstance(ing, dict) else None
     if isinstance(food, dict) and food.get("name"):
-        cleaned = str(food["name"]).strip()
+        cleaned = recipe_match.strip_consumes_marker(str(food["name"]).strip())
         if cleaned:
             return cleaned
-    text = re.sub(r"\([^)]*\)", " ", fallback_text or "").strip()
+    text = recipe_match.strip_consumes_marker(fallback_text or "")
+    text = re.sub(r"\([^)]*\)", " ", text).strip()
     text = text.split(",")[0].strip()
     prev = None
     while text != prev:
@@ -111,8 +112,10 @@ def compute_missing_for_meals_pure(
     units: list[dict] | None = None,
     conversions: list[dict] | None = None,
     valid_buckets: set[str] | None = None,
+    prior_planned_meals: list[dict] | None = None,
 ) -> dict:
     """Compute deduplicated missing ingredients for upcoming recipe-backed meals. Pure."""
+    meal_type_rank = {"breakfast": 0, "lunch": 1, "dinner": 2, "side": 3}
     upcoming_meals = []
     for m in meals or []:
         slug = m.get("recipe_slug")
@@ -124,7 +127,13 @@ def compute_missing_for_meals_pure(
             continue
         upcoming_meals.append((md, m, rec))
 
-    upcoming_meals.sort(key=lambda x: (x[0], x[1].get("id") or 0))
+    upcoming_meals.sort(
+        key=lambda x: (
+            x[0],
+            meal_type_rank.get(str(x[1].get("entry_type") or "dinner").lower(), 2),
+            x[1].get("id") or 0,
+        )
+    )
     if not upcoming_meals:
         return {"meals_checked": 0, "missing": []}
 
@@ -135,33 +144,46 @@ def compute_missing_for_meals_pure(
     }
     products_by_head = _index_items(products or [], "name")
 
-    # Simulate once per unique meal date
-    sim_cache: dict[str, dict] = {}
-    for md, _m, _rec in upcoming_meals:
-        iso = md.isoformat()
-        if iso in sim_cache:
-            continue
-        sim_cache[iso] = inventory_sim.simulate_inventory_pure(
-            today=today,
-            target_date=md,
-            stock_lots=stock_lots,
-            shopping_lists=shopping_lists,
-            shopping_items=shopping_items,
-            automations=automations,
-            trips=trips,
-            item_resolver=item_resolver,
-            interval_days_fn=interval_days_fn,
-            valid_buckets=valid_buckets,
-        )
+    # Pre-build [consumes] event records for each upcoming meal (only those with marked items)
+    base_prior_events: list[dict] = [
+        pm for pm in (prior_planned_meals or []) if pm.get("consumed_ingredients")
+    ]
+    meal_consumed_cache: dict[str, list[str]] = {}
 
-    # Pre-index each date's simulated active stock, expired lots, and unbought virtual lists
-    indexed_by_date: dict[str, tuple[dict, dict, dict]] = {}
-    for iso, sim in sim_cache.items():
-        active_idx = _index_items(sim["items"], "name")
-        expired_idx = _index_items(sim["expired_items"], "name")
-        vlist_flat = [entry for entries in (sim.get("virtual_lists") or {}).values() for entry in entries]
-        vlist_idx = _index_items(vlist_flat, "name")
-        indexed_by_date[iso] = (active_idx, expired_idx, vlist_idx)
+    def _consumed_for_recipe(slug: str, rec: dict) -> list[str]:
+        if slug not in meal_consumed_cache:
+            meal_consumed_cache[slug] = inventory_sim.extract_consumed_ingredients(rec)
+        return meal_consumed_cache[slug]
+
+    sim_indexed_cache: dict[tuple, tuple[dict, dict, dict]] = {}
+
+    def _indexed_for_meal(md: date, prior_events: list[dict]) -> tuple[dict, dict, dict]:
+        iso = md.isoformat()
+        prior_key = tuple(
+            (str(pm.get("date") or ""), pm.get("id"), tuple(pm.get("consumed_ingredients") or ()))
+            for pm in prior_events
+        )
+        ckey = (iso, prior_key)
+        if ckey not in sim_indexed_cache:
+            sim = inventory_sim.simulate_inventory_pure(
+                today=today,
+                target_date=md,
+                stock_lots=stock_lots,
+                shopping_lists=shopping_lists,
+                shopping_items=shopping_items,
+                automations=automations,
+                trips=trips,
+                item_resolver=item_resolver,
+                interval_days_fn=interval_days_fn,
+                valid_buckets=valid_buckets,
+                planned_meals=prior_events or None,
+            )
+            active_idx = _index_items(sim["items"], "name")
+            expired_idx = _index_items(sim["expired_items"], "name")
+            vlist_flat = [entry for entries in (sim.get("virtual_lists") or {}).values() for entry in entries]
+            vlist_idx = _index_items(vlist_flat, "name")
+            sim_indexed_cache[ckey] = (active_idx, expired_idx, vlist_idx)
+        return sim_indexed_cache[ckey]
 
     # Helper: find trips scheduled on or before meal date, and next trip after meal date per store
     def _trips_by_date(meal_iso: str) -> list[dict]:
@@ -300,10 +322,11 @@ def compute_missing_for_meals_pure(
         return plans, detected_shelf, earliest_fresh
 
     grouped: dict[str, dict] = {}
+    running_prior: list[dict] = list(base_prior_events)
 
     for md, meal, rec in upcoming_meals:
         meal_iso = md.isoformat()
-        active_idx, expired_idx, vlist_idx = indexed_by_date[meal_iso]
+        active_idx, expired_idx, vlist_idx = _indexed_for_meal(md, running_prior)
         trips_before = _trips_by_date(meal_iso)
         has_any_trip_before = len(trips_before) > 0
 
@@ -319,7 +342,8 @@ def compute_missing_for_meals_pure(
         for ing in rec.get("recipeIngredient") or []:
             if isinstance(ing, dict) and ing.get("title"):
                 current_section = str(ing["title"]).strip()
-            text = recipe_match._ingredient_text(ing).strip()
+            raw_text = recipe_match._ingredient_text(ing).strip()
+            text = recipe_match.strip_consumes_marker(raw_text)
             ing_toks = recipe_match._tokens(text)
             if not text or not ing_toks or ing_toks <= recipe_match._FREEBIE_TOKENS:
                 continue
@@ -505,6 +529,16 @@ def compute_missing_for_meals_pure(
                 if not any(x["id"] == meal_ref["id"] and x["date"] == meal_ref["date"] for x in existing["meals"]):
                     existing["meals"].append(meal_ref)
 
+        c_ings = _consumed_for_recipe(str(meal.get("recipe_slug") or ""), rec)
+        if c_ings:
+            running_prior.append({
+                "id": meal.get("id"),
+                "date": meal_iso,
+                "title": meal.get("title") or rec.get("name") or "",
+                "recipe_slug": meal.get("recipe_slug"),
+                "consumed_ingredients": c_ings,
+            })
+
     reason_rank = {
         "on_list_no_trip": 0,
         "expired_before_meal": 1,
@@ -556,12 +590,39 @@ async def get_missing_for_range(
 
     def _load_plan_and_recipes():
         raw_meals = meal_plan.list_range(db, eff_start.isoformat(), end_d.isoformat())
-        slugs = {m["recipe_slug"] for m in raw_meals if m.get("recipe_slug")}
+        prior_raw = (
+            meal_plan.list_range(db, today_d.isoformat(), (eff_start - timedelta(days=1)).isoformat())
+            if eff_start > today_d
+            else []
+        )
+        slugs = {
+            m["recipe_slug"]
+            for m in (list(raw_meals) + list(prior_raw))
+            if m.get("recipe_slug")
+        }
         rec_map: dict[str, dict] = {}
         for slug in slugs:
             det = recipe_store.detail(db, slug)
             if det:
                 rec_map[slug] = det
+        prior_events: list[dict] = []
+        today_iso = today_d.isoformat()
+        eff_iso = eff_start.isoformat()
+        for pm in prior_raw:
+            pdate = str(pm.get("date") or "")
+            pslug = pm.get("recipe_slug")
+            if not pslug or not (today_iso <= pdate < eff_iso):
+                continue
+            det = rec_map.get(pslug)
+            c_ings = inventory_sim.extract_consumed_ingredients(det)
+            if c_ings:
+                prior_events.append({
+                    "id": pm.get("id"),
+                    "date": pdate,
+                    "title": pm.get("title") or "",
+                    "recipe_slug": pslug,
+                    "consumed_ingredients": c_ings,
+                })
         rules = shopping_automations.list_rules(db)
         trips_window = shopping_trips.list_trips(db, today_d.isoformat(), end_d.isoformat())
         # Look 30 days beyond end_d to detect if a store's next trip is just after a meal
@@ -572,9 +633,9 @@ async def get_missing_for_range(
             r.name_pattern for r in db.query(ExpiryDefault.name_pattern).all()
             if r.name_pattern
         ]
-        return raw_meals, rec_map, rules, trips_window, trips_lookahead, default_patterns
+        return raw_meals, prior_events, rec_map, rules, trips_window, trips_lookahead, default_patterns
 
-    raw_meals, rec_map, rules, trips_window, trips_lookahead, default_patterns = (
+    raw_meals, prior_events, rec_map, rules, trips_window, trips_lookahead, default_patterns = (
         await run_in_threadpool(_load_plan_and_recipes)
     )
 
@@ -769,6 +830,7 @@ async def get_missing_for_range(
             units=units_rows or None,
             conversions=conversions_rows or None,
             valid_buckets=valid_buckets,
+            prior_planned_meals=prior_events or None,
         )
         return {
             "start": start_d.isoformat(),

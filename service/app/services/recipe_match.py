@@ -121,9 +121,34 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[a-z]+", text)
 
 
+_CONSUMES_MARKER_RE = re.compile(
+    r"\s*[\[\(]\s*(?:consumes|uses\s+up|exhausts)\s*[\]\)]\s*",
+    re.IGNORECASE,
+)
+
+
+def is_consumed_ingredient(text: str, ing=None) -> bool:
+    """Whether an ingredient line is marked as completely used up by the recipe.
+
+    Recognizes an explicit ``consumes=True`` flag on the ingredient dict or
+    inline markup like ``[consumes]`` (also ``[uses up]``, ``[exhausts]``).
+    """
+    if isinstance(ing, dict) and ing.get("consumes"):
+        return True
+    return bool(_CONSUMES_MARKER_RE.search(text or ""))
+
+
+def strip_consumes_marker(text: str) -> str:
+    """Remove inline ``[consumes]`` markup from an ingredient line cleanly."""
+    cleaned = _CONSUMES_MARKER_RE.sub(" ", text or "")
+    cleaned = re.sub(r"\s+,", ",", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,")
+    return cleaned
+
+
 @lru_cache(maxsize=8192)
 def _tokens_cached(text: str) -> frozenset[str]:
-    return frozenset(_singular(w) for w in _words(text)
+    return frozenset(_singular(w) for w in _words(strip_consumes_marker(text))
                      if len(w) >= 3 and w not in _STOP_WORDS)
 
 
@@ -381,7 +406,8 @@ _CITRUS_PART = re.compile(r"\b(lemons?|limes?|oranges?)\s+(?:juice|zest)\b")
 @lru_cache(maxsize=8192)
 def _food_key(text: str) -> tuple[frozenset, str] | None:
     """(food words, head word) for one name, or None when nothing is left."""
-    text = _PARENS.sub(" ", _JUICE_OF.sub(" ", (text or "").lower()))
+    text = strip_consumes_marker(text or "")
+    text = _PARENS.sub(" ", _JUICE_OF.sub(" ", text.lower()))
     main = text.split(",")[0]
     for candidate in (main, text):
         words = [w for w in _with_synonyms(_phrase_words(candidate))
@@ -416,10 +442,10 @@ def _same_food(ing_key, stock_key) -> bool:
 
 @lru_cache(maxsize=8192)
 def _ingredient_keys_cached(text: str) -> tuple:
-    # Treat parenthetical notes as comments before splitting on "or" / "/",
-    # so e.g. "broth (chicken or vegetable)" stays "broth" instead of turning
-    # into a broken "broth (chicken" token plus a standalone "vegetable".
-    cleaned = _PARENS.sub(" ", text or "")
+    # Treat parenthetical notes and [consumes] markers as metadata before
+    # splitting on "or" / "/", so e.g. "broth (chicken or vegetable) [consumes]"
+    # stays "broth" cleanly.
+    cleaned = _PARENS.sub(" ", strip_consumes_marker(text or ""))
     parts = re.split(r"\bor\b|/", cleaned)
     keys = [k for k in (_food_key(p) for p in parts) if k]
     keys = keys or [k for k in [_food_key(cleaned)] if k]
@@ -653,7 +679,7 @@ def partition_recipe_ingredients(ingredients: list[dict], stock: list[dict],
     owned: list[str] = []
     needed: list[str] = []
     for ing in ingredients or []:
-        text = _ingredient_text(ing).strip()
+        text = strip_consumes_marker(_ingredient_text(ing).strip())
         ing_toks = _tokens(text)
         if not text or not ing_toks or ing_toks <= _FREEBIE_TOKENS:
             continue
@@ -773,7 +799,8 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
         for ing in ingredients:
             if isinstance(ing, dict) and ing.get("title"):
                 current_section = str(ing["title"]).strip()
-            text = _ingredient_text(ing).strip()
+            raw_text = _ingredient_text(ing).strip()
+            text = strip_consumes_marker(raw_text)
             ing_toks = _tokens(text)
             if not text or not ing_toks or ing_toks <= _FREEBIE_TOKENS:
                 continue

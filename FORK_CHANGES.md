@@ -4,6 +4,35 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Inline `[consumes]` Recipe Markup for Strict 0/1 Inventory Deduction & Meal Simulation
+
+### Summary
+Added inline `[consumes]` markup for recipe ingredients (zero schema changes or extra editor UI) so Pantry Pal strictly deducts **only** ingredients explicitly marked as used up by a recipe—both when marking a recipe cooked and during chronological Meal Plan / Look Ahead inventory simulation.
+
+### What Changed
+- **Markup Parser & Recipe Editor Hint (`service/app/services/recipe_match.py`, `service/app/services/mealplan_missing.py`, `service/app/templates/recipes.html`)**:
+  - Added `is_consumed_ingredient()` and `strip_consumes_marker()` recognizing `[consumes]` (case-insensitive, plus `[uses up]` / `[exhausts]` aliases) while stripping the tag cleanly from ingredient matching, Cook cards, Current Recipe display names, and shopping list names (raw text stays intact in the Recipe Editor).
+  - Replaced the single-line hint above `#ed-ingredients` in `service/app/templates/recipes.html` with a compact bullet list explaining `[consumes]` as using up one full inventory unit (e.g., a whole can, jar, or frozen meal).
+  - Forwarded `meals_consumed` in `GET /inventory/simulate` (`service/app/routers/inventory.py`).
+- **Strict `[consumes]`-Only Mark Cooked (`service/app/services/current_recipe.py`, `service/app/routers/current_recipe.py`, `service/app/routers/mealie.py`)**:
+  - Preserved `consumes: bool` on active `Ingredient` records when loading a recipe into Current Recipe (`from_mealie_detail` / `_normalize_ingredient`).
+  - Updated `POST /mealie/cooked` and `_consume_active_recipe()` (`POST /current-recipe/cooked`) to consume **only** `[consumes]`-marked ingredients (using `recipe_match` food-key matching) and leave unmarked multi-use items untouched.
+- **Chronological Planned-Meal Deduction (`service/app/services/inventory_sim.py`, `service/app/services/mealplan_missing.py`)**:
+  - Extended `simulate_inventory_pure()` / `simulate_inventory()` with `planned_meals` events (`priority 2` after same-day automations and shopping trips) that deduct `1.0` FIFO from active matching lots for every `[consumes]` ingredient on each planned meal's start date, removing depleted lots from future simulated stock.
+  - Updated `mealplan_missing.compute_missing_for_meals_pure()` and `get_missing_for_range()` to replay earlier planned meals' `[consumes]` deductions chronologically (including cross-month prior meals) so planning the same single-use item twice automatically flags the second meal as missing until replenished by a shopping trip.
+
+### Files Added / Modified
+- Added: `tests/test_consumes_markup.py`
+- Modified: `service/app/services/recipe_match.py`
+- Modified: `service/app/services/current_recipe.py`
+- Modified: `service/app/routers/current_recipe.py`
+- Modified: `service/app/routers/mealie.py`
+- Modified: `service/app/services/inventory_sim.py`
+- Modified: `service/app/services/mealplan_missing.py`
+- Modified: `service/app/templates/recipes.html`
+
+---
+
 ## 2026-11-30 — Date-Aware Visual Recipe Suggestions in Meal Plan Modal (`/ui/mealplan`)
 
 ### Summary

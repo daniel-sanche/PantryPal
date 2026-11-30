@@ -47,6 +47,7 @@ class Ingredient:
     quantity: float | None = None
     unit: str | None = None
     section: str | None = None
+    consumes: bool = False
 
 
 @dataclass
@@ -96,7 +97,8 @@ def _from_stored(data: dict) -> ActiveRecipe:
         Ingredient(name=str(i.get("name", "")), quantity=i.get("quantity"),
                    unit=i.get("unit"),
                    section=(str(i.get("section")).strip() or None)
-                   if i.get("section") else None)
+                   if i.get("section") else None,
+                   consumes=bool(i.get("consumes")))
         for i in (data.get("ingredients") or []) if isinstance(i, dict)
     ]
     return ActiveRecipe(
@@ -200,15 +202,23 @@ def _to_float(value) -> float | None:
 
 def _normalize_ingredient(raw) -> Ingredient:
     """Accept a dict {name, quantity, unit} or a bare string and return an
-    Ingredient. Unknown keys are ignored."""
+    Ingredient. Detects and strips inline ``[consumes]`` markup."""
+    from . import recipe_match
+
     if isinstance(raw, str):
-        return Ingredient(name=raw.strip())
-    name = str(raw.get("name", "")).strip()
+        consumes = recipe_match.is_consumed_ingredient(raw)
+        return Ingredient(
+            name=recipe_match.strip_consumes_marker(raw).strip(),
+            consumes=consumes,
+        )
+    raw_name = str(raw.get("name", "")).strip()
+    consumes = recipe_match.is_consumed_ingredient(raw_name, raw)
     return Ingredient(
-        name=name,
+        name=recipe_match.strip_consumes_marker(raw_name).strip(),
         quantity=_to_float(raw.get("quantity")),
         unit=(str(raw.get("unit")).strip() or None) if raw.get("unit") else None,
         section=(str(raw.get("section")).strip() or None) if raw.get("section") else None,
+        consumes=consumes,
     )
 
 
@@ -295,21 +305,30 @@ def clear_active() -> None:
 
 
 def _mealie_ingredient(raw: dict) -> dict:
-    """Map one Mealie recipeIngredient entry to the {name, quantity, unit} shape.
+    """Map one Mealie recipeIngredient entry to the {name, quantity, unit, consumes} shape.
 
     A structured entry has food.name plus quantity and unit.name. An
     unstructured one only carries a free-text note/display, which becomes the
     whole name with no quantity."""
+    from . import recipe_match
+
     food = raw.get("food") or {}
     unit = raw.get("unit") or {}
-    name = str(food.get("name") or "").strip()
+    raw_full = " ".join(
+        str(x or "") for x in (raw.get("display"), raw.get("note"), food.get("name"))
+    )
+    consumes = recipe_match.is_consumed_ingredient(raw_full, raw)
+    name = recipe_match.strip_consumes_marker(str(food.get("name") or "")).strip()
     if not name:
-        name = str(raw.get("note") or raw.get("display") or "").strip()
-        return {"name": name}
+        name = recipe_match.strip_consumes_marker(
+            str(raw.get("note") or raw.get("display") or "")
+        ).strip()
+        return {"name": name, "consumes": consumes}
     return {
         "name": name,
         "quantity": raw.get("quantity"),
         "unit": (str(unit.get("name")).strip() or None) if unit.get("name") else None,
+        "consumes": consumes,
     }
 
 

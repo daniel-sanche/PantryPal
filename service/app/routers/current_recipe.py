@@ -88,6 +88,7 @@ class IngredientIn(BaseModel):
     name: str
     quantity: float | None = None
     unit: str | None = None
+    consumes: bool = False
 
 
 class RecipeIn(BaseModel):
@@ -233,28 +234,57 @@ _LEFTOVER_DEFAULT_DAYS = 4
 
 async def _consume_active_recipe(recipe: dict) -> list[str]:
     """Consume one unit of each Grocy stock item matching an active-recipe
-    ingredient. Best-effort and pure of HTTP failures: returns the names
-    consumed, or [] when Grocy is unreachable."""
+    ingredient explicitly marked with ``[consumes]`` (``consumes=True``).
+    Best-effort and pure of HTTP failures: returns the names consumed, or []."""
     from ..services.grocy import GrocyClient
-    from ..services.recipe_match import _tokens
+    from ..services.recipe_match import (
+        _food_key,
+        _ingredient_keys,
+        _owns,
+        _tokens,
+        is_consumed_ingredient,
+    )
+
+    marked = [
+        ing
+        for ing in (recipe.get("ingredients") or [])
+        if is_consumed_ingredient(str(ing.get("name") or ""), ing)
+    ]
+    if not marked:
+        return []
+
     try:
         stock = await GrocyClient().get_full_stock()
     except Exception:
         return []
     # A product kept in several places has one row per place; the consume is
     # product-wide, so cap it at the product's total, not one place's share.
-    inv = [{"product_id": s["product_id"], "name": s["name"],
+    inv = [
+        {
+            "product_id": s["product_id"],
+            "name": s["name"],
             "amount": s.get("product_amount", s["amount"]),
-            "tokens": _tokens(s["name"])}
-           for s in stock if s.get("product_id") and _tokens(s["name"])]
+            "key": _food_key(s["name"]),
+            "tokens": _tokens(s["name"]),
+        }
+        for s in stock
+        if s.get("product_id") and _tokens(s["name"])
+    ]
     consumed: list[str] = []
     seen: set[int] = set()
     grocy = GrocyClient()
-    for ing in recipe.get("ingredients") or []:
-        toks = _tokens(str(ing.get("name") or ""))
-        if not toks:
+    for ing in marked:
+        name = str(ing.get("name") or "").strip()
+        ing_keys = _ingredient_keys(name)
+        toks = _tokens(name)
+        if not ing_keys and not toks:
             continue
-        hit = next((s for s in inv if toks & s["tokens"]), None)
+        hit = next(
+            (s for s in inv if ing_keys and s["key"] and _owns(ing_keys, s["key"])),
+            None,
+        )
+        if hit is None and toks:
+            hit = next((s for s in inv if toks & s["tokens"]), None)
         if not hit or hit["product_id"] in seen:
             continue
         seen.add(hit["product_id"])

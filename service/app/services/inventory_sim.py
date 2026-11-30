@@ -66,6 +66,24 @@ def compute_urgency(days_remaining: int | None, best_before_date: str | None) ->
     return "ok"
 
 
+def extract_consumed_ingredients(recipe: dict | None) -> list[str]:
+    """Return cleaned ingredient texts marked ``[consumes]`` on ``recipe``. Pure."""
+    from . import recipe_match
+
+    if not isinstance(recipe, dict):
+        return []
+    out: list[str] = []
+    for ing in recipe.get("recipeIngredient") or []:
+        raw = recipe_match._ingredient_text(ing).strip()
+        if not raw:
+            continue
+        if recipe_match.is_consumed_ingredient(raw, ing):
+            cleaned = recipe_match.strip_consumes_marker(raw)
+            if cleaned:
+                out.append(cleaned)
+    return out
+
+
 def simulate_inventory_pure(
     *,
     today: date,
@@ -78,6 +96,7 @@ def simulate_inventory_pure(
     item_resolver: Callable[[str, int | None, date], dict],
     interval_days_fn: Callable[[int, str], int],
     valid_buckets: set[str] | None = None,
+    planned_meals: list[dict] | None = None,
 ) -> dict:
     """Pure chronological simulation from ``today`` through ``target_date``.
 
@@ -163,6 +182,16 @@ def simulate_inventory_pure(
         events.append((td, 1, seq, "trip", trip))
         seq += 1
 
+    for meal in planned_meals or []:
+        md = _parse_iso(meal.get("date"))
+        if md is None or md < today or md > sim_target:
+            continue
+        c_ings = meal.get("consumed_ingredients") or []
+        if not c_ings:
+            continue
+        events.append((md, 2, seq, "meal", meal))
+        seq += 1
+
     events.sort(key=lambda ev: (ev[0], ev[1], ev[2]))
 
     # 3. Initial lots copied from current stock
@@ -175,6 +204,7 @@ def simulate_inventory_pure(
         all_lots.append(lot)
 
     trips_applied: list[dict] = []
+    meals_consumed: list[dict] = []
     synth_seq = 0
 
     # 4. Replay events chronologically
@@ -246,12 +276,87 @@ def simulate_inventory_pure(
                 "items_added": len(bought),
                 "automation_items": auto_count,
             })
+        elif kind == "meal":
+            from . import recipe_match
 
-    # 5. Evaluate every lot against sim_target (split active vs expired-before-target)
+            ev_iso = ev_date.isoformat()
+            used_names: list[str] = []
+            for ing_text in payload.get("consumed_ingredients") or []:
+                ing_keys = recipe_match._ingredient_keys(ing_text)
+                if not ing_keys:
+                    continue
+                candidates = []
+                for idx_lot, lot in enumerate(all_lots):
+                    try:
+                        amt = float(lot.get("amount") or 0.0)
+                    except (TypeError, ValueError):
+                        amt = 0.0
+                    if amt <= 1e-9:
+                        continue
+                    bbd = lot.get("best_before_date")
+                    if bbd and bbd != NEVER_EXPIRES and str(bbd) < ev_iso:
+                        continue
+                    lkey = recipe_match._food_key(str(lot.get("name") or ""))
+                    if not lkey or not recipe_match._owns(ing_keys, lkey):
+                        continue
+                    sort_bbd = "9999-99-99" if (not bbd or bbd == NEVER_EXPIRES) else str(bbd)
+                    candidates.append((sort_bbd, idx_lot, lot))
+                if not candidates:
+                    continue
+                candidates.sort(key=lambda x: (x[0], x[1]))
+                need = 1.0
+                touched_pids: set[int] = set()
+                first_name = str(candidates[0][2].get("name") or ing_text)
+                for _sbbd, _idx, lot in candidates:
+                    if need <= 1e-9:
+                        break
+                    amt = float(lot.get("amount") or 0.0)
+                    take = min(need, amt)
+                    lot["amount"] = round(amt - take, 4)
+                    need -= take
+                    pid = lot.get("product_id")
+                    if pid is not None:
+                        try:
+                            touched_pids.add(int(pid))
+                        except (TypeError, ValueError):
+                            pass
+                    else:
+                        lot["product_amount"] = lot["amount"]
+                # Keep product_amount synchronized across remaining lots of touched products
+                for pid in touched_pids:
+                    total_amt = round(
+                        sum(
+                            float(l.get("amount") or 0.0)
+                            for l in all_lots
+                            if l.get("product_id") is not None
+                            and int(l["product_id"]) == pid
+                            and float(l.get("amount") or 0.0) > 1e-9
+                        ),
+                        4,
+                    )
+                    for l in all_lots:
+                        if l.get("product_id") is not None and int(l["product_id"]) == pid:
+                            l["product_amount"] = total_amt
+                used_names.append(first_name)
+
+            if used_names:
+                meals_consumed.append({
+                    "id": payload.get("id"),
+                    "date": ev_iso,
+                    "title": payload.get("title") or "",
+                    "items_consumed": used_names,
+                })
+
+    # 5. Evaluate every remaining lot against sim_target (split active vs expired-before-target)
     active_items: list[dict] = []
     expired_items: list[dict] = []
 
     for lot in all_lots:
+        try:
+            if float(lot.get("amount") or 0.0) <= 1e-9:
+                continue
+        except (TypeError, ValueError):
+            pass
         bbd = lot.get("best_before_date")
         if bbd == NEVER_EXPIRES or not bbd:
             lot["days_remaining"] = None
@@ -306,6 +411,7 @@ def simulate_inventory_pure(
         "items": active_items,
         "expired_items": expired_items,
         "trips_applied": trips_applied,
+        "meals_consumed": meals_consumed,
         "virtual_lists": virtual_lists_wire,
         "summary": {
             "total": len(active_items),
@@ -315,6 +421,7 @@ def simulate_inventory_pure(
             "expired_by_date": len(expired_items),
             "expiring_soon": expiring_soon,
             "unbought_list_count": unbought_list_count,
+            "meals_consumed": len(meals_consumed),
         },
     }
 
@@ -329,7 +436,7 @@ async def simulate_inventory(
     from ..models.db_models import ExpiryDefault
     from ..models.food import FoodCategory, FoodItem, StorageType
     from ..storage_categories import category_keys, classify_location
-    from . import shopping_automations, shopping_source, shopping_trips
+    from . import meal_plan, recipe_store, shopping_automations, shopping_source, shopping_trips
     from .defaults import apply_defaults, pattern_matches
     from .grocy import GrocyClient
 
@@ -375,6 +482,33 @@ async def simulate_inventory(
     trips = await run_in_threadpool(
         shopping_trips.list_trips, db, today_d.isoformat(), target_d.isoformat()
     )
+
+    def _load_planned_meals() -> list[dict]:
+        today_s = today_d.isoformat()
+        target_s = target_d.isoformat()
+        rows = meal_plan.list_range(db, today_s, target_s)
+        rec_cache: dict[str, list[str]] = {}
+        out: list[dict] = []
+        for m in rows:
+            mdate = str(m.get("date") or "")
+            slug = m.get("recipe_slug")
+            if not slug or not (today_s <= mdate <= target_s):
+                continue
+            if slug not in rec_cache:
+                det = recipe_store.detail(db, slug)
+                rec_cache[slug] = extract_consumed_ingredients(det)
+            c_ings = rec_cache[slug]
+            if c_ings:
+                out.append({
+                    "id": m.get("id"),
+                    "date": mdate,
+                    "title": m.get("title") or "",
+                    "recipe_slug": slug,
+                    "consumed_ingredients": c_ings,
+                })
+        return out
+
+    planned_meals = await run_in_threadpool(_load_planned_meals)
 
     by_id: dict[int, dict] = {}
     by_name: dict[str, dict] = {}
@@ -517,6 +651,7 @@ async def simulate_inventory(
             item_resolver=_resolve_item,
             interval_days_fn=shopping_automations.interval_days,
             valid_buckets=valid_buckets,
+            planned_meals=planned_meals,
         )
         result["_product_groups"] = g.dashboard_product_groups()
         return result

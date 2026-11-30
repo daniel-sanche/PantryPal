@@ -2487,28 +2487,61 @@ async def cooked_recipe(payload: CookedPayload, db: Session = Depends(get_db)):
         lambda: cook_counts.record_cook(db, "mealie", slug=payload.slug,
                                         title=recipe.get("name")))
 
+    from ..services.recipe_match import (
+        _food_key,
+        _ingredient_keys,
+        _ingredient_text,
+        _owns,
+        _tokens,
+        is_consumed_ingredient,
+    )
+
+    marked = [
+        (ing, _ingredient_text(ing).strip())
+        for ing in (recipe.get("recipeIngredient") or [])
+        if is_consumed_ingredient(_ingredient_text(ing).strip(), ing)
+    ]
+    if not marked:
+        return {
+            "ok": True,
+            "consumed": [],
+            "failed": [],
+            "message": "Marked cooked (no ingredients tagged [consumes]).",
+        }
+
     grocy = GrocyClient()
     try:
         stock = await grocy.get_full_stock()
     except Exception as e:
         raise HTTPException(502, f"Could not read Grocy stock: {e}")
 
-    from ..services.recipe_match import _tokens, _ingredient_text
     # One row per place a product is kept; the consume is product-wide, so
     # cap it at the product's total.
-    inv = [{"product_id": s["product_id"], "name": s["name"],
+    inv = [
+        {
+            "product_id": s["product_id"],
+            "name": s["name"],
             "amount": s.get("product_amount", s["amount"]),
-            "tokens": _tokens(s["name"])}
-           for s in stock if s.get("product_id") and _tokens(s["name"])]
+            "key": _food_key(s["name"]),
+            "tokens": _tokens(s["name"]),
+        }
+        for s in stock
+        if s.get("product_id") and _tokens(s["name"])
+    ]
 
     consumed, failed = [], []
     seen: set[int] = set()
-    for ing in recipe.get("recipeIngredient") or []:
-        text = _ingredient_text(ing).strip()
+    for _ing, text in marked:
+        ing_keys = _ingredient_keys(text)
         toks = _tokens(text)
-        if not toks:
+        if not ing_keys and not toks:
             continue
-        hit = next((s for s in inv if toks & s["tokens"]), None)
+        hit = next(
+            (s for s in inv if ing_keys and s["key"] and _owns(ing_keys, s["key"])),
+            None,
+        )
+        if hit is None and toks:
+            hit = next((s for s in inv if toks & s["tokens"]), None)
         if not hit or hit["product_id"] in seen:
             continue
         seen.add(hit["product_id"])
