@@ -35,8 +35,9 @@ Built a discrete-event chronological inventory simulator (`GET /inventory/simula
 Added **Shopping Trips** directly on the Monthly Meal Plan calendar (`/ui/mealplan`). You can schedule a trip for any store on any date (via the **Shopping trip** button or by tapping any calendar date and switching to **Shopping trip**), drag trips between dates, and click a trip to interact with a live embedded view of that store's current shopping list plus any enabled Shopping Automations that will become due on or before the trip date.
 
 ### What Changed
-- **Data Model & Service (`service/app/models/db_models.py`, `service/app/services/shopping_trips.py`)**:
-  - Added the `shopping_trips` SQLite table (`date`, `list_id`, `store_name`, `notes`).
+- **Data Model & Service (`service/app/models/db_models.py`, `service/app/database.py`, `service/app/services/shopping_trips.py`)**:
+  - Added the `shopping_trips` SQLite table (`date`, `list_id`, `store_name`, `notes`, `repeat_interval`, `repeat_unit`, `series_id`, `occurrence_date`, `cancelled`, with `_SCHEMA_BACKFILL` migration in `database.py`).
+  - Added recurring series expansion (`Every <Weekday>`, `Every N weeks on <Weekday>`, `Every N days`) with single-occurrence drag/store overrides, single-occurrence skip/cancel, reset-to-scheduled-day, and full series edit/delete — flowing automatically into `inventory_sim.py` Look Ahead simulations across multi-month horizons.
   - Added `projected_automations_for_date()`, `get_trips_for_range()`, and `get_trip_preview()` to combine live Grocy items for the target store with upcoming enabled `ShoppingAutomation` rules due `<= trip_date` (deduplicated against items already on the list).
 - **API & Routes (`service/app/routers/mealie.py`, `service/app/routers/ui.py`, `tests/data/route_families.json`)**:
   - Added `GET /mealie/mealplan/shopping-trips`, `GET /mealie/mealplan/shopping-trips/preview`, `POST /mealie/mealplan/shopping-trips`, `PUT /mealie/mealplan/shopping-trips/{trip_id}`, and `DELETE /mealie/mealplan/shopping-trips/{trip_id}`.

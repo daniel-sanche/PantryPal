@@ -353,6 +353,15 @@ _COLUMN_ADDITIONS: dict[str, list[tuple[str, str]]] = {
     "recipe_ingredients": [("section", "VARCHAR")],
     # Pantry Pal: multi-day meal plan spans (NULL reads as 1 day).
     "meal_plan_entries": [("span_days", "INTEGER")],
+    # Pantry Pal: repeating shopping trips & per-occurrence overrides.
+    "shopping_trips": [
+        ("repeat_interval", "INTEGER"),
+        ("repeat_unit", "VARCHAR"),
+        ("repeat_until", "VARCHAR"),
+        ("series_id", "INTEGER"),
+        ("occurrence_date", "VARCHAR"),
+        ("cancelled", "INTEGER"),
+    ],
     # 0.21: what a satellite reports on its config pull (relay caps, client,
     # the observed and reported addresses, release-key fingerprint). NULL on
     # existing rows reads as "not reported"; an older server ignores them.

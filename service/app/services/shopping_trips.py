@@ -1,25 +1,33 @@
 """Scheduled shopping trips on the Monthly Meal Plan calendar (Pantry Pal).
 
 A shopping trip pins a store shopping list (Grocy ``shopping_lists`` ID) to a
-calendar date. Opening a trip renders an embedded live view of that store's
-current shopping list PLUS any enabled Shopping Automations that will become
-due on or before the trip date (skipping items already on the list).
+calendar date, and can optionally repeat every N weeks (anchored to a weekday,
+e.g. "Every Saturday" or "Every 2 weeks on Saturday") or every N days.
+
+Individual occurrences of a repeating series can be dragged to a different date,
+switched to a different store, or skipped without modifying the underlying
+series — stored as lightweight override rows referencing ``series_id`` and
+``occurrence_date``.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from ..models.db_models import ShoppingTrip
 
+_WEEKDAY_NAMES = (
+    "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+)
+
 
 def _parse_iso(s: str | None) -> date | None:
     if not s:
         return None
     try:
-        return date.fromisoformat(str(s).strip())
+        return date.fromisoformat(str(s).strip()[:10])
     except ValueError:
         return None
 
@@ -31,24 +39,175 @@ def _format_display(name: str, quantity: float) -> str:
     return name
 
 
-def trip_wire(row: ShoppingTrip) -> dict:
+def normalize_repeat(interval, unit: str | None) -> tuple[int, str]:
+    """Normalize (repeat_interval, repeat_unit). ``0`` means does not repeat."""
+    try:
+        n = int(interval or 0)
+    except (TypeError, ValueError):
+        n = 0
+    u = str(unit or "weeks").strip().lower()
+    if n <= 0:
+        return 0, "weeks"
+    if u in ("day", "days", "d"):
+        return max(1, min(365, n)), "days"
+    return max(1, min(52, n)), "weeks"
+
+
+def repeat_step_days(interval: int, unit: str) -> int:
+    n, u = normalize_repeat(interval, unit)
+    if n <= 0:
+        return 0
+    return n * 7 if u == "weeks" else n
+
+
+def format_repeat_label(anchor_date: str | date | None, interval: int, unit: str) -> str:
+    """Human-friendly weekday-aware recurrence label, e.g. 'Every Saturday' or
+    'Every 2 weeks on Saturday'. Pure."""
+    n, u = normalize_repeat(interval, unit)
+    if n <= 0:
+        return "Does not repeat"
+    if u == "days":
+        return "Every day" if n == 1 else f"Every {n} days"
+    d = anchor_date if isinstance(anchor_date, date) else _parse_iso(anchor_date)
+    if d is None:
+        return "Every week" if n == 1 else f"Every {n} weeks"
+    wd = _WEEKDAY_NAMES[d.weekday()]
+    return f"Every {wd}" if n == 1 else f"Every {n} weeks on {wd}"
+
+
+def trip_wire(
+    row: ShoppingTrip,
+    *,
+    master: ShoppingTrip | None = None,
+    occurrence_date: str | None = None,
+) -> dict:
+    """Serialize a standalone trip, a virtual recurring occurrence, or an override."""
+    if master is not None:
+        # Override row belonging to ``master``
+        rep_n, rep_u = normalize_repeat(master.repeat_interval, master.repeat_unit)
+        occ = occurrence_date or row.occurrence_date or row.date
+        is_override = (row.date != occ) or (str(row.list_id) != str(master.list_id))
+        return {
+            "id": row.id,
+            "instance_key": f"r:{master.id}:{occ}",
+            "date": row.date or "",
+            "list_id": str(row.list_id or ""),
+            "store_name": row.store_name or master.store_name or "",
+            "notes": row.notes or "",
+            "repeat_interval": rep_n,
+            "repeat_unit": rep_u,
+            "series_id": master.id,
+            "series_anchor_date": master.date or "",
+            "occurrence_date": occ,
+            "is_recurring": True,
+            "is_override": is_override,
+            "repeat_label": format_repeat_label(master.date, rep_n, rep_u),
+        }
+
+    rep_n, rep_u = normalize_repeat(row.repeat_interval, row.repeat_unit)
+    is_rec = rep_n > 0
+    occ = occurrence_date if is_rec else None
+    eff_date = occ or row.date or ""
     return {
         "id": row.id,
-        "date": row.date or "",
+        "instance_key": f"r:{row.id}:{eff_date}" if is_rec else f"s:{row.id}",
+        "date": eff_date,
         "list_id": str(row.list_id or ""),
         "store_name": row.store_name or "",
         "notes": row.notes or "",
+        "repeat_interval": rep_n,
+        "repeat_unit": rep_u,
+        "series_id": row.id if is_rec else None,
+        "series_anchor_date": row.date if is_rec else None,
+        "occurrence_date": eff_date if is_rec else None,
+        "is_recurring": is_rec,
+        "is_override": False,
+        "repeat_label": format_repeat_label(row.date, rep_n, rep_u),
     }
 
 
 def list_trips(db: Session, start: str, end: str) -> list[dict]:
-    rows = (
+    """Return all shopping trips (standalone + expanded recurring occurrences +
+    single-occurrence overrides, minus cancelled occurrences) falling in [start, end]."""
+    start_d = _parse_iso(start)
+    end_d = _parse_iso(end)
+    if start_d is None or end_d is None or end_d < start_d:
+        return []
+
+    masters = (
         db.query(ShoppingTrip)
-        .filter(ShoppingTrip.date >= start, ShoppingTrip.date <= end)
+        .filter(ShoppingTrip.series_id.is_(None), ShoppingTrip.date <= end_d.isoformat())
         .order_by(ShoppingTrip.date, ShoppingTrip.id)
         .all()
     )
-    return [trip_wire(r) for r in rows]
+    if not masters:
+        return []
+
+    rec_ids = [m.id for m in masters if normalize_repeat(m.repeat_interval, m.repeat_unit)[0] > 0]
+    exceptions_by_key: dict[tuple[int, str], ShoppingTrip] = {}
+    if rec_ids:
+        ex_rows = (
+            db.query(ShoppingTrip)
+            .filter(ShoppingTrip.series_id.in_(rec_ids))
+            .all()
+        )
+        for ex in ex_rows:
+            if ex.series_id is not None and ex.occurrence_date:
+                exceptions_by_key[(int(ex.series_id), str(ex.occurrence_date))] = ex
+
+    out: list[dict] = []
+    # Buffer allows an occurrence originally up to 45 days outside [start, end]
+    # that was dragged into [start, end] to be picked up cleanly.
+    buf = timedelta(days=45)
+    window_start = start_d - buf
+    window_end = end_d + buf
+
+    for m in masters:
+        m_date = _parse_iso(m.date)
+        if m_date is None:
+            continue
+        rep_n, rep_u = normalize_repeat(m.repeat_interval, m.repeat_unit)
+        if rep_n <= 0:
+            if start_d <= m_date <= end_d:
+                out.append(trip_wire(m))
+            continue
+
+        step = repeat_step_days(rep_n, rep_u)
+        until_d = _parse_iso(getattr(m, "repeat_until", None))
+        eff_window_end = min(window_end, until_d) if until_d is not None else window_end
+        if m_date < window_start:
+            skip_steps = ((window_start - m_date).days + step - 1) // step
+            cur = m_date + timedelta(days=skip_steps * step)
+        else:
+            cur = m_date
+
+        seen_occs: set[str] = set()
+        while cur <= eff_window_end:
+            occ_iso = cur.isoformat()
+            seen_occs.add(occ_iso)
+            ex = exceptions_by_key.get((m.id, occ_iso))
+            if ex is not None:
+                if not int(ex.cancelled or 0):
+                    ex_d = _parse_iso(ex.date)
+                    if ex_d is not None and start_d <= ex_d <= end_d:
+                        out.append(trip_wire(ex, master=m, occurrence_date=occ_iso))
+            elif start_d <= cur <= end_d:
+                out.append(trip_wire(m, occurrence_date=occ_iso))
+            cur = cur + timedelta(days=step)
+
+        # Also catch any override dragged >45 days away that landed in [start_d, end_d]
+        for (sid, occ_iso), ex in exceptions_by_key.items():
+            if sid != m.id or occ_iso in seen_occs or int(ex.cancelled or 0):
+                continue
+            occ_d = _parse_iso(occ_iso)
+            if until_d is not None and occ_d is not None and occ_d > until_d:
+                continue
+            ex_d = _parse_iso(ex.date)
+            if ex_d is not None and start_d <= ex_d <= end_d:
+                out.append(trip_wire(ex, master=m, occurrence_date=occ_iso))
+
+    out.sort(key=lambda t: (t["date"], t.get("series_id") or t["id"], t.get("occurrence_date") or ""))
+    return out
 
 
 def create_trip(
@@ -58,6 +217,8 @@ def create_trip(
     list_id: str,
     store_name: str = "",
     notes: str = "",
+    repeat_interval: int = 0,
+    repeat_unit: str = "weeks",
 ) -> dict:
     parsed = _parse_iso(trip_date)
     if parsed is None:
@@ -65,16 +226,31 @@ def create_trip(
     lid = str(list_id or "").strip()
     if not lid:
         raise ValueError("Store list is required.")
+    rep_n, rep_u = normalize_repeat(repeat_interval, repeat_unit)
     row = ShoppingTrip(
         date=parsed.isoformat(),
         list_id=lid,
         store_name=(store_name or "").strip(),
         notes=(notes or "").strip(),
+        repeat_interval=rep_n,
+        repeat_unit=rep_u,
+        series_id=None,
+        occurrence_date=None,
+        cancelled=0,
     )
     db.add(row)
     db.commit()
     db.refresh(row)
     return trip_wire(row)
+
+
+def _find_master(db: Session, trip_id: int) -> ShoppingTrip | None:
+    row = db.query(ShoppingTrip).filter(ShoppingTrip.id == int(trip_id)).one_or_none()
+    if row is None:
+        return None
+    if row.series_id is not None:
+        return db.query(ShoppingTrip).filter(ShoppingTrip.id == int(row.series_id)).one_or_none()
+    return row
 
 
 def update_trip(
@@ -85,34 +261,238 @@ def update_trip(
     list_id: str | None = None,
     store_name: str | None = None,
     notes: str | None = None,
+    repeat_interval: int | None = None,
+    repeat_unit: str | None = None,
+    occurrence_date: str | None = None,
+    scope: str = "single",
+    reset_override: bool = False,
 ) -> dict | None:
+    """Update a standalone trip, a single occurrence of a repeating series, or the entire series."""
     row = db.query(ShoppingTrip).filter(ShoppingTrip.id == int(trip_id)).one_or_none()
     if row is None:
         return None
+
+    master = _find_master(db, trip_id)
+    if master is None:
+        return None
+
+    master_rep_n, master_rep_u = normalize_repeat(master.repeat_interval, master.repeat_unit)
+    is_series = master_rep_n > 0
+
+    # Resetting a moved/overridden occurrence back to its original series schedule
+    if reset_override and is_series:
+        occ = occurrence_date or row.occurrence_date
+        if occ:
+            ex = (
+                db.query(ShoppingTrip)
+                .filter(ShoppingTrip.series_id == master.id, ShoppingTrip.occurrence_date == occ)
+                .one_or_none()
+            )
+            if ex is not None:
+                db.delete(ex)
+                db.commit()
+            return trip_wire(master, occurrence_date=occ)
+
+    # Single-occurrence override on a repeating series (keeps the rest of the series untouched)
+    if is_series and scope == "single" and (occurrence_date or row.series_id is not None):
+        occ = str(occurrence_date or row.occurrence_date or "").strip()
+        if _parse_iso(occ) is None:
+            raise ValueError("Invalid occurrence_date; expected YYYY-MM-DD.")
+        ex = (
+            db.query(ShoppingTrip)
+            .filter(ShoppingTrip.series_id == master.id, ShoppingTrip.occurrence_date == occ)
+            .one_or_none()
+        )
+        new_date = ex.date if ex is not None else occ
+        if trip_date is not None:
+            parsed = _parse_iso(trip_date)
+            if parsed is None:
+                raise ValueError("Invalid date; expected YYYY-MM-DD.")
+            new_date = parsed.isoformat()
+        new_lid = (str(list_id).strip() if list_id is not None else (ex.list_id if ex is not None else master.list_id))
+        if not new_lid:
+            raise ValueError("Store list is required.")
+        new_store = (
+            store_name.strip()
+            if store_name is not None
+            else (ex.store_name if ex is not None else master.store_name)
+        )
+        new_notes = notes.strip() if notes is not None else (ex.notes if ex is not None else master.notes)
+
+        # If the edit puts the occurrence right back on the master's date & store, remove the override row!
+        if new_date == occ and str(new_lid) == str(master.list_id) and not new_notes:
+            if ex is not None:
+                db.delete(ex)
+                db.commit()
+            return trip_wire(master, occurrence_date=occ)
+
+        if ex is None:
+            ex = ShoppingTrip(
+                date=new_date,
+                list_id=new_lid,
+                store_name=new_store or "",
+                notes=new_notes or "",
+                repeat_interval=0,
+                repeat_unit="weeks",
+                series_id=master.id,
+                occurrence_date=occ,
+                cancelled=0,
+            )
+            db.add(ex)
+        else:
+            ex.date = new_date
+            ex.list_id = new_lid
+            ex.store_name = new_store or ""
+            ex.notes = new_notes or ""
+            ex.cancelled = 0
+        db.commit()
+        db.refresh(ex)
+        return trip_wire(ex, master=master, occurrence_date=occ)
+
+    # Editing "this & following" on a later occurrence of a repeating series:
+    # cap the old series before ``occurrence_date`` so past/earlier trips stay
+    # completely intact, and create a new trip/series from this occurrence onward!
+    if is_series and scope in ("following", "series") and occurrence_date:
+        occ_d = _parse_iso(occurrence_date)
+        master_d = _parse_iso(master.date)
+        if occ_d is not None and master_d is not None and occ_d > master_d:
+            # Preserve all occurrences strictly before occ_d
+            prev_end = (occ_d - timedelta(days=1)).isoformat()
+            master.repeat_until = prev_end
+            (
+                db.query(ShoppingTrip)
+                .filter(
+                    ShoppingTrip.series_id == master.id,
+                    ShoppingTrip.occurrence_date >= occ_d.isoformat(),
+                )
+                .delete(synchronize_session=False)
+            )
+            new_date = occ_d.isoformat()
+            if trip_date is not None:
+                parsed = _parse_iso(trip_date)
+                if parsed is None:
+                    raise ValueError("Invalid date; expected YYYY-MM-DD.")
+                new_date = parsed.isoformat()
+            new_lid = str(list_id).strip() if list_id is not None else str(master.list_id)
+            if not new_lid:
+                raise ValueError("Store list is required.")
+            new_store = store_name.strip() if store_name is not None else (master.store_name or "")
+            new_notes = notes.strip() if notes is not None else (master.notes or "")
+            new_n, new_u = normalize_repeat(
+                repeat_interval if repeat_interval is not None else master_rep_n,
+                repeat_unit if repeat_unit is not None else master_rep_u,
+            )
+            new_row = ShoppingTrip(
+                date=new_date,
+                list_id=new_lid,
+                store_name=new_store,
+                notes=new_notes,
+                repeat_interval=new_n,
+                repeat_unit=new_u,
+                repeat_until=None,
+                series_id=None,
+                occurrence_date=None,
+                cancelled=0,
+            )
+            db.add(new_row)
+            db.commit()
+            db.refresh(new_row)
+            return trip_wire(new_row)
+
+    # Otherwise: update the standalone trip OR the series master starting from its first date
     if trip_date is not None:
         parsed = _parse_iso(trip_date)
         if parsed is None:
             raise ValueError("Invalid date; expected YYYY-MM-DD.")
-        row.date = parsed.isoformat()
+        master.date = parsed.isoformat()
     if list_id is not None:
         lid = str(list_id).strip()
         if not lid:
             raise ValueError("Store list is required.")
-        row.list_id = lid
+        master.list_id = lid
     if store_name is not None:
-        row.store_name = store_name.strip()
+        master.store_name = store_name.strip()
     if notes is not None:
-        row.notes = notes.strip()
+        master.notes = notes.strip()
+    if repeat_interval is not None or repeat_unit is not None:
+        new_n, new_u = normalize_repeat(
+            repeat_interval if repeat_interval is not None else master_rep_n,
+            repeat_unit if repeat_unit is not None else master_rep_u,
+        )
+        master.repeat_interval = new_n
+        master.repeat_unit = new_u
+        if new_n == 0:
+            master.repeat_until = None
+            db.query(ShoppingTrip).filter(ShoppingTrip.series_id == master.id).delete()
     db.commit()
-    db.refresh(row)
-    return trip_wire(row)
+    db.refresh(master)
+    return trip_wire(master)
 
 
-def delete_trip(db: Session, trip_id: int) -> bool:
+def delete_trip(
+    db: Session,
+    trip_id: int,
+    *,
+    occurrence_date: str | None = None,
+    scope: str = "series",
+) -> bool:
+    """Delete a standalone trip, skip one occurrence (``scope='single'``),
+    stop a repeating series from ``occurrence_date`` forward (``scope='following'``),
+    or delete an entire series (``scope='series'``)."""
     row = db.query(ShoppingTrip).filter(ShoppingTrip.id == int(trip_id)).one_or_none()
     if row is None:
         return False
-    db.delete(row)
+
+    master = _find_master(db, trip_id)
+    if master is None:
+        return False
+
+    master_rep_n, _ = normalize_repeat(master.repeat_interval, master.repeat_unit)
+    if master_rep_n > 0 and scope == "single":
+        occ = str(occurrence_date or row.occurrence_date or "").strip()
+        if _parse_iso(occ) is None:
+            raise ValueError("Invalid occurrence_date; expected YYYY-MM-DD.")
+        ex = (
+            db.query(ShoppingTrip)
+            .filter(ShoppingTrip.series_id == master.id, ShoppingTrip.occurrence_date == occ)
+            .one_or_none()
+        )
+        if ex is None:
+            db.add(ShoppingTrip(
+                date=occ,
+                list_id=master.list_id,
+                store_name=master.store_name,
+                notes="",
+                repeat_interval=0,
+                repeat_unit="weeks",
+                series_id=master.id,
+                occurrence_date=occ,
+                cancelled=1,
+            ))
+        else:
+            ex.cancelled = 1
+        db.commit()
+        return True
+
+    if master_rep_n > 0 and scope == "following" and occurrence_date:
+        occ_d = _parse_iso(occurrence_date)
+        master_d = _parse_iso(master.date)
+        if occ_d is not None and master_d is not None and occ_d > master_d:
+            master.repeat_until = (occ_d - timedelta(days=1)).isoformat()
+            (
+                db.query(ShoppingTrip)
+                .filter(
+                    ShoppingTrip.series_id == master.id,
+                    ShoppingTrip.occurrence_date >= occ_d.isoformat(),
+                )
+                .delete(synchronize_session=False)
+            )
+            db.commit()
+            return True
+
+    # Delete the master row AND any override rows referencing it
+    db.query(ShoppingTrip).filter(ShoppingTrip.series_id == master.id).delete()
+    db.delete(master)
     db.commit()
     return True
 

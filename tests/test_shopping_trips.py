@@ -172,3 +172,112 @@ def test_mealplan_shopping_trips_crud_preview_and_calendar_ui(monkeypatch, tmp_p
             db.commit()
     finally:
         os.chdir(cwd)
+
+
+def test_repeating_shopping_trips_overrides_skip_reset_and_labels(monkeypatch, tmp_path):
+    assert st.format_repeat_label("2026-12-05", 1, "weeks") == "Every Saturday"
+    assert st.format_repeat_label("2026-12-05", 2, "weeks") == "Every 2 weeks on Saturday"
+    assert st.format_repeat_label("2026-12-05", 10, "days") == "Every 10 days"
+    assert st.format_repeat_label("2026-12-05", 0, "weeks") == "Does not repeat"
+
+    cwd = os.getcwd()
+    os.chdir(SERVICE)
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(settings, "auth_required", False, raising=False)
+    monkeypatch.setattr(settings, "shopping_backend", "grocy", raising=False)
+    monkeypatch.setattr(settings, "recipes_backend", "native", raising=False)
+
+    from fastapi.testclient import TestClient
+    from app.database import SessionLocal
+    from app.main import app
+    from app.models.db_models import ShoppingTrip
+    from app.services import grocy as grocy_mod
+
+    fake_lists = [{"id": 1, "name": "Fred Meyer"}, {"id": 2, "name": "Costco"}]
+
+    try:
+        client = TestClient(app)
+        with SessionLocal() as db:
+            db.query(ShoppingTrip).delete()
+            db.commit()
+
+        with patch.object(type(settings), "is_configured", lambda self: True), \
+             patch.object(grocy_mod.GrocyClient, "ensure_shopping_list", AsyncMock(return_value=1)), \
+             patch.object(grocy_mod.GrocyClient, "get_shopping_lists", AsyncMock(return_value=fake_lists)), \
+             patch.object(grocy_mod.GrocyClient, "get_all_shopping_items", AsyncMock(return_value=[])):
+
+            # 1. Create a weekly Saturday trip starting Dec 5, 2026
+            cr = client.post("/mealie/mealplan/shopping-trips", json={
+                "date": "2026-12-05",
+                "list_id": "1",
+                "repeat_interval": 1,
+                "repeat_unit": "weeks",
+            })
+            assert cr.status_code == 200
+            master_id = cr.json()["trip"]["id"]
+            assert cr.json()["trip"]["repeat_label"] == "Every Saturday"
+
+            # 2. Range Dec 1..Dec 31 expands to all 4 Saturdays (5, 12, 19, 26)
+            rng = client.get("/mealie/mealplan/shopping-trips?start=2026-12-01&end=2026-12-31").json()["trips"]
+            assert [t["date"] for t in rng] == ["2026-12-05", "2026-12-12", "2026-12-19", "2026-12-26"]
+            assert all(t["repeat_label"] == "Every Saturday" for t in rng)
+
+            # 3. Drag ONLY Dec 12 (Sat) -> Dec 11 (Fri): other Saturdays stay on Saturday!
+            mv = client.put(f"/mealie/mealplan/shopping-trips/{master_id}", json={
+                "date": "2026-12-11",
+                "occurrence_date": "2026-12-12",
+                "scope": "single",
+            })
+            assert mv.status_code == 200
+            moved = mv.json()["trip"]
+            assert moved["date"] == "2026-12-11"
+            assert moved["occurrence_date"] == "2026-12-12"
+            assert moved["is_override"] is True
+            assert moved["repeat_label"] == "Every Saturday"  # still anchored to Saturday!
+
+            rng2 = client.get("/mealie/mealplan/shopping-trips?start=2026-12-01&end=2026-12-31").json()["trips"]
+            assert [t["date"] for t in rng2] == ["2026-12-05", "2026-12-11", "2026-12-19", "2026-12-26"]
+
+            # 4. Resetting the override snaps Dec 11 right back to Dec 12
+            rst = client.put(f"/mealie/mealplan/shopping-trips/{master_id}", json={
+                "occurrence_date": "2026-12-12",
+                "reset_override": True,
+            })
+            assert rst.status_code == 200
+            assert rst.json()["trip"]["date"] == "2026-12-12"
+            assert rst.json()["trip"]["is_override"] is False
+
+            # 5. Skip ONLY Dec 19 without breaking the series
+            sk = client.delete(f"/mealie/mealplan/shopping-trips/{master_id}?scope=single&occurrence_date=2026-12-19")
+            assert sk.status_code == 200
+            rng3 = client.get("/mealie/mealplan/shopping-trips?start=2026-12-01&end=2026-12-31").json()["trips"]
+            assert [t["date"] for t in rng3] == ["2026-12-05", "2026-12-12", "2026-12-26"]
+
+            # 5b. Turn off repeat on Dec 26 ("This & following") -> keeps Dec 5 & Dec 12 intact,
+            #     Dec 26 becomes standalone, and Jan 2+ stops repeating!
+            stop = client.put(f"/mealie/mealplan/shopping-trips/{master_id}", json={
+                "date": "2026-12-26",
+                "list_id": "1",
+                "repeat_interval": 0,
+                "repeat_unit": "weeks",
+                "occurrence_date": "2026-12-26",
+                "scope": "following",
+            })
+            assert stop.status_code == 200
+            standalone_id = stop.json()["trip"]["id"]
+            assert stop.json()["trip"]["is_recurring"] is False
+            rng4 = client.get("/mealie/mealplan/shopping-trips?start=2026-12-01&end=2027-01-15").json()["trips"]
+            assert [t["date"] for t in rng4] == ["2026-12-05", "2026-12-12", "2026-12-26"]
+
+            # 5c. Delete "this & following" on Dec 12 keeps Dec 5 intact and removes Dec 12!
+            df = client.delete(f"/mealie/mealplan/shopping-trips/{master_id}?scope=following&occurrence_date=2026-12-12")
+            assert df.status_code == 200
+            rng5 = client.get("/mealie/mealplan/shopping-trips?start=2026-12-01&end=2027-01-15").json()["trips"]
+            assert [t["date"] for t in rng5] == ["2026-12-05", "2026-12-26"]
+
+            # 6. Clean up remaining series + standalone trip
+            assert client.delete(f"/mealie/mealplan/shopping-trips/{master_id}?scope=series").status_code == 200
+            assert client.delete(f"/mealie/mealplan/shopping-trips/{standalone_id}").status_code == 200
+            assert client.get("/mealie/mealplan/shopping-trips?start=2026-12-01&end=2027-01-15").json()["trips"] == []
+    finally:
+        os.chdir(cwd)

@@ -377,7 +377,12 @@ class AutomatedShoppingEntry(Base):
 
 class ShoppingTrip(Base):
     """A planned shopping trip on the Meal Plan calendar targeting a specific
-    store shopping list on a specific date (Pantry Pal)."""
+    store shopping list on a specific date (Pantry Pal).
+
+    Supports optional recurrence (``repeat_interval`` > 0 with ``repeat_unit``
+    of 'weeks' or 'days') and per-occurrence overrides/cancellations where
+    ``series_id`` points to the master row and ``occurrence_date`` holds the
+    original scheduled date in that series."""
     __tablename__ = "shopping_trips"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -385,6 +390,12 @@ class ShoppingTrip(Base):
     list_id = Column(String, nullable=False, index=True)   # Grocy shopping_list id
     store_name = Column(String, nullable=False, default="")
     notes = Column(String, nullable=False, default="")
+    repeat_interval = Column(Integer, nullable=True, default=0)   # 0 = one-off, >=1 = repeating
+    repeat_unit = Column(String, nullable=True, default="weeks")  # weeks | days
+    repeat_until = Column(String, nullable=True)                  # inclusive end YYYY-MM-DD (optional)
+    series_id = Column(Integer, nullable=True, index=True)        # master trip id for overrides
+    occurrence_date = Column(String, nullable=True, index=True)   # original YYYY-MM-DD in series
+    cancelled = Column(Integer, nullable=True, default=0)         # 1 = skip this occurrence
     created_at = Column(
         String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )

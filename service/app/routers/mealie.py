@@ -307,12 +307,19 @@ class ShoppingTripPayload(BaseModel):
     date: str
     list_id: str
     notes: str = ""
+    repeat_interval: int = 0
+    repeat_unit: str = "weeks"
 
 
 class ShoppingTripUpdatePayload(BaseModel):
     date: str | None = None
     list_id: str | None = None
     notes: str | None = None
+    repeat_interval: int | None = None
+    repeat_unit: str | None = None
+    occurrence_date: str | None = None
+    scope: str = "single"         # single | series
+    reset_override: bool = False
 
 
 @router.get("/mealplan/shopping-trips")
@@ -370,6 +377,8 @@ async def create_mealplan_shopping_trip(
                 list_id=payload.list_id,
                 store_name=store_name,
                 notes=payload.notes,
+                repeat_interval=payload.repeat_interval,
+                repeat_unit=payload.repeat_unit,
             )
         )
     except ValueError as e:
@@ -405,6 +414,11 @@ async def update_mealplan_shopping_trip(
                 list_id=payload.list_id,
                 store_name=store_name,
                 notes=payload.notes,
+                repeat_interval=payload.repeat_interval,
+                repeat_unit=payload.repeat_unit,
+                occurrence_date=payload.occurrence_date,
+                scope=payload.scope,
+                reset_override=payload.reset_override,
             )
         )
     except ValueError as e:
@@ -415,9 +429,22 @@ async def update_mealplan_shopping_trip(
 
 
 @router.delete("/mealplan/shopping-trips/{trip_id}")
-async def delete_mealplan_shopping_trip(trip_id: int, db: Session = Depends(get_db)):
+async def delete_mealplan_shopping_trip(
+    trip_id: int,
+    scope: str = "series",
+    occurrence_date: str | None = None,
+    db: Session = Depends(get_db),
+):
     from ..services import shopping_trips
-    if not await run_in_threadpool(shopping_trips.delete_trip, db, trip_id):
+    try:
+        removed = await run_in_threadpool(
+            lambda: shopping_trips.delete_trip(
+                db, trip_id, occurrence_date=occurrence_date, scope=scope
+            )
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not removed:
         raise HTTPException(404, "That shopping trip is already gone.")
     return {"ok": True}
 

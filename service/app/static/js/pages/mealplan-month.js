@@ -10,6 +10,7 @@
     'July', 'August', 'September', 'October', 'November', 'December',
   ];
   var SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var FULL_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   var SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   var now = new Date();
@@ -18,7 +19,7 @@
   var entries = [];
   var entriesById = {};
   var trips = [];
-  var tripsById = {};
+  var tripsByKey = {};
   var storesCache = [];
   var defaultStoreId = '';
   var recipesCache = [];
@@ -34,6 +35,8 @@
 
   // Shopping trip modal state
   var editingTripId = null;
+  var editingTripObj = null;
+  var tripEditScope = 'single';
   var tripPreviewSeq = 0;
   var tripListDirty = false;
   var tripAcTimer = null;
@@ -279,14 +282,22 @@
           var t = seg.trip;
           var total = Number(t.total_count || 0);
           var countTag = total > 0 ? '<span class="mp-span-days">' + total + '</span>' : '';
+          var repIcon = t.is_recurring
+            ? '<i class="bi bi-arrow-repeat mp-span-rep-icon" aria-hidden="true"></i>'
+            : '';
           var tipParts = [t.store_name + ' shopping trip'];
+          if (t.is_override && t.occurrence_date && t.date !== t.occurrence_date) {
+            tipParts.push('Moved from ' + prettyShortDate(t.occurrence_date));
+          }
+          if (t.is_recurring && t.repeat_label) tipParts.push(t.repeat_label);
           if (t.current_count) tipParts.push(t.current_count + ' on list');
           if (t.projected_count) tipParts.push(t.projected_count + ' scheduled');
-          return '<div class="mp-span mp-type-shopping mp-var-shopping' + (seg.isPast ? ' mp-span-past' : '') + '" data-trip-id="' + t.id + '" '
+          return '<div class="mp-span mp-type-shopping mp-var-shopping' + (seg.isPast ? ' mp-span-past' : '') + '" data-trip-key="' + PR.esc(t.instance_key || String(t.id)) + '" '
             + 'style="grid-column: ' + seg.colStart + ' / span 1; grid-row: ' + rowNum + ';" '
             + 'title="' + PR.esc(tipParts.join(' · ')) + '">'
             + '<i class="bi bi-cart3 me-1 flex-shrink-0"></i>'
             + '<span class="mp-span-label">' + PR.esc(t.store_name || 'Shopping') + '</span>'
+            + repIcon
             + countTag
             + '</div>';
         }
@@ -380,8 +391,12 @@
         trips = td.trips || [];
         storesCache = td.stores || [];
         defaultStoreId = String(td.default_list_id || (storesCache[0] && storesCache[0].id) || '');
-        tripsById = {};
-        trips.forEach(function (t) { tripsById[String(t.id)] = t; });
+        tripsByKey = {};
+        trips.forEach(function (t) {
+          var key = t.instance_key || String(t.id);
+          t.instance_key = key;
+          tripsByKey[key] = t;
+        });
       }
       renderCalendar();
     } catch (e) {
@@ -877,8 +892,110 @@
     }
   }
 
+  function weekdayName(iso) {
+    var d = parseIso(iso);
+    return d ? FULL_DAYS[d.getDay()] : 'week';
+  }
+
+  function populateTripRepeatSelect(anchorDateIso, intervalVal, unitVal) {
+    var sel = $('mp-trip-repeat');
+    var customWrap = $('mp-trip-custom-repeat');
+    var nEl = $('mp-trip-repeat-n');
+    var uEl = $('mp-trip-repeat-unit');
+    if (!sel) return;
+    var wd = weekdayName(anchorDateIso || todayIso());
+    var prevVal = sel.value;
+    var opts = [
+      ['0', 'Does not repeat'],
+      ['1:weeks', 'Every ' + wd],
+      ['2:weeks', 'Every 2 weeks on ' + wd],
+      ['3:weeks', 'Every 3 weeks on ' + wd],
+      ['4:weeks', 'Every 4 weeks on ' + wd],
+      ['custom', 'Custom interval…'],
+    ];
+    sel.innerHTML = opts.map(function (kv) {
+      return '<option value="' + PR.esc(kv[0]) + '">' + PR.esc(kv[1]) + '</option>';
+    }).join('');
+
+    if (intervalVal !== undefined) {
+      var n = parseInt(intervalVal, 10) || 0;
+      var u = String(unitVal || 'weeks').toLowerCase();
+      if (n <= 0) {
+        sel.value = '0';
+      } else if (u === 'weeks' && n >= 1 && n <= 4) {
+        sel.value = n + ':weeks';
+      } else {
+        sel.value = 'custom';
+        if (nEl) nEl.value = String(n);
+        if (uEl) uEl.value = u === 'days' ? 'days' : 'weeks';
+      }
+    } else if (prevVal) {
+      sel.value = prevVal;
+    }
+    if (customWrap) customWrap.classList.toggle('d-none', sel.value !== 'custom');
+  }
+
+  function mpTripRepeatChanged() {
+    var sel = $('mp-trip-repeat');
+    var customWrap = $('mp-trip-custom-repeat');
+    if (sel && customWrap) {
+      customWrap.classList.toggle('d-none', sel.value !== 'custom');
+    }
+  }
+
+  function readTripRepeatChoice() {
+    var sel = $('mp-trip-repeat');
+    if (!sel || sel.value === '0') return { interval: 0, unit: 'weeks' };
+    if (sel.value === 'custom') {
+      var n = parseInt(($('mp-trip-repeat-n') && $('mp-trip-repeat-n').value) || '1', 10) || 1;
+      var u = ($('mp-trip-repeat-unit') && $('mp-trip-repeat-unit').value) || 'weeks';
+      return { interval: Math.max(1, n), unit: u };
+    }
+    var parts = sel.value.split(':');
+    return { interval: parseInt(parts[0], 10) || 1, unit: parts[1] || 'weeks' };
+  }
+
+  function syncTripScopeUI() {
+    var isRec = !!(editingTripObj && editingTripObj.is_recurring);
+    var isOverride = !!(editingTripObj && editingTripObj.is_override);
+    var isFirstOcc = !!(isRec && editingTripObj.series_anchor_date && editingTripObj.occurrence_date === editingTripObj.series_anchor_date);
+    var seriesInfo = $('mp-trip-series-info');
+    var scopeGroup = $('mp-trip-scope-group');
+    var repeatWrap = $('mp-trip-repeat-wrap');
+    var singleBtn = $('mp-scope-single-btn');
+    var seriesBtn = $('mp-scope-series-btn');
+    if (isOverride) tripEditScope = 'single';
+    if (seriesInfo) seriesInfo.classList.toggle('d-none', !isRec);
+    if (scopeGroup) scopeGroup.classList.toggle('d-none', !isRec || isOverride);
+    if (repeatWrap) repeatWrap.classList.toggle('d-none', isRec && (isOverride || tripEditScope === 'single'));
+    if (singleBtn) {
+      singleBtn.className = tripEditScope === 'single' ? 'btn btn-primary' : 'btn btn-outline-secondary';
+    }
+    if (seriesBtn) {
+      seriesBtn.textContent = 'Going forward';
+      seriesBtn.className = tripEditScope === 'following' ? 'btn btn-primary' : 'btn btn-outline-secondary';
+    }
+  }
+
+  function mpSetTripScope(scope) {
+    tripEditScope = (scope === 'following' || scope === 'series') ? 'following' : 'single';
+    if (editingTripObj && tripEditScope === 'following') {
+      populateTripRepeatSelect(
+        $('mp-trip-date').value || editingTripObj.series_anchor_date || editingTripObj.date,
+        editingTripObj.repeat_interval,
+        editingTripObj.repeat_unit
+      );
+    }
+    syncTripScopeUI();
+  }
+
   function mpTripSelectionChanged() {
     closeTripAc();
+    // Refresh weekday wording in the Repeat dropdown when the date changes
+    var dt = $('mp-trip-date') ? $('mp-trip-date').value : '';
+    if (dt && (!editingTripObj || !editingTripObj.is_recurring || tripEditScope === 'following')) {
+      populateTripRepeatSelect(dt);
+    }
     loadTripPreview();
   }
 
@@ -978,6 +1095,8 @@
   async function openAddTripModal(dateIso, showSwitch) {
     if (!HAS_SHOPPING) return;
     editingTripId = null;
+    editingTripObj = null;
+    tripEditScope = 'single';
     tripListDirty = false;
     setTripError('');
     closeTripAc();
@@ -987,9 +1106,14 @@
     var sw = $('mp-trip-mode-switch');
     if (sw) sw.classList.toggle('d-none', !showSwitch);
     $('mp-trip-delete-btn').classList.add('d-none');
+    var delSeriesBtn = $('mp-trip-delete-series-btn');
+    if (delSeriesBtn) delSeriesBtn.classList.add('d-none');
     $('mp-trip-save-btn').innerHTML = '<i class="bi bi-check-lg me-1"></i>Add trip';
     populateTripStoreSelect(defaultStoreId);
-    $('mp-trip-date').value = dateIso || todayIso();
+    var resolvedDate = dateIso || todayIso();
+    $('mp-trip-date').value = resolvedDate;
+    populateTripRepeatSelect(resolvedDate, 0, 'weeks');
+    syncTripScopeUI();
     var addInput = $('mp-trip-add-input');
     if (addInput) addInput.value = '';
     bootstrap.Modal.getOrCreateInstance($('mpTripModal')).show();
@@ -999,6 +1123,8 @@
   async function openEditTripModal(trip) {
     if (!HAS_SHOPPING) return;
     editingTripId = trip.id;
+    editingTripObj = trip;
+    tripEditScope = 'single';
     tripListDirty = false;
     setTripError('');
     closeTripAc();
@@ -1007,10 +1133,48 @@
     if (titleEl) titleEl.innerHTML = '<i class="bi bi-cart3 text-info me-2"></i><span>' + PR.esc(trip.store_name || 'Shopping Trip') + '</span>';
     var sw = $('mp-trip-mode-switch');
     if (sw) sw.classList.add('d-none');
-    $('mp-trip-delete-btn').classList.remove('d-none');
+
+    var delBtn = $('mp-trip-delete-btn');
+    var delSeriesBtn = $('mp-trip-delete-series-btn');
+    if (trip.is_recurring) {
+      delBtn.classList.remove('d-none');
+      delBtn.innerHTML = '<i class="bi bi-x-circle me-1"></i>Skip this trip';
+      if (delSeriesBtn) {
+        delSeriesBtn.textContent = 'Delete going forward';
+        delSeriesBtn.classList.toggle('d-none', !!trip.is_override);
+      }
+    } else {
+      delBtn.classList.remove('d-none');
+      delBtn.innerHTML = '<i class="bi bi-trash me-1"></i>Delete trip';
+      if (delSeriesBtn) delSeriesBtn.classList.add('d-none');
+    }
     $('mp-trip-save-btn').innerHTML = '<i class="bi bi-check-lg me-1"></i>Save';
     populateTripStoreSelect(trip.list_id);
     $('mp-trip-date').value = trip.date || todayIso();
+
+    if (trip.is_recurring) {
+      var seriesText = $('mp-trip-series-text');
+      var resetBtn = $('mp-trip-reset-override-btn');
+      var repText = trip.repeat_label || 'Repeats';
+      var lowRep = repText.charAt(0).toLowerCase() + repText.slice(1);
+      if (seriesText) {
+        if (trip.is_override && trip.occurrence_date && trip.date !== trip.occurrence_date) {
+          seriesText.innerHTML = '<i class="bi bi-arrow-repeat text-info me-1"></i>Moved from <strong>'
+            + PR.esc(prettyShortDate(trip.occurrence_date)) + '</strong> · Series repeats <strong>' + PR.esc(lowRep) + '</strong>';
+        } else if (trip.is_override) {
+          seriesText.innerHTML = '<i class="bi bi-arrow-repeat text-info me-1"></i>Overridden for this date · Series repeats <strong>'
+            + PR.esc(lowRep) + '</strong>';
+        } else {
+          seriesText.innerHTML = '<i class="bi bi-arrow-repeat text-info me-1"></i>Repeats <strong>' + PR.esc(lowRep) + '</strong>';
+        }
+      }
+      if (resetBtn) resetBtn.classList.toggle('d-none', !trip.is_override);
+      populateTripRepeatSelect(trip.series_anchor_date || trip.date, trip.repeat_interval, trip.repeat_unit);
+    } else {
+      populateTripRepeatSelect(trip.date || todayIso(), 0, 'weeks');
+    }
+    syncTripScopeUI();
+
     var addInput = $('mp-trip-add-input');
     if (addInput) addInput.value = '';
     bootstrap.Modal.getOrCreateInstance($('mpTripModal')).show();
@@ -1044,13 +1208,36 @@
     var btn = $('mp-trip-save-btn');
     btn.disabled = true;
     try {
+      var isRec = !!(editingTripObj && editingTripObj.is_recurring);
+      var targetId = isRec ? (editingTripObj.series_id || editingTripObj.id) : editingTripId;
+      var payload = { list_id: listId, date: dateIso };
+      if (editingTripId == null) {
+        var repNew = readTripRepeatChoice();
+        payload.repeat_interval = repNew.interval;
+        payload.repeat_unit = repNew.unit;
+      } else if (!isRec) {
+        var repUpd = readTripRepeatChoice();
+        payload.repeat_interval = repUpd.interval;
+        payload.repeat_unit = repUpd.unit;
+        payload.scope = 'series';
+      } else if (tripEditScope === 'following') {
+        var repSer = readTripRepeatChoice();
+        payload.repeat_interval = repSer.interval;
+        payload.repeat_unit = repSer.unit;
+        payload.occurrence_date = editingTripObj.occurrence_date;
+        payload.scope = 'following';
+      } else {
+        payload.occurrence_date = editingTripObj.occurrence_date;
+        payload.scope = 'single';
+      }
+
       var url = editingTripId != null
-        ? 'mealie/mealplan/shopping-trips/' + editingTripId
+        ? 'mealie/mealplan/shopping-trips/' + targetId
         : 'mealie/mealplan/shopping-trips';
       var r = await fetch(url, {
         method: editingTripId != null ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ list_id: listId, date: dateIso }),
+        body: JSON.stringify(payload),
       });
       var d = await r.json();
       if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
@@ -1064,12 +1251,51 @@
     }
   }
 
-  async function mpDeleteTrip() {
-    if (editingTripId == null) return;
-    var btn = $('mp-trip-delete-btn');
-    btn.disabled = true;
+  async function mpResetTripOverride() {
+    if (!editingTripObj || !editingTripObj.is_recurring) return;
+    setTripError('');
     try {
-      var r = await fetch('mealie/mealplan/shopping-trips/' + editingTripId, { method: 'DELETE' });
+      var targetId = editingTripObj.series_id || editingTripObj.id;
+      var r = await fetch('mealie/mealplan/shopping-trips/' + targetId, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          occurrence_date: editingTripObj.occurrence_date,
+          reset_override: true,
+        }),
+      });
+      var d = await r.json();
+      if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+      tripListDirty = false;
+      bootstrap.Modal.getInstance($('mpTripModal')).hide();
+      await loadMonth();
+    } catch (e) {
+      setTripError('Could not reset trip: ' + (e.message || e));
+    }
+  }
+
+  async function mpDeleteTrip(scope) {
+    if (editingTripId == null) return;
+    var isRec = !!(editingTripObj && editingTripObj.is_recurring);
+    var isFirstOcc = !!(isRec && editingTripObj.series_anchor_date && editingTripObj.occurrence_date === editingTripObj.series_anchor_date);
+    var delScope = isRec ? ((scope === 'following' || scope === 'series') ? 'following' : 'single') : 'series';
+    if (isRec && delScope === 'following') {
+      var promptText = isFirstOcc
+        ? 'Delete this repeating shopping trip (' + (editingTripObj.repeat_label || 'repeating') + ') going forward?'
+        : 'Delete this trip (' + prettyShortDate(editingTripObj.occurrence_date || editingTripObj.date) + ') and all future trips in this series? Earlier trips will be kept.';
+      var ok = await PR.confirmBox(
+        promptText,
+        { title: 'Delete going forward?', ok: 'Delete going forward', danger: true }
+      );
+      if (!ok) return;
+    }
+    var btn = delScope === 'following' && isRec ? $('mp-trip-delete-series-btn') : $('mp-trip-delete-btn');
+    if (btn) btn.disabled = true;
+    try {
+      var targetId = isRec ? (editingTripObj.series_id || editingTripObj.id) : editingTripId;
+      var qs = new URLSearchParams({ scope: delScope });
+      if (isRec && editingTripObj.occurrence_date) qs.set('occurrence_date', editingTripObj.occurrence_date);
+      var r = await fetch('mealie/mealplan/shopping-trips/' + targetId + '?' + qs.toString(), { method: 'DELETE' });
       if (!r.ok) throw new Error(await prErrText(r));
       tripListDirty = false;
       bootstrap.Modal.getInstance($('mpTripModal')).hide();
@@ -1077,7 +1303,7 @@
     } catch (e) {
       setTripError('Could not delete trip: ' + (e.message || e));
     } finally {
-      btn.disabled = false;
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -1128,8 +1354,8 @@
     var spanEl = e.target.closest ? e.target.closest('.mp-span') : null;
     if (!spanEl) return;
 
-    if (spanEl.dataset.tripId) {
-      var trip = tripsById[spanEl.dataset.tripId];
+    if (spanEl.dataset.tripKey) {
+      var trip = tripsByKey[spanEl.dataset.tripKey];
       if (!trip) return;
       var tripAnchor = dateUnderPoint(e.clientX, e.clientY) || trip.date;
       drag = {
@@ -1194,7 +1420,7 @@
       if (drag.mode === 'tap-only') return;
       drag.moved = true;
       var sel = drag.kind === 'trip'
-        ? '.mp-span[data-trip-id="' + drag.trip.id + '"]'
+        ? '.mp-span[data-trip-key="' + drag.trip.instance_key + '"]'
         : '.mp-span[data-entry-id="' + drag.entry.id + '"]';
       document.querySelectorAll(sel).forEach(function (el) {
         el.classList.add('mp-dragging');
@@ -1250,14 +1476,20 @@
       state.trip.date = state.previewStart;
       renderCalendar();
       try {
-        var tr = await fetch('mealie/mealplan/shopping-trips/' + state.trip.id, {
+        var targetId = state.trip.is_recurring ? (state.trip.series_id || state.trip.id) : state.trip.id;
+        var body = { date: state.previewStart };
+        if (state.trip.is_recurring) {
+          body.occurrence_date = state.trip.occurrence_date;
+          body.scope = 'single';
+        }
+        var tr = await fetch('mealie/mealplan/shopping-trips/' + targetId, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ date: state.previewStart }),
+          body: JSON.stringify(body),
         });
         if (!tr.ok) throw new Error(await prErrText(tr));
         showNotice('');
-        // Reload so projected automation counts recalculate for the new date
+        // Reload so projected automation counts & override labels recalculate
         await loadMonth();
       } catch (err) {
         showNotice('Could not move shopping trip: ' + (err.message || err), 'danger');
@@ -1377,6 +1609,9 @@
     window.mpSwitchToTripModal = mpSwitchToTripModal;
     window.mpSwitchToMealModal = mpSwitchToMealModal;
     window.mpTripSelectionChanged = mpTripSelectionChanged;
+    window.mpTripRepeatChanged = mpTripRepeatChanged;
+    window.mpSetTripScope = mpSetTripScope;
+    window.mpResetTripOverride = mpResetTripOverride;
     window.mpTripSuggest = mpTripSuggest;
     window.mpTripPickSuggestion = mpTripPickSuggestion;
     window.mpTripAddItem = mpTripAddItem;

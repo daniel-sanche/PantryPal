@@ -378,6 +378,21 @@
   opacity: 0.88;
 }
 
+.mp-trip-series-info {
+  padding: 0.55rem 0.7rem;
+  border-radius: 0.5rem;
+  background: rgba(6, 182, 212, 0.08);
+  border: 1px solid rgba(6, 182, 212, 0.35);
+}
+
+.mp-span-rep-icon {
+  font-size: 0.72em;
+  opacity: 0.78;
+  margin-left: 0.25rem;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
 /* Floating drag pill */
 .mp-drag-ghost {
   position: fixed;

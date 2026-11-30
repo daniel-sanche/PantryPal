@@ -188,6 +188,37 @@
           </div>
         </div>
 
+        <!-- Recurring series info strip (shown when viewing an occurrence of a repeating trip) -->
+        <div id="mp-trip-series-info" class="mp-trip-series-info small d-none">
+          <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
+            <span id="mp-trip-series-text"></span>
+            <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none d-none"
+                    id="mp-trip-reset-override-btn" data-on-click="mpResetTripOverride()">
+              <i class="bi bi-arrow-counterclockwise me-1"></i>Reset to scheduled day
+            </button>
+          </div>
+          <div class="btn-group btn-group-sm w-100 mt-2" id="mp-trip-scope-group" role="group" aria-label="Edit scope">
+            <button type="button" class="btn btn-primary" id="mp-scope-single-btn"
+                    data-on-click="mpSetTripScope('single')">Just this trip</button>
+            <button type="button" class="btn btn-outline-secondary" id="mp-scope-series-btn"
+                    data-on-click="mpSetTripScope('following')">Going forward</button>
+          </div>
+        </div>
+
+        <!-- Repeat schedule selector (shown when creating, editing standalone, or editing entire series) -->
+        <div id="mp-trip-repeat-wrap">
+          <label class="form-label small fw-semibold mb-1" for="mp-trip-repeat">Repeat</label>
+          <select class="form-select form-select-sm" id="mp-trip-repeat" data-on-change="mpTripRepeatChanged()"></select>
+          <div id="mp-trip-custom-repeat" class="input-group input-group-sm mt-2 d-none">
+            <span class="input-group-text">Every</span>
+            <input type="number" class="form-control text-center" id="mp-trip-repeat-n" min="1" max="365" value="2" inputmode="numeric">
+            <select class="form-select" id="mp-trip-repeat-unit" aria-label="Repeat unit">
+              <option value="weeks" selected>weeks</option>
+              <option value="days">days</option>
+            </select>
+          </div>
+        </div>
+
         <div class="mp-trip-list-card border rounded">
           <div class="mp-trip-list-head d-flex align-items-center justify-content-between gap-2 px-3 py-2 border-bottom">
             <span class="small fw-semibold" id="mp-trip-list-heading">Shopping list</span>
@@ -219,9 +250,14 @@
       </div>
 
       <div class="modal-footer justify-content-between">
-        <button type="button" class="btn btn-outline-danger btn-sm d-none" id="mp-trip-delete-btn" data-on-click="mpDeleteTrip()">
-          <i class="bi bi-trash me-1"></i>Delete trip
-        </button>
+        <div class="d-flex gap-1 flex-wrap">
+          <button type="button" class="btn btn-outline-danger btn-sm d-none" id="mp-trip-delete-btn" data-on-click="mpDeleteTrip('single')">
+            <i class="bi bi-trash me-1"></i>Delete trip
+          </button>
+          <button type="button" class="btn btn-outline-danger btn-sm d-none" id="mp-trip-delete-series-btn" data-on-click="mpDeleteTrip('following')">
+            Delete going forward
+          </button>
+        </div>
         <div class="d-flex gap-2 ms-auto">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
           <button type="button" class="btn btn-primary" id="mp-trip-save-btn" data-on-click="mpSaveTrip()">
