@@ -4,6 +4,22 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Shopping Lists Copy as Markdown Button
+
+### Summary
+Added a one-tap **Copy Markdown** button to `/ui/shopping` (plus per-store copy buttons when viewing **All stores**) that copies unchecked items as a plain Markdown bullet list (`## Store Name` + `- Item`), with an HTTP LAN / iPad Safari clipboard fallback.
+
+### What Changed
+- **Shopping Lists UI (`service/app/templates/shopping.html`, `service/app/static/js/pages/shopping.js`)**:
+  - Added `#copy-md-btn` (**Copy Markdown**) to the `/ui/shopping` header bar (copies the currently selected store tab, or all non-empty stores with headings in **All stores** view) and per-store clipboard buttons on store cards in **All stores** view.
+  - Added `formatStoreMarkdown()`, `buildShoppingMarkdown()`, `copyTextToClipboard()` (using `navigator.clipboard.writeText` with a `textarea` + `document.execCommand('copy')` fallback for non-HTTPS LAN / iPad Safari), and `copyShoppingMarkdown()` with instant green `Copied!` feedback.
+
+### Files Added / Modified
+- Modified: `service/app/templates/shopping.html`
+- Modified: `service/app/static/js/pages/shopping.js`
+
+---
+
 ## 2026-11-30 — Unified Editable Storage Locations, Order-Based Defaults & Grocy Location Rename
 
 ### Summary

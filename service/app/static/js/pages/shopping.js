@@ -41,6 +41,83 @@ function itemLabel(i) {
   return i.display || ((i.quantity && i.quantity !== 1 ? i.quantity + ' \xd7 ' : '') + (i.note || (i.food && i.food.name) || ''));
 }
 
+function formatStoreMarkdown(lst) {
+  const items = (lst.items || []).filter(i => !i.checked);
+  if (!items.length) return '';
+  const lines = [`## ${lst.name}`];
+  for (const i of items) {
+    const lbl = itemLabel(i).trim();
+    if (!lbl) continue;
+    lines.push(`- ${lbl}`);
+  }
+  return lines.length > 1 ? lines.join('\n') : '';
+}
+
+function buildShoppingMarkdown(onlyListId) {
+  let targets;
+  if (onlyListId != null) {
+    targets = storeLists.filter(l => String(l.id) === String(onlyListId));
+  } else if (activeStoreTab && activeStoreTab !== '__all__' && storeLists.length > 1) {
+    targets = storeLists.filter(l => String(l.id) === String(activeStoreTab));
+  } else {
+    targets = storeLists;
+  }
+  return targets.map(formatStoreMarkdown).filter(Boolean).join('\n\n');
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) { /* fall through to textarea copy for HTTP LAN / Safari */ }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-9999px';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+  document.body.removeChild(ta);
+  return ok;
+}
+
+async function copyShoppingMarkdown(onlyListId, triggerBtn) {
+  const md = buildShoppingMarkdown(onlyListId);
+  if (!md) {
+    shoppingMsg('Nothing to copy — shopping list is empty.', 'info');
+    setTimeout(() => shoppingMsg(''), 2500);
+    return;
+  }
+  const ok = await copyTextToClipboard(md);
+  if (!ok) {
+    shoppingMsg('Could not access clipboard on this browser.', 'warning');
+    return;
+  }
+  shoppingMsg('');
+  const btn = triggerBtn || document.getElementById('copy-md-btn');
+  if (btn) {
+    const prevHtml = btn.innerHTML;
+    const isIconOnly = btn.classList.contains('btn-icon');
+    btn.classList.remove('btn-outline-secondary');
+    btn.classList.add('btn-success');
+    btn.innerHTML = isIconOnly
+      ? '<i class="bi bi-check-lg"></i>'
+      : '<i class="bi bi-check-lg me-1"></i>Copied!';
+    setTimeout(() => {
+      btn.classList.remove('btn-success');
+      btn.classList.add('btn-outline-secondary');
+      btn.innerHTML = prevHtml;
+    }, 1800);
+  }
+}
+
 function rebuildItemIndex() {
   itemsById = {};
   storeLists.forEach(lst => {
@@ -223,6 +300,13 @@ function renderStoreCard(lst, idx, totalStores, isAllMode) {
        </button>`
     : '';
 
+  const copyCardBtn = (isAllMode && !editMode)
+    ? `<button type="button" class="btn btn-sm btn-outline-secondary btn-icon"
+               data-on-click="copyShoppingMarkdown(${lidArg}, this)" title="Copy ${PR.esc(lst.name)} as Markdown" aria-label="Copy ${PR.esc(lst.name)} as Markdown">
+         <i class="bi bi-clipboard"></i>
+       </button>`
+    : '';
+
   const focusBtn = isAllMode
     ? `<button type="button" class="btn btn-sm btn-outline-primary btn-icon"
                data-on-click="selectStoreTab(${lidArg})" title="Focus on ${PR.esc(lst.name)}" aria-label="Focus on ${PR.esc(lst.name)}">
@@ -309,6 +393,7 @@ function renderStoreCard(lst, idx, totalStores, isAllMode) {
           ${titleEl}
         </div>
         <div class="d-flex align-items-center gap-1 flex-shrink-0">
+          ${copyCardBtn}
           ${focusBtn}
           ${reorderBtns}
           ${manageBtns}

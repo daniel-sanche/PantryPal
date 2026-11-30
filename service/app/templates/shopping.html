@@ -7,6 +7,10 @@
 <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mt-3 mb-3">
   <h1 class="h4 mb-0 pr-page-title"><i class="bi bi-cart me-2"></i>Shopping Lists</h1>
   <div class="d-flex gap-2 align-items-center flex-wrap">
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="copy-md-btn"
+            data-on-click="copyShoppingMarkdown()">
+      <i class="bi bi-clipboard me-1"></i>Copy Markdown
+    </button>
     {% if shopping_backend == 'grocy' %}
     <button type="button" class="btn btn-sm btn-outline-primary d-none" id="add-store-btn" data-on-click="openStoreModal()">
       <i class="bi bi-shop me-1"></i>Add store
