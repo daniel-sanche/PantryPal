@@ -777,6 +777,376 @@ def _spawn_enrichment(item_id: int, barcode: str) -> None:
     asyncio.create_task(enrich_pending_item(item_id, barcode))
 
 
+class ManualScanRequest(BaseModel):
+    name: str
+    mode: Optional[str] = None
+    product_id: Optional[int] = None
+    quantity: float = 1.0
+    source: str = "manual"
+
+
+def _int_id(val) -> Optional[int]:
+    try:
+        return int(val) if val not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+async def _find_grocy_product_meta(
+    grocy: GrocyClient,
+    name: str,
+    product_id: Optional[int] = None,
+) -> Optional[dict]:
+    """Look up an existing Grocy product by id or case-insensitive name.
+
+    Returns a dict with canonical ``product_id``, ``name``, ``unit``,
+    ``category`` (FoodCategory or None), ``storage_type`` (StorageType or None),
+    ``grocy_location_id``, ``grocy_location``, and ``default_best_before_days``.
+    Fail-soft: returns None when Grocy is unreachable or no match exists.
+    """
+    try:
+        products = await grocy.get_products()
+    except Exception:  # noqa: BLE001
+        return None
+
+    matched = None
+    if product_id is not None:
+        for p in products:
+            if _int_id(p.get("id")) == int(product_id):
+                matched = p
+                break
+    if matched is None:
+        key = name.strip().lower()
+        for p in products:
+            if str(p.get("name") or "").strip().lower() == key:
+                matched = p
+                break
+    if matched is None:
+        return None
+
+    units_by_id: dict[int, str] = {}
+    locs_by_id: dict[int, str] = {}
+    groups_by_id: dict[int, str] = {}
+    try:
+        for u in await grocy._cached_list("/objects/quantity_units") or []:
+            uid = _int_id(u.get("id"))
+            if uid and u.get("name"):
+                units_by_id[uid] = str(u["name"]).strip()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for loc in await grocy._cached_list("/objects/locations") or []:
+            lid = _int_id(loc.get("id"))
+            if lid and loc.get("name"):
+                locs_by_id[lid] = str(loc["name"]).strip()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for grp in await grocy._cached_list("/objects/product_groups") or []:
+            gid = _int_id(grp.get("id"))
+            if gid and grp.get("name"):
+                groups_by_id[gid] = str(grp["name"]).strip()
+    except Exception:  # noqa: BLE001
+        pass
+
+    pid = _int_id(matched.get("id"))
+    canonical_name = str(matched.get("name") or "").strip() or name.strip()
+    qu_id = _int_id(matched.get("qu_id_stock"))
+    unit = units_by_id.get(qu_id) if qu_id else None
+
+    loc_id = _int_id(matched.get("location_id"))
+    loc_name = locs_by_id.get(loc_id) if loc_id else None
+    storage = None
+    if loc_name:
+        bucket = classify_location(loc_name)
+        bucket = "dry" if bucket == "pantry" else bucket
+        if bucket in StorageType._value2member_map_:
+            storage = StorageType(bucket)
+
+    grp_id = _int_id(matched.get("product_group_id"))
+    cat = None
+    if grp_id and groups_by_id.get(grp_id):
+        gname = groups_by_id[grp_id].lower()
+        for c in FoodCategory:
+            if c.value.lower() == gname:
+                cat = c
+                break
+
+    try:
+        days = int(matched.get("default_best_before_days") or 0)
+    except (TypeError, ValueError):
+        days = 0
+
+    return {
+        "product_id": pid,
+        "name": canonical_name,
+        "unit": unit or "Unit",
+        "category": cat,
+        "storage_type": storage,
+        "grocy_location_id": loc_id,
+        "grocy_location": loc_name,
+        "default_best_before_days": days,
+    }
+
+
+@router.get("/products/suggest")
+async def suggest_scan_products(
+    request: Request,
+    q: str = "",
+    mode: str = "inventory",
+    limit: int = 10,
+):
+    """Mode-aware product autocomplete for the Scan page input.
+
+    In ``consume`` mode, only currently in-stock products are suggested so the
+    user never picks an empty item. In ``inventory``, ``shopping``, and
+    ``audit`` modes, all known Grocy products are suggested (prefix hits first,
+    then substring matches) along with stock quantity metadata. Fail-soft:
+    returns ``{"items": []}`` on any backend error.
+    """
+    if _upstream():
+        return await _forward(request, "/products/suggest")
+
+    query = (q or "").strip()
+    if not query:
+        return {"items": []}
+    limit = min(max(int(limit or 10), 1), 20)
+    norm_mode = (mode or "inventory").strip().lower()
+    if norm_mode not in ("inventory", "consume", "shopping", "audit"):
+        norm_mode = "inventory"
+
+    key = query.lower()
+
+    # Mealie-backed shopping installs fall back to Mealie's foods catalog.
+    if norm_mode == "shopping" and shopping_source.active_backend() != shopping_source.BACKEND_GROCY:
+        if not settings.mealie_configured():
+            return {"items": []}
+        try:
+            from ..services.mealie import MealieClient
+            names = await MealieClient().suggest_foods(query, limit)
+            return {
+                "items": [
+                    {"product_id": None, "name": n, "amount": 0.0,
+                     "unit": "", "unit_plural": "", "in_stock": False}
+                    for n in names
+                ]
+            }
+        except Exception:  # noqa: BLE001
+            return {"items": []}
+
+    grocy = GrocyClient()
+    try:
+        products = await grocy.get_products()
+    except Exception:  # noqa: BLE001
+        return {"items": []}
+
+    stock_amounts: dict[int, float] = {}
+    try:
+        for row in await grocy.get_stock() or []:
+            pid = _int_id(row.get("product_id"))
+            if pid is None:
+                continue
+            try:
+                amt = float(row.get("amount") or 0)
+            except (TypeError, ValueError):
+                amt = 0.0
+            if amt > 1e-6:
+                stock_amounts[pid] = amt
+    except Exception:  # noqa: BLE001
+        stock_amounts = {}
+
+    units_sing: dict[int, str] = {}
+    units_plur: dict[int, str] = {}
+    try:
+        for u in await grocy._cached_list("/objects/quantity_units") or []:
+            uid = _int_id(u.get("id"))
+            if uid and u.get("name"):
+                sing = str(u["name"]).strip()
+                plur = str(u.get("name_plural") or sing).strip() or sing
+                units_sing[uid] = sing
+                units_plur[uid] = plur
+    except Exception:  # noqa: BLE001
+        pass
+
+    starts: list[dict] = []
+    contains: list[dict] = []
+    seen_names: set[str] = set()
+    for p in products:
+        pname = str(p.get("name") or "").strip()
+        if not pname:
+            continue
+        low = pname.lower()
+        if key not in low or low in seen_names:
+            continue
+        pid = _int_id(p.get("id"))
+        amt = stock_amounts.get(pid, 0.0) if pid is not None else 0.0
+        in_stock = amt > 1e-6
+        if norm_mode == "consume" and not in_stock:
+            continue
+        seen_names.add(low)
+        qu_id = _int_id(p.get("qu_id_stock"))
+        entry = {
+            "product_id": pid,
+            "name": pname,
+            "amount": amt,
+            "unit": units_sing.get(qu_id, "") if qu_id else "",
+            "unit_plural": units_plur.get(qu_id, "") if qu_id else "",
+            "in_stock": in_stock,
+        }
+        if low.startswith(key):
+            starts.append(entry)
+        else:
+            contains.append(entry)
+
+    starts.sort(key=lambda r: r["name"].lower())
+    contains.sort(key=lambda r: r["name"].lower())
+    return {"items": (starts + contains)[:limit]}
+
+
+@router.post("/manual")
+async def manual_scan_action(
+    body: ManualScanRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Act on a manually typed or auto-filled product name on the Scan page.
+
+    Mirrors ``POST /pending/scan`` across all four scanner modes without
+    treating the text as a barcode:
+      * ``inventory``: queue into Pending (inheriting Grocy product defaults
+        when matched, else Pantry Pal defaults).
+      * ``consume``: consume 1 unit (FIFO) of the matching Grocy product.
+      * ``shopping``: add to the active shopping list (linked to the product
+        when known).
+      * ``audit``: record the named product against the active audit session
+        (starting a whole-pantry count if none is active).
+    """
+    if _upstream():
+        return await _forward(request, "/manual")
+
+    name = (body.name or "").strip()
+    if not name:
+        raise HTTPException(400, "Product name is required")
+
+    mode = (body.mode or "").strip().lower()
+    if mode not in ("inventory", "consume", "shopping", "audit"):
+        mode = scanner_mode.get_mode()
+
+    qty = body.quantity if (body.quantity and body.quantity > 0) else 1.0
+    grocy = GrocyClient()
+
+    if mode == "audit":
+        from ..services import audit
+        if not audit.is_active():
+            try:
+                expected = await grocy.get_full_stock()
+            except Exception:  # noqa: BLE001
+                expected = []
+            await run_in_threadpool(audit.start, audit.ALL_AREAS_LABEL, expected)
+        meta = await _find_grocy_product_meta(grocy, name, body.product_id)
+        resolved_name = meta["name"] if meta else name
+        result = await run_in_threadpool(audit.record_scan, resolved_name, None)
+        return {"mode": mode, **result}
+
+    if mode == "shopping":
+        try:
+            await shopping_source.quick_add(name, qty)
+            return {"status": "shopping_added", "name": name, "mode": mode}
+        except Exception as e:  # noqa: BLE001
+            return JSONResponse(
+                {"status": "shopping_failed", "name": name, "mode": mode,
+                 "error": str(e)},
+                status_code=200,
+            )
+
+    if mode == "consume":
+        meta = await _find_grocy_product_meta(grocy, name, body.product_id)
+        if not meta or meta.get("product_id") is None:
+            return JSONResponse(
+                {"status": "consume_failed", "mode": mode, "name": name,
+                 "error": f'No product named "{name}" found in pantry. Pick a suggestion from the list.'},
+                status_code=200,
+            )
+        pid = int(meta["product_id"])
+        resolved_name = meta["name"]
+        try:
+            booking = await grocy.consume_stock(pid, qty)
+        except Exception as e:  # noqa: BLE001
+            from ..services.grocy import GrocyError
+            if isinstance(e, GrocyError) and "not reachable" in str(e):
+                err_msg = str(e)
+            else:
+                err_msg = f"{resolved_name} is not currently in stock."
+            return JSONResponse(
+                {"status": "consume_failed", "mode": mode, "name": resolved_name,
+                 "error": err_msg},
+                status_code=200,
+            )
+        best_by = booking_best_by(booking)
+        return {
+            "status": "consumed",
+            "mode": mode,
+            "product_id": pid,
+            "name": resolved_name,
+            "best_by": best_by,
+            "message": f"Removed {resolved_name}",
+        }
+
+    # Default: inventory (Add) — queue into Pending ready for quick edit or commit.
+    meta = await _find_grocy_product_meta(grocy, name, body.product_id)
+
+    def _queue_manual() -> dict:
+        fi_kwargs: dict = {
+            "name": meta["name"] if meta else name,
+            "quantity": qty,
+            "unit": meta["unit"] if meta else "Unit",
+        }
+        if meta and meta["category"] is not None:
+            fi_kwargs["category"] = meta["category"]
+        if meta and meta["storage_type"] is not None:
+            fi_kwargs["storage_type"] = meta["storage_type"]
+        if meta and (meta["default_best_before_days"] or 0) > 0:
+            fi_kwargs["best_by_date"] = date.today() + timedelta(
+                days=int(meta["default_best_before_days"])
+            )
+            fi_kwargs["best_by_source"] = "default"
+
+        item = apply_defaults(
+            FoodItem(**fi_kwargs),
+            db,
+            infer_storage=(not meta or meta["storage_type"] is None),
+            grocy_product_id=(meta["product_id"] if meta else None),
+        )
+        row = PendingItem(
+            barcode=None,
+            name=item.name,
+            quantity=item.quantity or 1.0,
+            unit=item.unit or "Unit",
+            category=item.category.value,
+            storage_type=item.storage_type.value,
+            best_by_date=item.best_by_date.isoformat() if item.best_by_date else None,
+            best_by_source=item.best_by_source,
+            grocy_product_id=(meta["product_id"] if meta else None),
+            grocy_location_id=(meta["grocy_location_id"] if meta else None),
+            grocy_location=(meta["grocy_location"] if meta else None),
+            lookup_failed=0,
+            enriching=0,
+            source=body.source or "manual",
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return _row_dict(row, False)
+
+    row_data = await run_in_threadpool(_queue_manual)
+    row_data["duplicate"] = await _is_duplicate(row_data["name"])
+    return {
+        "status": "queued",
+        "enriching": False,
+        "item": row_data,
+    }
+
+
 class PendingItemsRequest(BaseModel):
     items: list[FoodItem]
     source: str = "photo"

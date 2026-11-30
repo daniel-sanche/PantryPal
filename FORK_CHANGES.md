@@ -4,6 +4,33 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Scan Page Manual Product-Name Entry & Mode-Aware Autocomplete
+
+### Summary
+Enabled typing and auto-filling product names across all four modes on `/ui/scan` (**Add**, **Remove**, **Shop**, **Audit**), replacing the native `<datalist>` with an iPad-friendly tappable dropdown while keeping barcode and Grocycode scanning completely unchanged.
+
+### What Changed
+- **Backend (`service/app/routers/pending.py`, `tests/data/route_families.json`)**:
+  - Added `GET /pending/products/suggest?q=&mode=&limit=` (registered under `kitchen`) returning mode-aware Grocy product suggestions (prefix hits first, then substring matches) with stock quantity and unit metadata. In `consume` (Remove) mode, suggestions are filtered to currently in-stock items only; in `shopping` mode, Mealie-backed installs continue falling back to Mealie's foods catalog.
+  - Added `POST /pending/manual` (registered under `kitchen`) dispatching non-barcode product names across all four modes:
+    - `inventory` (Add): queues into Pending immediately (`enriching=0`, `lookup_failed=0`), inheriting unit, category, location, and default shelf-life from a matching Grocy product (falling back to Pantry Pal `apply_defaults()` when `-1`/unset or for new items).
+    - `consume` (Remove): consumes 1 unit FIFO from Grocy by `product_id` or case-insensitive name, returning friendly status messages when unknown or out of stock.
+    - `shopping` (Shop): adds to the default shopping list via `shopping_source.quick_add()`.
+    - `audit` (Audit): auto-starts an all-areas count if needed and records the canonical product name directly.
+- **Scan Page UI (`service/app/templates/scan.html`, `service/app/static/css/scan.css`, `service/app/static/js/pages/scan.js`)**:
+  - Switched `#scanInput` to `inputmode="text"` across all 4 modes with mode-specific placeholders and replaced `<datalist>` with a custom `#scanSuggestMenu` listbox (46px touch targets, stock badges following the `0/1` unit rule, mode-colored active state, full Arrow/Enter/Escape keyboard support, and 1-tap submit on iPad).
+  - Kept numeric barcodes (`6+` digits) and printed `grcy:...` codes routing through `POST /pending/scan`, while product names route through `POST /pending/manual`.
+
+### Files Added / Modified
+- Added: `tests/test_scan_manual.py`
+- Modified: `service/app/routers/pending.py`
+- Modified: `service/app/templates/scan.html`
+- Modified: `service/app/static/css/scan.css`
+- Modified: `service/app/static/js/pages/scan.js`
+- Modified: `tests/data/route_families.json`
+
+---
+
 ## 2026-11-30 — Upgraded Inventory Edit Modal (Name, Unit, Category, Per-Lot Quantities & Split Expiry Dates)
 
 ### Summary

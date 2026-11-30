@@ -12,23 +12,23 @@
     inventory: {
       sub: 'Adding to pending',
       icon: 'bi-plus-lg',
-      placeholder: 'Scan or enter barcode...',
-      inputMode: 'numeric',
+      placeholder: 'Scan barcode or type item to add...',
+      inputMode: 'text',
       linkHref: 'ui/pending',
       linkLabel: 'Review',
     },
     consume: {
       sub: 'Removing from stock',
       icon: 'bi-dash-lg',
-      placeholder: 'Scan or enter barcode...',
-      inputMode: 'numeric',
+      placeholder: 'Scan barcode or type item to remove...',
+      inputMode: 'text',
       linkHref: 'ui/inventory',
       linkLabel: 'Inventory',
     },
     shopping: {
       sub: 'Adding to shopping list',
       icon: 'bi-cart',
-      placeholder: 'Scan barcode or type item name...',
+      placeholder: 'Scan barcode or type item to shop...',
       inputMode: 'text',
       linkHref: 'ui/shopping',
       linkLabel: 'Shopping list',
@@ -36,8 +36,8 @@
     audit: {
       sub: 'Counting stock (read-only)',
       icon: 'bi-check2-square',
-      placeholder: 'Scan or enter barcode...',
-      inputMode: 'numeric',
+      placeholder: 'Scan barcode or type item to count...',
+      inputMode: 'text',
       linkHref: 'ui/audit',
       linkLabel: 'Audit view',
     },
@@ -57,7 +57,11 @@
   var localDirty = new Set();
   var recentByMode = { consume: [], shopping: [], audit: [] };
   var _enrichTimer = null;
-  var _shoppingSuggestTimer = null;
+  var _suggestTimer = null;
+  var _suggestSeq = 0;
+  var suggestItems = [];
+  var suggestIdx = -1;
+  var suggestOpen = false;
 
   function $(id) { return document.getElementById(id); }
 
@@ -194,6 +198,7 @@
 
     if (changed) {
       clearScanStatus();
+      closeSuggestions();
       if (cameraScanner) cameraScanner.stop();
     }
 
@@ -737,7 +742,8 @@
       item.enriching = enriching;
       mergeItemIntoState(item);
       if (currentMode === 'inventory') {
-        renderQuickEdit(item, { heading: merged ? 'Quantity bumped' : 'Just scanned' });
+        var heading = merged ? 'Quantity bumped' : (item.barcode ? 'Just scanned' : 'Added');
+        renderQuickEdit(item, { heading: heading });
       }
       if (enriching) ensureEnrichPoll();
     }
@@ -841,63 +847,147 @@
   }
 
   // ------------------------------------------------ unified input actions --
-  function onScanInput(value) {
-    if (currentMode !== 'shopping') return;
-    var q = String(value || '').trim();
-    if (_shoppingSuggestTimer) clearTimeout(_shoppingSuggestTimer);
-    var list = $('shoppingNameSuggestions');
-    if (!list) return;
-    if (q.length < 2 || /^\d+$/.test(q)) { list.innerHTML = ''; return; }
-    _shoppingSuggestTimer = setTimeout(async function () {
-      try {
-        var r = await fetch('mealie/foods/suggest?q=' + encodeURIComponent(q));
-        if (!r.ok) return;
-        var data = await r.json();
-        var names = (data && data.suggestions) || [];
-        list.innerHTML = names.map(function (n) {
-          return '<option value="' + PR.esc(n) + '"></option>';
-        }).join('');
-      } catch (e) { /* ignore */ }
-    }, 250);
+  function isBarcodeLike(val) {
+    var s = String(val || '').trim();
+    if (!s) return false;
+    return /^grcy:/i.test(s) || /^\d{6,}$/.test(s);
   }
 
-  async function addShoppingByName(note) {
+  function formatSuggestMeta(item) {
+    if (!item || !item.in_stock) return '';
+    var amt = Number(item.amount || 0);
+    if (!isFinite(amt) || amt <= 0) return '';
+    var qtyStr = Number.isInteger(amt) ? String(amt) : String(Math.round(amt * 100) / 100);
+    var unit = String(item.unit || '').trim();
+    var unitPlur = String(item.unit_plural || unit).trim();
+    var low = unit.toLowerCase();
+    var isGeneric = !low || low === 'unit' || low === 'units' || low === 'piece' || low === 'pieces' || low === 'item' || low === 'items';
+    if (amt === 1 && isGeneric) return 'In stock';
+    var label = amt === 1 ? (unit || 'Unit') : (unitPlur || 'Units');
+    return qtyStr + ' ' + label;
+  }
+
+  function closeSuggestions() {
+    suggestItems = [];
+    suggestIdx = -1;
+    suggestOpen = false;
+    if (_suggestTimer) {
+      clearTimeout(_suggestTimer);
+      _suggestTimer = null;
+    }
+    var menu = $('scanSuggestMenu');
+    if (menu) {
+      menu.innerHTML = '';
+      menu.classList.add('d-none');
+    }
+    var input = $('scanInput');
+    if (input) input.setAttribute('aria-expanded', 'false');
+  }
+
+  function renderSuggestions() {
+    var menu = $('scanSuggestMenu');
+    var input = $('scanInput');
+    if (!menu) return;
+    if (!suggestItems.length) {
+      closeSuggestions();
+      return;
+    }
+    suggestOpen = true;
+    menu.innerHTML = suggestItems.map(function (it, idx) {
+      var active = idx === suggestIdx ? ' active' : '';
+      var meta = formatSuggestMeta(it);
+      var metaHtml = meta ? '<span class="scan-suggest-meta">' + PR.esc(meta) + '</span>' : '';
+      return '<button type="button" class="list-group-item list-group-item-action scan-suggest-item' + active + '" '
+        + 'role="option" aria-selected="' + (idx === suggestIdx ? 'true' : 'false') + '" '
+        + 'data-suggest-idx="' + idx + '">'
+        + '<span class="scan-suggest-name">' + PR.esc(it.name) + '</span>'
+        + metaHtml
+        + '</button>';
+    }).join('');
+    menu.classList.remove('d-none');
+    if (input) input.setAttribute('aria-expanded', 'true');
+  }
+
+  function pickSuggestion(idx) {
+    var picked = suggestItems[idx];
+    if (!picked) return;
+    var input = $('scanInput');
+    if (input) input.value = '';
+    closeSuggestions();
+    submitManual(picked.name, picked.product_id);
+  }
+
+  function onScanInput(value) {
+    var q = String(value || '').trim();
+    if (_suggestTimer) clearTimeout(_suggestTimer);
+    if (!q || /^\d+$/.test(q) || /^grcy:/i.test(q)) {
+      closeSuggestions();
+      return;
+    }
+    var reqSeq = ++_suggestSeq;
+    var reqMode = currentMode;
+    _suggestTimer = setTimeout(async function () {
+      try {
+        var url = 'pending/products/suggest?q=' + encodeURIComponent(q)
+          + '&mode=' + encodeURIComponent(reqMode) + '&limit=8';
+        var r = await fetch(url);
+        if (!r.ok || reqSeq !== _suggestSeq || reqMode !== currentMode) return;
+        var data = await r.json();
+        var items = (data && data.items) || [];
+        var curInput = $('scanInput');
+        if (!curInput || curInput.value.trim() !== q) return;
+        suggestItems = items;
+        suggestIdx = -1;
+        renderSuggestions();
+      } catch (e) { /* ignore */ }
+    }, 150);
+  }
+
+  async function submitManual(name, productId) {
+    name = String(name || '').trim();
+    if (!name) return;
     flashHero();
-    showStatus('<span class="spinner-border spinner-border-sm me-1"></span>Adding…', 'info');
+    if (currentMode !== 'inventory') {
+      showStatus('<span class="spinner-border spinner-border-sm me-1"></span>Working…', 'info');
+    }
+    var result;
     try {
-      var lr = await fetch('mealie/shopping');
-      if (!lr.ok) throw new Error('shopping list unavailable');
-      var data = await lr.json();
-      if (data.error) throw new Error(data.error);
-      var listId = data.list && data.list.id;
-      if (!listId) throw new Error('no shopping list yet');
-      var r = await fetch('mealie/shopping/items', {
+      var payload = { name: name, mode: currentMode, quantity: 1, source: 'manual' };
+      if (productId != null) payload.product_id = productId;
+      var r = await fetch('pending/manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ list_id: listId, note: note }),
+        body: JSON.stringify(payload),
       });
       if (!r.ok) {
         var err = await r.json().catch(function () { return {}; });
-        throw new Error(err.detail || r.statusText);
+        showStatus('Error: ' + PR.esc(err.detail || r.statusText), 'warning');
+        return;
       }
-      showStatus('Added <strong>' + PR.esc(note) + '</strong> to shopping list', 'success');
-      addRecent('shopping', 'bi-cart-plus text-primary', '<strong>' + PR.esc(note) + '</strong>');
+      result = await r.json();
     } catch (e) {
-      showStatus('Could not add: ' + PR.esc(e.message || String(e)), 'warning');
+      showStatus('Action failed: ' + PR.esc(String(e)), 'danger');
+      return;
     }
+    handleScanResult(name, result);
   }
 
   function submitScanInput() {
+    if (suggestOpen && suggestIdx >= 0 && suggestItems[suggestIdx]) {
+      pickSuggestion(suggestIdx);
+      return;
+    }
     var input = $('scanInput');
     if (!input) return;
     var val = input.value.trim();
     if (!val) return;
     input.value = '';
-    if (currentMode === 'shopping' && !/^\d{6,}$/.test(val)) {
-      addShoppingByName(val);
+    closeSuggestions();
+    if (isBarcodeLike(val)) {
+      submitScan(val);
       return;
     }
-    submitScan(val);
+    submitManual(val, null);
   }
 
   // --------------------------------------------------------------- audit --
@@ -991,6 +1081,48 @@
       var camBtn = $('startScanBtn');
       if (camBtn) camBtn.classList.add('d-none');
     }
+
+    var input = $('scanInput');
+    if (input) {
+      input.addEventListener('keydown', function (e) {
+        if (!suggestOpen || !suggestItems.length) return;
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          suggestIdx = (suggestIdx + 1) % suggestItems.length;
+          renderSuggestions();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          suggestIdx = suggestIdx <= 0 ? suggestItems.length - 1 : suggestIdx - 1;
+          renderSuggestions();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closeSuggestions();
+        }
+      });
+    }
+
+    var menu = $('scanSuggestMenu');
+    if (menu) {
+      menu.addEventListener('mousedown', function (e) {
+        // Keep focus on input during desktop click so blur doesn't race.
+        e.preventDefault();
+      });
+      menu.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest('[data-suggest-idx]') : null;
+        if (!btn) return;
+        var idx = parseInt(btn.getAttribute('data-suggest-idx'), 10);
+        if (!isNaN(idx)) pickSuggestion(idx);
+      });
+    }
+
+    document.addEventListener('click', function (e) {
+      if (!suggestOpen) return;
+      var col = input && input.closest ? input.closest('.scan-input-col') : null;
+      if (col && e.target && !col.contains(e.target)) {
+        closeSuggestions();
+      }
+    });
+
     applyScanMode(currentMode);
   }
 

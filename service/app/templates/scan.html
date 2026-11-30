@@ -48,18 +48,24 @@
   <!-- Single Unified Scan Input + One Smart Camera Button -->
   <div id="reader" class="d-none"></div>
   <div class="scan-input-wrap">
-    <div class="scan-input-field">
-      <input type="text" id="scanInput" class="form-control"
-             placeholder="Scan or enter barcode..." autocomplete="off"
-             aria-label="Barcode"
-             list="shoppingNameSuggestions"
-             data-on-input="onScanInput(this.value)"
-             data-on-enter="submitScanInput()">
-      <datalist id="shoppingNameSuggestions"></datalist>
-      <button type="button" class="btn scan-go-btn" id="scanSubmitBtn"
-              aria-label="Submit barcode" data-on-click="submitScanInput()">
-        <i class="bi bi-arrow-return-left" aria-hidden="true"></i>
-      </button>
+    <div class="scan-input-col">
+      <div class="scan-input-field">
+        <input type="text" id="scanInput" class="form-control"
+               placeholder="Scan barcode or type item to add..." autocomplete="off"
+               spellcheck="false"
+               aria-label="Barcode or product name"
+               aria-autocomplete="list"
+               aria-controls="scanSuggestMenu"
+               aria-expanded="false"
+               data-on-input="onScanInput(this.value)"
+               data-on-enter="submitScanInput()">
+        <button type="button" class="btn scan-go-btn" id="scanSubmitBtn"
+                aria-label="Submit" data-on-click="submitScanInput()">
+          <i class="bi bi-arrow-return-left" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div id="scanSuggestMenu" class="scan-suggest-menu list-group shadow d-none"
+           role="listbox" aria-label="Product suggestions"></div>
     </div>
     <button type="button" class="btn btn-outline-secondary scan-camera-btn" id="startScanBtn"
             title="Scan with camera" aria-label="Scan with camera"
