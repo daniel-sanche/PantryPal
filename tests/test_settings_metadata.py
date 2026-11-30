@@ -24,7 +24,7 @@ from app.routers.setup import SetupPayload  # noqa: E402
 
 # The hand-written lists as they stood before the metadata move.
 OLD_SAVEABLE = {
-    "ai_extra_keys", "ai_token_budget", "anthropic_api_key", "anthropic_model",
+    "ai_extra_keys", "ai_token_budget", "allowed_frame_ancestors", "anthropic_api_key", "anthropic_model",
     "api_key", "auth_password", "auth_required", "auto_update",
     "background_image_url", "background_opacity", "barcode_autocheck_shopping",
     "barcode_enrichment", "barcode_global_capture", "barcode_llm_fallback",
@@ -377,6 +377,7 @@ ADDED_TO_SETUP_PAYLOAD = {
     'status_icons_enabled': ('bool', False),
     'status_icons': ('list', []),
     'status_icons_position': ('str', 'top_right'),
+    'allowed_frame_ancestors': ('str', ''),
 }
 # The pre-setup Forager browser marker is a session-binding value.
 ADDED_SECRETS = {"cloud_link_session", "local_passkeys", "oidc_client_secret", "oidc_subject"}

@@ -1595,23 +1595,66 @@ def enforce_demo_read_only(request: Request):
 # uses blob:. worker-src covers the barcode scanner's blob worker.
 # Validated by driving every major page in a kiosk-emulating Chromium and
 # asserting zero violations.
+_BASE_CSP_DIRECTIVES = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob: https: http:; "
+    "media-src 'self' blob:; "
+    "connect-src 'self'; "
+    "worker-src 'self' blob:; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+)
+
 _SECURITY_HEADERS = (
     ("X-Frame-Options", "SAMEORIGIN"),
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "same-origin"),
-    ("Content-Security-Policy",
-     "default-src 'self'; "
-     "script-src 'self'; "
-     "style-src 'self' 'unsafe-inline'; "
-     "img-src 'self' data: blob: https: http:; "
-     "media-src 'self' blob:; "
-     "connect-src 'self'; "
-     "worker-src 'self' blob:; "
-     "object-src 'none'; "
-     "base-uri 'self'; "
-     "form-action 'self'; "
-     "frame-ancestors 'self'"),
+    ("Content-Security-Policy", _BASE_CSP_DIRECTIVES + "frame-ancestors 'self'"),
 )
+
+_FRAME_ORIGIN_RE = re.compile(
+    r"^https?://(?:\*\.)?[a-zA-Z0-9.-]+(?::\d{1,5})?$"
+)
+
+
+def parse_frame_ancestors(raw: str = "", ha_url: str = "") -> list[str]:
+    """Normalize allowed iframe parent origins for CSP frame-ancestors.
+
+    Accepts space- or comma-separated HTTP(S) URLs/origins (stripping any path)
+    or ``*`` to allow embedding from any origin. Also automatically includes the
+    origin of ``ha_url`` (Home Assistant) when configured. Rejects invalid or
+    unsafe tokens so nothing can inject extra CSP directives.
+    """
+    from urllib.parse import urlsplit
+
+    raw_clean = (raw or "").strip()
+    if raw_clean == "*":
+        return ["*"]
+
+    tokens = [t for t in re.split(r"[\s,]+", raw_clean) if t]
+    candidates = list(tokens)
+    if (ha_url or "").strip():
+        candidates.append(ha_url.strip())
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        if any(ch in item for ch in (";", "\r", "\n", "'", '"')):
+            continue
+        parsed = urlsplit(item)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            continue
+        origin = f"{parsed.scheme.lower()}://{parsed.netloc}"
+        if not _FRAME_ORIGIN_RE.match(origin):
+            continue
+        key = origin.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(origin)
+    return out
 
 
 class _RequestGate:
@@ -1671,8 +1714,25 @@ def _send_with(send, on_start):
 
 
 def _add_security_headers(headers: MutableHeaders) -> None:
-    for name, value in _SECURITY_HEADERS:
-        headers.setdefault(name, value)
+    ancestors = parse_frame_ancestors(
+        getattr(settings, "allowed_frame_ancestors", ""),
+        getattr(settings, "streamdeck_ha_base_url", ""),
+    )
+    if not ancestors:
+        for name, value in _SECURITY_HEADERS:
+            headers.setdefault(name, value)
+        return
+    # When external embed origins (e.g. Home Assistant) are configured, omit
+    # X-Frame-Options (which cannot express specific third-party origins) and
+    # enforce the allowlist via CSP frame-ancestors.
+    frame_directive = (
+        "frame-ancestors *"
+        if ancestors == ["*"]
+        else "frame-ancestors 'self' " + " ".join(ancestors)
+    )
+    headers.setdefault("X-Content-Type-Options", "nosniff")
+    headers.setdefault("Referrer-Policy", "same-origin")
+    headers.setdefault("Content-Security-Policy", _BASE_CSP_DIRECTIVES + frame_directive)
 
 
 # Session cookie hardening (FoodAssistant-g6ai) now lives in session_cookie.py,

@@ -922,6 +922,7 @@ function savePaneSecurity(btn) {
     // LAN device pairing toggle (FoodAssistant-4box); undefined on a satellite,
     // where the control does not render.
     local_device_pairing_enabled: chk('local_device_pairing_enabled'),
+    allowed_frame_ancestors: optVal('allowed_frame_ancestors'),
     // Keys are created and revoked in Settings, Security on their own (Keys),
     // never through this save.
   }, btn, 'security-save-result');

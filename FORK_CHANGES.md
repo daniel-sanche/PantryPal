@@ -4,6 +4,29 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-29 — Configurable Iframe Embedding for Home Assistant (`allowed_frame_ancestors`)
+
+### Summary
+Added an **Allowed embed origins** (`allowed_frame_ancestors`) setting on **Settings → Security** (and automatic Home Assistant origin allowance when `streamdeck_ha_base_url` is configured) so Pantry Pal can be embedded inside Home Assistant dashboards without weakening clickjacking protection for other sites.
+
+### What Changed
+- Added `allowed_frame_ancestors` (`form=True`, env var `ALLOWED_FRAME_ANCESTORS`) to `service/app/config.py`, `docs/settings-matrix.md`, and `tests/test_settings_metadata.py`.
+- Added `parse_frame_ancestors()` and updated `_add_security_headers()` in `service/app/main.py`:
+  - Empty default keeps `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: ... frame-ancestors 'self'`.
+  - When origins (e.g. `http://homeassistant.local:8123 https://ha.example.com`), a configured `streamdeck_ha_base_url`, or `*` are set, omits `X-Frame-Options` and emits `frame-ancestors 'self' <origins>` (or `frame-ancestors *`), rejecting malformed or injection-bearing tokens.
+- Added the **Embedding (iframes)** panel on `service/app/templates/setup/_pane_security.html` and wired `allowed_frame_ancestors` into `savePaneSecurity()` in `service/app/static/js/setup/panes.js`.
+
+### Files Added / Modified
+- Added: `tests/test_frame_ancestors.py`
+- Modified: `service/app/config.py`
+- Modified: `service/app/main.py`
+- Modified: `service/app/templates/setup/_pane_security.html`
+- Modified: `service/app/static/js/setup/panes.js`
+- Modified: `docs/settings-matrix.md`
+- Modified: `tests/test_settings_metadata.py`
+
+---
+
 ## 2026-11-29 — Shopping List Autocomplete, Free-Form Indicators & Record Checked
 
 ### Summary

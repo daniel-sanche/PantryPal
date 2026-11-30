@@ -2040,6 +2040,11 @@ class Settings(BaseSettings):
     # Settings, backups, or updates. Hashed at rest like auth_password. Empty
     # means the feature is off and only the main password logs in.
     viewer_password: str = setting("", form=True, secret=True)
+    # Pantry Pal: optional space/comma-separated origins allowed to embed this
+    # app in an iframe (e.g. "http://homeassistant.local:8123 https://ha.example.com"
+    # or "*" for any origin). Empty keeps strict same-origin framing (unless a
+    # Home Assistant URL is configured, whose origin is allowed automatically).
+    allowed_frame_ancestors: str = setting("", form=True)
     totp_secret: str = setting("", secret=True)   # legacy base32 secret; empty = TOTP disabled
     # Local two-factor authentication for the app's own login (FoodAssistant-x1ty).
     # local_totp_secret is the base32 authenticator secret (a bearer secret, so

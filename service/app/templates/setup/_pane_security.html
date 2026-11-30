@@ -352,6 +352,17 @@
           {% endcall %}
           {% endif %}
 
+          {% call panel('Embedding (iframes)', 'Let Home Assistant or another dashboard embed Pantry Pal.', pill_text=('Custom' if s.allowed_frame_ancestors else 'Same-origin'), pill_kind=('good' if s.allowed_frame_ancestors else 'neutral')) %}
+            {% call srow('Allowed embed origins',
+                         'Sites permitted to load Pantry Pal inside an iframe.',
+                         'Enter one or more origins separated by spaces or commas (for example http://homeassistant.local:8123 https://ha.example.com), or * to allow any origin on your network. Leave blank for strict same-origin only. If you already configured a Home Assistant URL in Settings, its origin is allowed automatically.') %}
+              <input type="text" class="form-control form-control-sm font-monospace" id="allowed_frame_ancestors"
+                     value="{{ s.allowed_frame_ancestors }}" style="max-width:420px"
+                     placeholder="e.g. http://homeassistant.local:8123">
+              <div class="form-text">Applies immediately after clicking Save Security.</div>
+            {% endcall %}
+          {% endcall %}
+
           <button type="button" class="btn btn-outline-info btn-sm" data-on-click="savePaneSecurity(this)">
             <i class="bi bi-check-lg me-1"></i>Save Security
           </button>

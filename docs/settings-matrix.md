@@ -582,6 +582,7 @@ password, TOTP secret, and API keys are never synced.
 | Setting | Secret | Server | Pi Hosted | Pi Remote |
 | --- | --- | --- | --- | --- |
 | `auth_required` | | Editable | Editable | Device-local |
+| `allowed_frame_ancestors` | | Editable | Editable | Device-local |
 | `auth_password` | Secret | Editable | Editable | Device-local |
 | `viewer_password` | Secret | Editable | Editable | Device-local |
 | `totp_secret` | Secret | Editable | Editable | Device-local |
