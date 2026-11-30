@@ -227,3 +227,165 @@ def test_mealplan_missing_endpoint_and_ui(monkeypatch, tmp_path):
             db.commit()
     finally:
         os.chdir(cwd)
+
+
+def test_perishable_shelf_life_timing_and_one_shot_resolution():
+    """Perishable items shouldn't be added to today's list when an earlier trip would spoil them."""
+    from app.services import mealplan_missing, shopping_automations, shopping_trips
+
+    today = date(2026, 11, 30)
+    recipes = {
+        "chicken-bake": {
+            "slug": "chicken-bake",
+            "name": "Chicken Bake",
+            "recipeIngredient": [
+                {"display": "1 lb chicken breast", "food": {"name": "Chicken Breast"}},
+                {"display": "1 cup heavy cream", "food": {"name": "Heavy Cream"}},
+                {"display": "1 lb rotini pasta", "food": {"name": "Rotini Pasta"}},
+            ],
+        },
+    }
+    meals = [{"id": 1, "date": "2026-12-22", "title": "Chicken Bake", "recipe_slug": "chicken-bake"}]
+    stores = [{"id": "1", "name": "Fred Meyer"}, {"id": "2", "name": "Amazon Fresh"}]
+    products = [
+        {"id": 10, "name": "Chicken Breast"},
+        {"id": 12, "name": "Heavy Cream"},
+        {"id": 11, "name": "Rotini Pasta"},
+    ]
+
+    def resolver(name, pid, td):
+        if "chicken" in name.lower():
+            return {
+                "name": "Chicken Breast",
+                "product_id": 10,
+                "best_before_date": (td + timedelta(days=4)).isoformat(),
+                "shelf_life_days": 4,
+                "storage_bucket": "refrigerated",
+            }
+        if "cream" in name.lower():
+            return {
+                "name": "Heavy Cream",
+                "product_id": 12,
+                "best_before_date": (td + timedelta(days=14)).isoformat(),
+                "shelf_life_days": 14,
+                "storage_bucket": "refrigerated",
+            }
+        return {
+            "name": "Rotini Pasta",
+            "product_id": 11,
+            "best_before_date": (td + timedelta(days=365)).isoformat(),
+            "shelf_life_days": 365,
+            "storage_bucket": "pantry",
+        }
+
+    # Case 1: Weekly Fred Meyer trips on Dec 6, Dec 13, Dec 20.
+    # Chicken Breast (4d shelf life) for Dec 22 -> too perishable for Dec 6 & Dec 13,
+    # so add_mode == 'schedule_add' on Dec 14 for the Dec 20 trip.
+    # Rotini Pasta (365d shelf life) -> safe to add_now immediately!
+    weekly_trips = [
+        {"id": 1, "date": "2026-12-06", "list_id": "1", "store_name": "Fred Meyer"},
+        {"id": 2, "date": "2026-12-13", "list_id": "1", "store_name": "Fred Meyer"},
+        {"id": 3, "date": "2026-12-20", "list_id": "1", "store_name": "Fred Meyer"},
+    ]
+    res = mealplan_missing.compute_missing_for_meals_pure(
+        today=today,
+        meals=meals,
+        recipes_by_slug=recipes,
+        stock_lots=[],
+        products=products,
+        shopping_lists=stores,
+        shopping_items=[],
+        automations=[],
+        trips=weekly_trips,
+        future_trips_all=weekly_trips,
+        default_list_id="1",
+        item_resolver=resolver,
+        interval_days_fn=shopping_automations.interval_days,
+    )
+    by_name = {m["name"]: m for m in res["missing"]}
+    cb = by_name["Chicken Breast"]
+    assert cb["reason"] == "not_on_list"
+    assert cb["add_mode"] == "schedule_add"
+    assert cb["schedule_date"] == "2026-12-14"
+    assert cb["target_trip_date"] == "2026-12-20"
+    assert cb["too_early_trip_date"] == "2026-12-13"
+    assert cb["shelf_life_days"] == 4
+    assert cb["store_plans"]["1"]["add_mode"] == "schedule_add"
+    assert cb["store_plans"]["2"]["add_mode"] == "need_trip"
+
+    pasta = by_name["Rotini Pasta"]
+    assert pasta["add_mode"] == "add_now"
+
+    # Heavy Cream (14d shelf life): Dec 6 is too early, both Dec 13 and Dec 20 are fresh ->
+    # schedules for Dec 14 (day after Dec 13) so it lands on the Dec 20 trip, not Dec 13!
+    hc = by_name["Heavy Cream"]
+    assert hc["add_mode"] == "schedule_add"
+    assert hc["too_early_trip_date"] == "2026-12-06"
+    assert hc["target_trip_date"] == "2026-12-20"
+    assert hc["schedule_date"] == "2026-12-14"
+
+    # Case 2: Queuing that one-shot rule on Dec 14 clears Chicken Breast from Missing Ingredients
+    # and projects it ONLY on Dec 20 (not Dec 6, Dec 13, or Dec 27)!
+    one_shot_rule = {
+        "id": 99,
+        "item_name": "Chicken Breast",
+        "list_id": "1",
+        "quantity": 1.0,
+        "interval_value": 1,
+        "interval_unit": "once",
+        "one_shot": True,
+        "enabled": True,
+        "next_run_date": "2026-12-14",
+    }
+    res_resolved = mealplan_missing.compute_missing_for_meals_pure(
+        today=today,
+        meals=meals,
+        recipes_by_slug=recipes,
+        stock_lots=[],
+        products=products,
+        shopping_lists=stores,
+        shopping_items=[],
+        automations=[one_shot_rule],
+        trips=weekly_trips,
+        future_trips_all=weekly_trips,
+        default_list_id="1",
+        item_resolver=resolver,
+        interval_days_fn=shopping_automations.interval_days,
+    )
+    assert [m["name"] for m in res_resolved["missing"]] == ["Heavy Cream", "Rotini Pasta"]
+
+    # Projected preview check: Dec 13 -> empty; Dec 20 -> includes Chicken Breast; Dec 27 -> empty
+    assert shopping_trips.projected_automations_for_date(
+        [one_shot_rule], "1", "2026-12-13", set(), prev_trip_date="2026-12-06", today_iso="2026-11-30"
+    ) == []
+    proj_20 = shopping_trips.projected_automations_for_date(
+        [one_shot_rule], "1", "2026-12-20", set(), prev_trip_date="2026-12-13", today_iso="2026-11-30"
+    )
+    assert [p["note"] for p in proj_20] == ["Chicken Breast"]
+    assert proj_20[0]["one_shot"] is True
+    assert shopping_trips.projected_automations_for_date(
+        [one_shot_rule], "1", "2026-12-27", set(), prev_trip_date="2026-12-20", today_iso="2026-11-30"
+    ) == []
+
+    # Case 3: Only an early trip (Dec 6) exists -> trip_too_early / need_fresh_trip (no premature add!)
+    early_only = [{"id": 1, "date": "2026-12-06", "list_id": "1", "store_name": "Fred Meyer"}]
+    res_early = mealplan_missing.compute_missing_for_meals_pure(
+        today=today,
+        meals=meals,
+        recipes_by_slug=recipes,
+        stock_lots=[],
+        products=products,
+        shopping_lists=stores,
+        shopping_items=[],
+        automations=[],
+        trips=early_only,
+        future_trips_all=early_only,
+        default_list_id="1",
+        item_resolver=resolver,
+        interval_days_fn=shopping_automations.interval_days,
+    )
+    by_name_early = {m["name"]: m for m in res_early["missing"]}
+    assert by_name_early["Chicken Breast"]["reason"] == "trip_too_early"
+    assert by_name_early["Chicken Breast"]["add_mode"] == "need_fresh_trip"
+    assert by_name_early["Chicken Breast"]["earliest_fresh_date"] == "2026-12-18"
+    assert by_name_early["Rotini Pasta"]["add_mode"] == "add_now"

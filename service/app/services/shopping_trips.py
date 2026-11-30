@@ -503,13 +503,23 @@ def projected_automations_for_date(
     trip_date: str,
     existing_names: set[str],
     known_names: set[str] | None = None,
+    *,
+    prev_trip_date: str | None = None,
+    today_iso: str | None = None,
 ) -> list[dict]:
     """Return enabled automation items for ``list_id`` due on or before ``trip_date``
-    that are not already present on the store's current shopping list. Pure."""
+    that are not already present on the store's current shopping list. Pure.
+
+    For one-shot rules (``interval_unit == 'once'``), if ``prev_trip_date`` is
+    provided and falls on or after the rule's effective trigger date (meaning an
+    earlier upcoming trip to the same store will already pick it up), the rule
+    is omitted from this later trip's preview.
+    """
     lid = str(list_id or "").strip()
     if not lid or _parse_iso(trip_date) is None:
         return []
 
+    eff_today = today_iso or date.today().isoformat()
     seen: set[str] = {s.strip().lower() for s in (existing_names or set()) if str(s).strip()}
     out: list[dict] = []
     for r in rules or []:
@@ -520,6 +530,12 @@ def projected_automations_for_date(
         next_dt = str(r.get("next_run_date") or "").strip()
         if next_dt and next_dt > trip_date:
             continue
+        unit = str(r.get("interval_unit") or "weeks").strip().lower()
+        is_once = unit in ("once", "one-time", "one_time", "onetime") or bool(r.get("one_shot"))
+        if is_once and prev_trip_date:
+            eff_due = max(eff_today, next_dt) if next_dt else eff_today
+            if eff_today <= prev_trip_date < trip_date and prev_trip_date >= eff_due:
+                continue
         name = str(r.get("item_name") or "").strip()
         if not name:
             continue
@@ -544,7 +560,8 @@ def projected_automations_for_date(
             "projected": True,
             "due_date": next_dt or trip_date,
             "interval_value": int(r.get("interval_value") or 1),
-            "interval_unit": r.get("interval_unit") or "weeks",
+            "interval_unit": unit or "weeks",
+            "one_shot": is_once,
             "list_id": lid,
         })
     out.sort(key=lambda x: (x["due_date"], x["note"].lower()))
@@ -582,6 +599,20 @@ async def get_trips_for_range(db: Session, start: str, end: str) -> dict:
             grocy_error = getattr(e, "detail", None) or str(e)
 
     today_iso = date.today().isoformat()
+    # Include trips from today up through ``end`` so prev_trip_date is accurate
+    # even when browsing a future month (start > today).
+    all_upcoming_trips = (
+        await run_in_threadpool(list_trips, db, today_iso, end)
+        if end >= today_iso
+        else []
+    )
+    upcoming_dates_by_list: dict[str, list[str]] = {}
+    for ut in all_upcoming_trips:
+        ulid = str(ut.get("list_id") or "")
+        ud = str(ut.get("date") or "")
+        if ulid and ud:
+            upcoming_dates_by_list.setdefault(ulid, []).append(ud)
+
     enriched: list[dict] = []
     for t in raw_trips:
         lid = t["list_id"]
@@ -605,7 +636,12 @@ async def get_trips_for_range(db: Session, start: str, end: str) -> dict:
             for k in (r.get("note"), r.get("product_name")):
                 if k:
                     existing_names.add(str(k).strip().lower())
-        projected = projected_automations_for_date(rules, lid, t["date"], existing_names)
+        earlier = [d for d in upcoming_dates_by_list.get(lid, []) if today_iso <= d < t["date"]]
+        prev_td = max(earlier) if earlier else None
+        projected = projected_automations_for_date(
+            rules, lid, t["date"], existing_names,
+            prev_trip_date=prev_td, today_iso=today_iso,
+        )
         enriched.append({
             **t,
             "store_name": store_names.get(lid) or t["store_name"] or f"Store #{lid}",
@@ -723,8 +759,18 @@ async def get_trip_preview(db: Session, list_id: str, trip_date: str) -> dict:
             if k:
                 existing_names.add(str(k).strip().lower())
 
+    today_iso = date.today().isoformat()
+    earlier_trips = await run_in_threadpool(list_trips, db, today_iso, iso_date)
+    earlier_same_store = [
+        str(t.get("date") or "")
+        for t in earlier_trips
+        if str(t.get("list_id") or "") == lid and today_iso <= str(t.get("date") or "") < iso_date
+    ]
+    prev_td = max(earlier_same_store) if earlier_same_store else None
+
     projected = projected_automations_for_date(
-        rules, lid, iso_date, existing_names, known_names=known_names
+        rules, lid, iso_date, existing_names, known_names=known_names,
+        prev_trip_date=prev_td, today_iso=today_iso,
     )
 
     return {

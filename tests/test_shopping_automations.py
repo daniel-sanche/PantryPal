@@ -125,7 +125,30 @@ def test_shopping_automations_page_and_crud_and_run(monkeypatch, tmp_path):
             assert upd.json()["rule"]["interval_value"] == 10
             assert upd.json()["rule"]["interval_unit"] == "days"
 
-            for rid in (r1["id"], r2["id"], r3["id"]):
+            # 6. One-shot automation runs once and auto-disables (both when adding and when skipping)
+            r_once = client.post("/mealie/shopping/automations", json={
+                "item_name": "Fresh Basil", "list_id": "2", "interval_value": 1, "interval_unit": "once", "next_run_date": today_str,
+            }).json()["rule"]
+            assert r_once["interval_unit"] == "once"
+            assert r_once["one_shot"] is True
+            assert r_once["enabled"] is True
+
+            run_once = client.post("/mealie/shopping/automations/run", json={}).json()
+            assert [a["item_name"] for a in run_once["added"]] == ["Fresh Basil"]
+            rules_after = {r["id"]: r for r in client.get("/mealie/shopping/automations").json()["rules"]}
+            assert rules_after[r_once["id"]]["enabled"] is False
+            assert rules_after[r_once["id"]]["last_added_at"] == today_str
+            # Running again does NOT re-run the completed one-shot rule
+            run_again = client.post("/mealie/shopping/automations/run", json={}).json()
+            assert run_again["checked"] == 0
+
+            # Switching a rule between recurring and once works cleanly
+            sw = client.put(f"/mealie/shopping/automations/{r3['id']}", json={"interval_unit": "once"})
+            assert sw.status_code == 200
+            assert sw.json()["rule"]["interval_unit"] == "once"
+            assert sw.json()["rule"]["one_shot"] is True
+
+            for rid in (r1["id"], r2["id"], r3["id"], r_once["id"]):
                 assert client.delete(f"/mealie/shopping/automations/{rid}").status_code == 200
 
         with SessionLocal() as db:

@@ -8,8 +8,13 @@ chronological inventory simulation on each meal's start date, detecting:
   on or before the meal date.
 - ``expired_before_meal``: item is in stock (or bought on an earlier trip),
   but expires before the meal date with no fresh replacement scheduled in time.
+- ``trip_too_early``: shopping trip(s) are scheduled before the meal date, but
+  every trip is earlier than this ingredient's shelf-life window so buying on
+  any scheduled trip would expire before the meal.
 - ``not_on_list``: item is not in simulated stock or on any shopping list, and
-  at least one shopping trip is scheduled on or before the meal date.
+  at least one shopping trip is scheduled in its fresh window (either safe to
+  add now, or ``add_mode == 'schedule_add'`` to queue a one-shot automation
+  after an earlier trip to the same store).
 - ``not_on_list_no_trip``: item is not in simulated stock or on any shopping
   list, and no shopping trip is scheduled at all on or before the meal date.
 
@@ -173,6 +178,127 @@ def compute_missing_for_meals_pure(
         )
         return later[0] if later else ""
 
+    survival_cache: dict[tuple[str, int | None, str, str], tuple[bool, int | None]] = {}
+
+    def _check_survival(
+        item_name: str,
+        prod_id: int | None,
+        trip_d: date,
+        meal_d: date,
+    ) -> tuple[bool, int | None]:
+        ckey = (item_name.lower(), prod_id, trip_d.isoformat(), meal_d.isoformat())
+        if ckey in survival_cache:
+            return survival_cache[ckey]
+        meta = item_resolver(item_name, prod_id, trip_d) or {}
+        bbd = meta.get("best_before_date")
+        shelf_days = meta.get("shelf_life_days")
+        if shelf_days is not None:
+            try:
+                shelf_days = int(shelf_days)
+            except (TypeError, ValueError):
+                shelf_days = None
+        if not bbd or bbd == inventory_sim.NEVER_EXPIRES:
+            res = (True, shelf_days)
+        else:
+            bbd_d = _parse_iso(bbd)
+            if shelf_days is None and bbd_d is not None:
+                shelf_days = max(1, (bbd_d - trip_d).days)
+            res = (str(bbd) >= meal_d.isoformat(), shelf_days)
+        survival_cache[ckey] = res
+        return res
+
+    def _build_store_plans(
+        item_name: str,
+        prod_id: int | None,
+        meal_d: date,
+        trips_before: list[dict],
+    ) -> tuple[dict[str, dict], int | None, str]:
+        """Compute safe add strategy per store for (item, meal_d).
+
+        Returns ``(store_plans, shelf_life_days, earliest_fresh_date)``.
+        """
+        by_store: dict[str, list[tuple[date, dict]]] = {}
+        for t in trips_before:
+            slid = str(t.get("list_id") or "")
+            td = _parse_iso(t.get("date"))
+            if slid and td is not None:
+                by_store.setdefault(slid, []).append((td, t))
+
+        all_lids = list(store_names.keys())
+        for slid in by_store:
+            if slid not in store_names:
+                all_lids.append(slid)
+
+        detected_shelf: int | None = None
+        plans: dict[str, dict] = {}
+
+        for slid in all_lids:
+            st_trips = sorted(by_store.get(slid, []), key=lambda pair: pair[0])
+            if not st_trips:
+                plans[slid] = {
+                    "add_mode": "need_trip",
+                    "schedule_date": "",
+                    "target_trip_date": "",
+                    "too_early_trip_date": "",
+                }
+                continue
+
+            fresh: list[date] = []
+            too_early: list[date] = []
+            for td, _t in st_trips:
+                survives, sdays = _check_survival(item_name, prod_id, td, meal_d)
+                if detected_shelf is None and sdays is not None:
+                    detected_shelf = sdays
+                if survives:
+                    fresh.append(td)
+                else:
+                    too_early.append(td)
+
+            if not fresh:
+                plans[slid] = {
+                    "add_mode": "need_fresh_trip",
+                    "schedule_date": "",
+                    "target_trip_date": "",
+                    "too_early_trip_date": too_early[-1].isoformat(),
+                }
+            elif not too_early:
+                plans[slid] = {
+                    "add_mode": "add_now",
+                    "schedule_date": "",
+                    "target_trip_date": fresh[-1].isoformat(),
+                    "too_early_trip_date": "",
+                }
+            else:
+                # Fresh trip exists, but an earlier trip to the same store would
+                # buy this perishable too soon. Aim for the latest fresh trip
+                # (maximizing freshness) and schedule the one-shot add the day
+                # after the immediately preceding trip to that store so no
+                # earlier trip picks it up prematurely.
+                target_d = fresh[-1]
+                last_early_d = too_early[-1]
+                prev_before_target = [td for td, _t in st_trips if td < target_d]
+                prev_d = prev_before_target[-1] if prev_before_target else last_early_d
+                sched_d = prev_d + timedelta(days=1)
+                if sched_d > target_d:
+                    sched_d = target_d
+                plans[slid] = {
+                    "add_mode": "schedule_add",
+                    "schedule_date": sched_d.isoformat(),
+                    "target_trip_date": target_d.isoformat(),
+                    "too_early_trip_date": last_early_d.isoformat(),
+                }
+
+        if detected_shelf is None:
+            # Probe on meal_d to know shelf life even when no trips exist yet
+            _, detected_shelf = _check_survival(item_name, prod_id, meal_d, meal_d)
+
+        if detected_shelf is not None and detected_shelf > 0:
+            earliest_fresh = max(today, meal_d - timedelta(days=detected_shelf)).isoformat()
+        else:
+            earliest_fresh = ""
+
+        return plans, detected_shelf, earliest_fresh
+
     grouped: dict[str, dict] = {}
 
     for md, meal, rec in upcoming_meals:
@@ -181,14 +307,12 @@ def compute_missing_for_meals_pure(
         trips_before = _trips_by_date(meal_iso)
         has_any_trip_before = len(trips_before) > 0
 
-        # Recommended store for adding a missing item: latest scheduled trip before the meal
-        # (closest to cooking date so fresh items survive), or starred default store.
+        # Fallback recommended store when no fresh-trip preference applies
         if trips_before:
             latest_trip = max(trips_before, key=lambda t: str(t.get("date") or ""))
-            rec_lid = str(latest_trip.get("list_id") or default_list_id)
+            fallback_lid = str(latest_trip.get("list_id") or default_list_id)
         else:
-            rec_lid = str(default_list_id or (shopping_lists[0]["id"] if shopping_lists else ""))
-        rec_store = store_names.get(rec_lid, "")
+            fallback_lid = str(default_list_id or (shopping_lists[0]["id"] if shopping_lists else ""))
         rec_trip_date = max(today, md - timedelta(days=1)).isoformat()
 
         current_section = ""
@@ -221,14 +345,51 @@ def compute_missing_for_meals_pure(
             prod_hit = _best_product_match(ing_keys, products_by_head)
             if prod_hit is not None:
                 add_name = str(prod_hit.get("name") or "").strip()
+                try:
+                    prod_id = int(prod_hit["id"]) if prod_hit.get("id") is not None else None
+                except (TypeError, ValueError):
+                    prod_id = None
                 in_db = True
                 dedup_key = f"prod:{add_name.lower()}"
             else:
                 add_name = _clean_ingredient_label(ing if isinstance(ing, dict) else {}, text)
+                prod_id = None
                 in_db = False
                 head = ing_keys[0][1] if ing_keys else add_name.lower()
                 mods = " ".join(sorted(ing_keys[0][0])) if ing_keys else ""
                 dedup_key = f"key:{mods}|{head}" if head else f"txt:{add_name.lower()}"
+
+            # 2b. Evaluate shelf-life-aware store plans for this ingredient & meal date
+            store_plans, shelf_life_days, earliest_fresh_date = _build_store_plans(
+                add_name, prod_id, md, trips_before
+            )
+            add_now_lids = [lid for lid, p in store_plans.items() if p["add_mode"] == "add_now"]
+            sched_lids = [lid for lid, p in store_plans.items() if p["add_mode"] == "schedule_add"]
+            too_early_lids = [lid for lid, p in store_plans.items() if p["add_mode"] == "need_fresh_trip"]
+
+            if add_now_lids:
+                rec_lid = max(
+                    add_now_lids,
+                    key=lambda lid: (store_plans[lid]["target_trip_date"], 1 if lid == str(default_list_id) else 0),
+                )
+            elif sched_lids:
+                rec_lid = max(
+                    sched_lids,
+                    key=lambda lid: (store_plans[lid]["target_trip_date"], 1 if lid == str(default_list_id) else 0),
+                )
+            elif too_early_lids:
+                rec_lid = (
+                    str(default_list_id)
+                    if str(default_list_id) in too_early_lids
+                    else max(too_early_lids, key=lambda lid: store_plans[lid]["too_early_trip_date"])
+                )
+            else:
+                rec_lid = fallback_lid
+            rec_store = store_names.get(rec_lid, "")
+            rec_plan = store_plans.get(
+                rec_lid,
+                {"add_mode": "need_trip", "schedule_date": "", "target_trip_date": "", "too_early_trip_date": ""},
+            )
 
             # 3. Classify WHY it's unavailable on meal_iso
             vlist_hits = [
@@ -246,6 +407,16 @@ def compute_missing_for_meals_pure(
                 dates = [str(x.get("best_before_date") or "") for x in expired_hits if x.get("best_before_date")]
                 latest_expired_date = max(dates) if dates else ""
 
+            timing_fields = {
+                "add_mode": rec_plan["add_mode"],
+                "schedule_date": rec_plan["schedule_date"],
+                "target_trip_date": rec_plan["target_trip_date"],
+                "too_early_trip_date": rec_plan["too_early_trip_date"],
+                "shelf_life_days": shelf_life_days,
+                "earliest_fresh_date": earliest_fresh_date,
+                "store_plans": store_plans,
+            }
+
             if vlist_hits:
                 vh = vlist_hits[0]
                 v_lid = str(vh.get("list_id") or "")
@@ -262,6 +433,7 @@ def compute_missing_for_meals_pure(
                     "recommended_store_name": v_store or rec_store,
                     "recommended_trip_date": rec_trip_date,
                     "has_trip_before": has_any_trip_before,
+                    **timing_fields,
                 }
             elif expired_hits:
                 reason = "expired_before_meal"
@@ -276,9 +448,10 @@ def compute_missing_for_meals_pure(
                     "recommended_store_name": rec_store,
                     "recommended_trip_date": rec_trip_date,
                     "has_trip_before": has_any_trip_before,
+                    **timing_fields,
                 }
             elif has_any_trip_before:
-                reason = "not_on_list"
+                reason = "trip_too_early" if rec_plan["add_mode"] == "need_fresh_trip" else "not_on_list"
                 row_info = {
                     "reason": reason,
                     "list_id": "",
@@ -290,6 +463,7 @@ def compute_missing_for_meals_pure(
                     "recommended_store_name": rec_store,
                     "recommended_trip_date": rec_trip_date,
                     "has_trip_before": True,
+                    **timing_fields,
                 }
             else:
                 reason = "not_on_list_no_trip"
@@ -304,6 +478,7 @@ def compute_missing_for_meals_pure(
                     "recommended_store_name": rec_store,
                     "recommended_trip_date": rec_trip_date,
                     "has_trip_before": False,
+                    **timing_fields,
                 }
 
             meal_ref = {
@@ -333,8 +508,9 @@ def compute_missing_for_meals_pure(
     reason_rank = {
         "on_list_no_trip": 0,
         "expired_before_meal": 1,
-        "not_on_list_no_trip": 2,
-        "not_on_list": 3,
+        "trip_too_early": 2,
+        "not_on_list_no_trip": 3,
+        "not_on_list": 4,
     }
     missing_list = sorted(
         grouped.values(),

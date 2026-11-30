@@ -4,6 +4,39 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — One-Shot Shopping Automations & Shelf-Life-Aware Missing Ingredient Queueing
+
+### Summary
+Added **one-time (one-shot)** scheduled adds to **Shopping Automations** (`/ui/shopping-automations`) and wired shelf-life awareness into the Meal Plan **Missing Ingredients** panel so perishable ingredients aren't added to today's shopping list when an earlier scheduled trip would cause them to spoil before the meal.
+
+### What Changed
+- **One-Shot Shopping Automations (`service/app/services/shopping_automations.py`, `service/app/services/inventory_sim.py`, `service/app/services/shopping_trips.py`)**:
+  - Extended `VALID_UNITS` with `"once"` (`one_shot: true` in `rule_wire()`, zero-migration reusing `interval_unit`).
+  - `run_due_automations()` automatically disables (`enabled = 0`) a one-shot rule after it runs (whether added or skipped because already on list), while preserving `last_added_at`.
+  - Updated `simulate_inventory_pure()` so one-shot rules trigger only once on `next_run_date`, and updated `projected_automations_for_date()` (plus `get_trips_for_range()` / `get_trip_preview()`) so a one-shot item appears only on the first upcoming trip to that store on or after its scheduled date (and never leaks onto earlier or later trips).
+- **Shopping Automations UI (`service/app/templates/shopping_automations.html`, `service/app/static/js/pages/shopping-automations.js`)**:
+  - Added a **`Once`** schedule option to the Add Rule form (hiding the interval number input and switching the date label to **Add on**) and to every inline-editable rule row (`Once (one-time)` ↔ recurring `days`/`weeks`), with a `Done` badge once completed.
+- **Shelf-Life-Aware Missing Ingredients (`service/app/services/mealplan_missing.py`, `service/app/static/js/pages/mealplan-month.js`)**:
+  - Evaluates each missing ingredient's shelf life against every store's scheduled trips before the meal date (`store_plans`, `add_mode`, `schedule_date`, `target_trip_date`, `too_early_trip_date`, `shelf_life_days`, `earliest_fresh_date`):
+    - **Safe now (`add_now`)**: keeps 1-tap **`+ Add to <Store>`**.
+    - **Too perishable for an earlier trip, fresh trip exists (`schedule_add`)**: replaces `+ Add` with **`Add on <Schedule Date>`**, which creates a one-shot automation scheduled the day after the immediately preceding trip to that store so it lands right on the fresh trip and clears the alert immediately.
+    - **All scheduled trips are too early (`trip_too_early` / `need_fresh_trip`)**: suppresses premature `+ Add` and offers **`Schedule <Store>`** pre-filled inside the fresh window.
+  - Updated the embedded Shopping Trip modal preview to distinguish one-time scheduled items (`One-time · <date>` with calendar icon).
+
+### Files Added / Modified
+- Modified: `service/app/services/shopping_automations.py`
+- Modified: `service/app/services/inventory_sim.py`
+- Modified: `service/app/services/shopping_trips.py`
+- Modified: `service/app/services/mealplan_missing.py`
+- Modified: `service/app/templates/shopping_automations.html`
+- Modified: `service/app/static/js/pages/shopping-automations.js`
+- Modified: `service/app/static/js/pages/mealplan-month.js`
+- Modified: `tests/test_shopping_automations.py`
+- Modified: `tests/test_inventory_sim.py`
+- Modified: `tests/test_mealplan_missing.py`
+
+---
+
 ## 2026-11-30 — Meal Plan Missing Ingredients Panel with Actionable Resolutions (`/ui/mealplan`)
 
 ### Summary

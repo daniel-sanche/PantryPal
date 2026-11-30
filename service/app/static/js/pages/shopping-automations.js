@@ -112,16 +112,46 @@
     };
 
     var rowsHtml = visible.map(function (r) {
+      var isOnce = r.interval_unit === 'once' || !!r.one_shot;
       var isDue = r.enabled && (!r.next_run_date || r.next_run_date <= today);
+      var isCompletedOnce = isOnce && !r.enabled && !!r.last_added_at;
       var metaParts = [];
-      if (r.last_added_at) metaParts.push('Last added ' + r.last_added_at);
-      if (isDue) metaParts.push('Due now');
-      var metaHtml = metaParts.length
+      if (isCompletedOnce) {
+        metaParts.push('Added ' + r.last_added_at);
+      } else {
+        if (isOnce) metaParts.push('One-time');
+        if (r.last_added_at) metaParts.push('Last added ' + r.last_added_at);
+      }
+      var hasMeta = isDue || isCompletedOnce || metaParts.length > 0;
+      var metaHtml = hasMeta
         ? '<div class="sa-rule-meta">'
-          + (isDue ? '<span class="badge text-bg-info sa-due-badge me-1">Due</span>' : '')
-          + PR.esc(metaParts.filter(function (p) { return p !== 'Due now'; }).join(' · '))
+          + (isCompletedOnce ? '<span class="badge text-bg-success sa-due-badge me-1">Done</span>' : '')
+          + (!isCompletedOnce && isDue ? '<span class="badge text-bg-info sa-due-badge me-1">Due</span>' : '')
+          + PR.esc(metaParts.join(' · '))
           + '</div>'
         : '';
+
+      var schedHtml = isOnce
+        ? '<div>'
+          + '<select class="form-select form-select-sm" aria-label="Schedule frequency" '
+          + 'data-on-change="saUpdateField(' + r.id + ', \'interval_unit\', this.value)">'
+          + '<option value="once" selected>Once (one-time)</option>'
+          + '<option value="days">Repeat every days</option>'
+          + '<option value="weeks">Repeat every weeks</option>'
+          + '</select>'
+          + '</div>'
+        : '<div class="input-group input-group-sm">'
+          + '<span class="input-group-text">Every</span>'
+          + '<input type="number" class="form-control text-center" min="1" max="365" value="' + r.interval_value + '" '
+          + 'inputmode="numeric" aria-label="Interval count" '
+          + 'data-on-change="saUpdateField(' + r.id + ', \'interval_value\', this.value)">'
+          + '<select class="form-select" aria-label="Interval unit" '
+          + 'data-on-change="saUpdateField(' + r.id + ', \'interval_unit\', this.value)">'
+          + '<option value="days"' + (r.interval_unit === 'days' ? ' selected' : '') + '>days</option>'
+          + '<option value="weeks"' + (r.interval_unit === 'weeks' ? ' selected' : '') + '>weeks</option>'
+          + '<option value="once">once</option>'
+          + '</select>'
+          + '</div>';
 
       return '<div class="list-group-item sa-rule-row ' + (r.enabled ? '' : 'sa-paused') + '" data-rule-id="' + r.id + '">'
         + '<div class="form-check form-switch mb-0">'
@@ -150,21 +180,11 @@
         + '</select>'
         + '</div>'
 
-        + '<div class="input-group input-group-sm">'
-        + '<span class="input-group-text">Every</span>'
-        + '<input type="number" class="form-control text-center" min="1" max="365" value="' + r.interval_value + '" '
-        + 'inputmode="numeric" aria-label="Interval count" '
-        + 'data-on-change="saUpdateField(' + r.id + ', \'interval_value\', this.value)">'
-        + '<select class="form-select" aria-label="Interval unit" '
-        + 'data-on-change="saUpdateField(' + r.id + ', \'interval_unit\', this.value)">'
-        + '<option value="days"' + (r.interval_unit === 'days' ? ' selected' : '') + '>days</option>'
-        + '<option value="weeks"' + (r.interval_unit === 'weeks' ? ' selected' : '') + '>weeks</option>'
-        + '</select>'
-        + '</div>'
+        + schedHtml
 
         + '<div>'
         + '<input type="date" class="form-control form-control-sm" value="' + PR.esc(r.next_run_date || today) + '" '
-        + 'aria-label="Next run date" title="Next scheduled date" '
+        + 'aria-label="' + (isOnce ? 'Scheduled date' : 'Next run date') + '" title="' + (isOnce ? 'Date to add item' : 'Next scheduled date') + '" '
         + 'data-on-change="saUpdateField(' + r.id + ', \'next_run_date\', this.value)">'
         + '</div>'
 
@@ -351,13 +371,26 @@
     renderRules();
   }
 
+  function saNewUnitChanged(unit) {
+    var isOnce = unit === 'once';
+    var iv = $('sa-new-interval');
+    var schedLbl = $('sa-new-sched-label');
+    var nextLbl = $('sa-new-next-label');
+    if (iv) {
+      iv.classList.toggle('d-none', isOnce);
+      iv.required = !isOnce;
+    }
+    if (schedLbl) schedLbl.textContent = isOnce ? 'Schedule' : 'Every';
+    if (nextLbl) nextLbl.textContent = isOnce ? 'Add on' : 'Next run';
+  }
+
   async function saCreateRule(ev) {
     ev.preventDefault();
     closeAc();
     var name = ($('sa-new-item').value || '').trim();
     var listId = $('sa-new-store').value;
-    var intervalValue = parseInt($('sa-new-interval').value, 10) || 1;
     var intervalUnit = $('sa-new-unit').value || 'weeks';
+    var intervalValue = intervalUnit === 'once' ? 1 : (parseInt($('sa-new-interval').value, 10) || 1);
     var nextRunDate = $('sa-new-next').value || todayIso();
     if (!name || !listId) return;
 
@@ -378,7 +411,8 @@
       var d = await r.json();
       if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
       $('sa-new-item').value = '';
-      showMsg('Added automation for "' + name + '" → ' + storeNameById(listId) + '.', 'success');
+      var verb = intervalUnit === 'once' ? 'Scheduled one-time add for' : 'Added automation for';
+      showMsg(verb + ' "' + name + '" → ' + storeNameById(listId) + '.', 'success');
       await loadAll();
       $('sa-new-item').focus();
     } catch (e) {
@@ -525,6 +559,7 @@
     window.saRowItemChange = saRowItemChange;
     window.saRowItemEnter = saRowItemEnter;
     window.saSelectFilter = saSelectFilter;
+    window.saNewUnitChanged = saNewUnitChanged;
     window.saCreateRule = saCreateRule;
     window.saUpdateField = saUpdateField;
     window.saDeleteRule = saDeleteRule;

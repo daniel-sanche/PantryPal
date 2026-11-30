@@ -809,6 +809,18 @@
       var reasonHtml = '';
       var actionsHtml = '';
       var targetStore = resolveMissingTargetStore(it);
+      var plan = (it.store_plans && targetStore.id && it.store_plans[targetStore.id])
+        ? it.store_plans[targetStore.id]
+        : {
+          add_mode: it.add_mode || (it.has_trip_before ? 'add_now' : 'need_trip'),
+          schedule_date: it.schedule_date || '',
+          target_trip_date: it.target_trip_date || '',
+          too_early_trip_date: it.too_early_trip_date || '',
+        };
+      var shelfTxt = it.shelf_life_days ? ('~' + it.shelf_life_days + 'd shelf life') : 'perishable';
+      var freshWinTxt = it.earliest_fresh_date
+        ? (prettyShortDate(it.earliest_fresh_date) + '–' + byTxt)
+        : ('by ' + byTxt);
 
       if (it.reason === 'on_list_no_trip') {
         var listLabel = it.store_name || 'shopping list';
@@ -821,36 +833,63 @@
         actionsHtml = '<button type="button" class="btn btn-sm btn-outline-info" '
           + 'data-on-click="mpMissingScheduleTrip(' + PR.escAttrJs(it.list_id || targetStore.id) + ', ' + PR.escAttrJs(it.recommended_trip_date || it.earliest_date) + ')">'
           + '<i class="bi bi-calendar-plus me-1"></i>Schedule ' + PR.esc(listLabel) + '</button>';
-      } else if (it.reason === 'expired_before_meal') {
-        var expTxt = it.expired_date
-          ? ('Expires ' + prettyShortDate(it.expired_date) + ' (before ' + byTxt + ')')
-          : ('Expires before ' + byTxt);
-        if (!it.has_trip_before) expTxt += ' · no trip by ' + byTxt;
-        reasonHtml = '<span class="mp-missing-reason mp-reason-expired">'
-          + '<i class="bi bi-hourglass-bottom"></i>' + PR.esc(expTxt) + '</span>';
-        actionsHtml = '<button type="button" class="btn btn-sm btn-outline-primary" '
-          + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', this)">'
-          + '<i class="bi bi-plus-lg me-1"></i>Add to ' + PR.esc(targetStore.name) + '</button>';
-        if (!it.has_trip_before) {
-          actionsHtml += '<button type="button" class="btn btn-sm btn-outline-info" '
+      } else {
+        // Build safe action buttons based on shelf-life timing for targetStore
+        if (plan.add_mode === 'schedule_add' && plan.schedule_date) {
+          var schedLbl = prettyShortDate(plan.schedule_date);
+          var targetTripLbl = prettyShortDate(plan.target_trip_date || plan.schedule_date);
+          actionsHtml = '<button type="button" class="btn btn-sm btn-outline-info" '
+            + 'title="Schedule a one-time add to ' + PR.esc(targetStore.name) + ' on ' + PR.esc(schedLbl) + ' for your ' + PR.esc(targetTripLbl) + ' trip" '
+            + 'data-on-click="mpMissingScheduleAdd(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', ' + PR.escAttrJs(plan.schedule_date) + ', ' + PR.escAttrJs(plan.target_trip_date || '') + ', this)">'
+            + '<i class="bi bi-clock-history me-1"></i>Add on ' + PR.esc(schedLbl) + '</button>';
+        } else if (plan.add_mode === 'need_fresh_trip') {
+          actionsHtml = '<button type="button" class="btn btn-sm btn-outline-info" '
+            + 'data-on-click="mpMissingScheduleTrip(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.recommended_trip_date || it.earliest_date) + ')">'
+            + '<i class="bi bi-cart-plus me-1"></i>Schedule ' + PR.esc(targetStore.name) + '</button>';
+        } else if (plan.add_mode === 'need_trip') {
+          actionsHtml = '<button type="button" class="btn btn-sm btn-outline-primary" '
+            + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', this)">'
+            + '<i class="bi bi-plus-lg me-1"></i>Add to ' + PR.esc(targetStore.name) + '</button>'
+            + '<button type="button" class="btn btn-sm btn-outline-info" '
             + 'data-on-click="mpMissingScheduleTrip(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.recommended_trip_date || it.earliest_date) + ')">'
             + '<i class="bi bi-cart-plus me-1"></i>Schedule trip</button>';
+        } else {
+          actionsHtml = '<button type="button" class="btn btn-sm btn-outline-primary" '
+            + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', this)">'
+            + '<i class="bi bi-plus-lg me-1"></i>Add to ' + PR.esc(targetStore.name) + '</button>';
         }
-      } else if (it.reason === 'not_on_list_no_trip') {
-        reasonHtml = '<span class="mp-missing-reason mp-reason-notrip">'
-          + '<i class="bi bi-exclamation-circle"></i>Not on any list · no trip scheduled by ' + PR.esc(byTxt) + '</span>';
-        actionsHtml = '<button type="button" class="btn btn-sm btn-outline-primary" '
-          + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', this)">'
-          + '<i class="bi bi-plus-lg me-1"></i>Add to ' + PR.esc(targetStore.name) + '</button>'
-          + '<button type="button" class="btn btn-sm btn-outline-info" '
-          + 'data-on-click="mpMissingScheduleTrip(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.recommended_trip_date || it.earliest_date) + ')">'
-          + '<i class="bi bi-cart-plus me-1"></i>Schedule trip</button>';
-      } else {
-        reasonHtml = '<span class="mp-missing-reason mp-reason-plain">'
-          + '<i class="bi bi-bag-plus"></i>Not in pantry or on any shopping list</span>';
-        actionsHtml = '<button type="button" class="btn btn-sm btn-outline-primary" '
-          + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', this)">'
-          + '<i class="bi bi-plus-lg me-1"></i>Add to ' + PR.esc(targetStore.name) + '</button>';
+
+        // Build reason description
+        if (it.reason === 'expired_before_meal') {
+          var expTxt = it.expired_date
+            ? ('Expires ' + prettyShortDate(it.expired_date) + ' (before ' + byTxt + ')')
+            : ('Expires before ' + byTxt);
+          if (plan.add_mode === 'schedule_add') {
+            expTxt += ' · too perishable for ' + prettyShortDate(plan.too_early_trip_date) + ' trip (' + shelfTxt + ')';
+          } else if (plan.add_mode === 'need_fresh_trip') {
+            expTxt += ' · too perishable for ' + prettyShortDate(plan.too_early_trip_date) + ' trip (' + shelfTxt + ', need ' + freshWinTxt + ')';
+          } else if (plan.add_mode === 'need_trip') {
+            expTxt += ' · no ' + targetStore.name + ' trip by ' + byTxt;
+          }
+          reasonHtml = '<span class="mp-missing-reason mp-reason-expired">'
+            + '<i class="bi bi-hourglass-bottom"></i>' + PR.esc(expTxt) + '</span>';
+        } else if (plan.add_mode === 'schedule_add') {
+          var qTxt = 'Too perishable for ' + prettyShortDate(plan.too_early_trip_date) + ' ' + targetStore.name
+            + ' trip (' + shelfTxt + ') · auto-adds ' + prettyShortDate(plan.schedule_date) + ' for ' + prettyShortDate(plan.target_trip_date);
+          reasonHtml = '<span class="mp-missing-reason mp-reason-trip">'
+            + '<i class="bi bi-clock-history"></i>' + PR.esc(qTxt) + '</span>';
+        } else if (plan.add_mode === 'need_fresh_trip' || it.reason === 'trip_too_early') {
+          var teTxt = 'Too perishable for ' + prettyShortDate(plan.too_early_trip_date) + ' ' + targetStore.name
+            + ' trip (' + shelfTxt + ') · need a trip ' + freshWinTxt;
+          reasonHtml = '<span class="mp-missing-reason mp-reason-expired">'
+            + '<i class="bi bi-hourglass-split"></i>' + PR.esc(teTxt) + '</span>';
+        } else if (plan.add_mode === 'need_trip' || it.reason === 'not_on_list_no_trip') {
+          reasonHtml = '<span class="mp-missing-reason mp-reason-notrip">'
+            + '<i class="bi bi-exclamation-circle"></i>Not on any list · no ' + PR.esc(targetStore.name) + ' trip scheduled by ' + PR.esc(byTxt) + '</span>';
+        } else {
+          reasonHtml = '<span class="mp-missing-reason mp-reason-plain">'
+            + '<i class="bi bi-bag-plus"></i>Not in pantry or on any shopping list</span>';
+        }
       }
 
       return '<div class="list-group-item mp-missing-row">'
@@ -885,6 +924,39 @@
     } catch (e) {
       if (btn) { btn.disabled = false; btn.innerHTML = orig; }
       showNotice('Could not add ' + name + ': ' + (e.message || e), 'danger');
+    }
+  }
+
+  async function mpMissingScheduleAdd(listId, name, scheduleDate, targetTripDate, btn) {
+    if (!name || !scheduleDate) return;
+    var orig = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+    }
+    try {
+      var r = await fetch('mealie/shopping/automations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          item_name: name,
+          list_id: String(listId || ''),
+          interval_value: 1,
+          interval_unit: 'once',
+          next_run_date: scheduleDate,
+        }),
+      });
+      if (!r.ok) throw new Error(await prErrText(r));
+      var storeLbl = storeNameForId(listId) || 'your list';
+      var tripMsg = targetTripDate ? (' for your ' + prettyShortDate(targetTripDate) + ' trip') : '';
+      showNotice(
+        'Queued "' + name + '" to auto-add to ' + storeLbl + ' on ' + prettyShortDate(scheduleDate) + tripMsg + '.',
+        'success'
+      );
+      await loadMonth();
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+      showNotice('Could not schedule ' + name + ': ' + (e.message || e), 'danger');
     }
   }
 
@@ -1041,10 +1113,15 @@
         + '</div>';
       html += '<div class="list-group list-group-flush">' + projected.map(function (p) {
         var lbl = p.display || p.note || '';
-        var dueTxt = p.due_date ? 'Due ' + prettyShortDate(p.due_date) : 'Scheduled';
+        var isOnce = p.one_shot || p.interval_unit === 'once';
+        var dueTxt = p.due_date
+          ? (isOnce ? ('One-time · ' + prettyShortDate(p.due_date)) : ('Due ' + prettyShortDate(p.due_date)))
+          : (isOnce ? 'One-time' : 'Scheduled');
+        var iconCls = isOnce ? 'bi-calendar-event' : 'bi-arrow-repeat';
+        var iconTitle = isOnce ? 'One-time scheduled add' : 'Will be added automatically';
         return '<div class="list-group-item mp-trip-item-row mp-trip-proj-row">'
           + '<div class="d-flex align-items-center gap-2 min-width-0">'
-          + '<i class="bi bi-arrow-repeat text-info flex-shrink-0" title="Will be added automatically"></i>'
+          + '<i class="bi ' + iconCls + ' text-info flex-shrink-0" title="' + iconTitle + '"></i>'
           + '<span class="small text-truncate">' + PR.esc(lbl) + '</span>'
           + '<span class="badge text-bg-secondary opacity-75 flex-shrink-0">' + PR.esc(dueTxt) + '</span>'
           + '</div>'
@@ -1807,6 +1884,7 @@
     window.mpResetTripOverride = mpResetTripOverride;
     window.mpMissingStoreChanged = mpMissingStoreChanged;
     window.mpMissingAddItem = mpMissingAddItem;
+    window.mpMissingScheduleAdd = mpMissingScheduleAdd;
     window.mpMissingScheduleTrip = mpMissingScheduleTrip;
     window.mpTripSuggest = mpTripSuggest;
     window.mpTripPickSuggestion = mpTripPickSuggestion;

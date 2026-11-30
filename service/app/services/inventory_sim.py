@@ -140,14 +140,21 @@ def simulate_inventory_pure(
         name = str(rule.get("item_name") or "").strip()
         if not lid or not name:
             continue
-        step = max(1, int(interval_days_fn(rule.get("interval_value", 1), rule.get("interval_unit", "weeks"))))
+        unit = str(rule.get("interval_unit") or "weeks").strip().lower()
+        is_once = unit in ("once", "one-time", "one_time", "onetime") or bool(rule.get("one_shot"))
+        step = int(interval_days_fn(rule.get("interval_value", 1), unit))
         next_d = _parse_iso(rule.get("next_run_date")) or today
         if next_d < today:
             next_d = today
-        while next_d <= sim_target:
-            events.append((next_d, 0, seq, "automation", rule))
-            seq += 1
-            next_d = next_d + timedelta(days=step)
+        if is_once or step <= 0:
+            if next_d <= sim_target:
+                events.append((next_d, 0, seq, "automation", rule))
+                seq += 1
+        else:
+            while next_d <= sim_target:
+                events.append((next_d, 0, seq, "automation", rule))
+                seq += 1
+                next_d = next_d + timedelta(days=step)
 
     for trip in trips or []:
         td = _parse_iso(trip.get("date"))

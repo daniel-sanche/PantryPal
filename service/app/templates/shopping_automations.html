@@ -8,7 +8,7 @@
     <div>
       <h1 class="h4 mb-0 pr-page-title"><i class="bi bi-arrow-repeat me-2"></i>Shopping Automations</h1>
       <div class="small text-secondary mt-1">
-        Automatically adds recurring items to your store lists every N days or weeks. Already on the list? We skip it.
+        Automatically adds recurring or one-time scheduled items to your store lists. Already on the list? We skip it.
       </div>
     </div>
   </div>
@@ -40,17 +40,18 @@
           <select class="form-select form-select-sm" id="sa-new-store" required></select>
         </div>
         <div class="col-6 col-md-2">
-          <label class="form-label small fw-semibold mb-1" for="sa-new-interval">Every</label>
+          <label class="form-label small fw-semibold mb-1" id="sa-new-sched-label" for="sa-new-interval">Every</label>
           <div class="input-group input-group-sm">
             <input type="number" class="form-control text-center" id="sa-new-interval" min="1" max="365" value="1" inputmode="numeric" required>
-            <select class="form-select" id="sa-new-unit" aria-label="Interval unit">
+            <select class="form-select" id="sa-new-unit" aria-label="Schedule frequency" data-on-change="saNewUnitChanged(this.value)">
               <option value="weeks" selected>weeks</option>
               <option value="days">days</option>
+              <option value="once">Once</option>
             </select>
           </div>
         </div>
         <div class="col-7 col-md-2">
-          <label class="form-label small fw-semibold mb-1" for="sa-new-next">Next run</label>
+          <label class="form-label small fw-semibold mb-1" id="sa-new-next-label" for="sa-new-next">Next run</label>
           <input type="date" class="form-control form-control-sm" id="sa-new-next" required>
         </div>
         <div class="col-5 col-md-2">

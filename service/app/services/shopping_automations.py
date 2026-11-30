@@ -18,7 +18,11 @@ from sqlalchemy.orm import Session
 
 from ..models.db_models import AutomatedShoppingEntry, ShoppingAutomation
 
-VALID_UNITS = ("days", "weeks")
+VALID_UNITS = ("days", "weeks", "once")
+
+
+def is_one_shot(unit: str | None) -> bool:
+    return str(unit or "").strip().lower() in ("once", "one-time", "one_time", "onetime")
 
 
 def normalize_interval(value, unit: str) -> tuple[int, str]:
@@ -27,6 +31,8 @@ def normalize_interval(value, unit: str) -> tuple[int, str]:
     except (TypeError, ValueError):
         n = 1
     u = str(unit or "weeks").strip().lower()
+    if is_one_shot(u):
+        return 1, "once"
     if u in ("day", "days", "d"):
         u = "days"
         n = max(1, min(365, n))
@@ -38,11 +44,16 @@ def normalize_interval(value, unit: str) -> tuple[int, str]:
 
 def interval_days(value: int, unit: str) -> int:
     n, u = normalize_interval(value, unit)
+    if u == "once":
+        return 0
     return n * 7 if u == "weeks" else n
 
 
 def advance_next_date(from_date: date, value: int, unit: str) -> str:
-    return (from_date + timedelta(days=interval_days(value, unit))).isoformat()
+    days = interval_days(value, unit)
+    if days <= 0:
+        return from_date.isoformat()
+    return (from_date + timedelta(days=days)).isoformat()
 
 
 def _parse_iso(s: str | None) -> date | None:
@@ -55,13 +66,15 @@ def _parse_iso(s: str | None) -> date | None:
 
 
 def rule_wire(row: ShoppingAutomation) -> dict:
+    unit = row.interval_unit or "weeks"
     return {
         "id": row.id,
         "item_name": row.item_name or "",
         "list_id": str(row.list_id or ""),
         "quantity": float(row.quantity or 1.0),
         "interval_value": int(row.interval_value or 1),
-        "interval_unit": row.interval_unit or "weeks",
+        "interval_unit": unit,
+        "one_shot": is_one_shot(unit),
         "enabled": bool(row.enabled),
         "last_added_at": row.last_added_at or "",
         "next_run_date": row.next_run_date or "",
@@ -286,7 +299,8 @@ async def run_due_automations(
 
     added: list[dict] = []
     skipped: list[dict] = []
-    updates: list[tuple[int, bool, str, str | None]] = []
+    # (rule_id, did_add, next_dt, created_id, deactivate)
+    updates: list[tuple[int, bool, str | None, str | None, bool]] = []
 
     for rule in candidates:
         lid = str(rule["list_id"])
@@ -296,10 +310,11 @@ async def run_due_automations(
             continue
 
         key = name.lower()
-        next_dt = advance_next_date(today_d, rule["interval_value"], rule["interval_unit"])
+        one_shot = is_one_shot(rule.get("interval_unit"))
+        next_dt = None if one_shot else advance_next_date(today_d, rule["interval_value"], rule["interval_unit"])
         if key in existing_by_list[lid]:
             skipped.append({"id": rule["id"], "item_name": name, "list_id": lid, "reason": "already_on_list"})
-            updates.append((rule["id"], False, next_dt, None))
+            updates.append((rule["id"], False, next_dt, None, one_shot))
             continue
 
         res = await shopping_source.grocy_add_item(lid, name, rule["quantity"])
@@ -311,15 +326,18 @@ async def run_due_automations(
             "list_id": lid,
             "shopping_item_id": created_id,
         })
-        updates.append((rule["id"], True, next_dt, created_id))
+        updates.append((rule["id"], True, next_dt, created_id, one_shot))
 
     def _commit_updates() -> None:
-        for rule_id, did_add, next_dt, created_id in updates:
+        for rule_id, did_add, next_dt, created_id, deactivate in updates:
             row = db.query(ShoppingAutomation).filter(ShoppingAutomation.id == rule_id).one_or_none()
             if row is not None:
-                row.next_run_date = next_dt
+                if next_dt is not None:
+                    row.next_run_date = next_dt
                 if did_add:
                     row.last_added_at = today_iso
+                if deactivate:
+                    row.enabled = 0
             if did_add and created_id:
                 exists = (
                     db.query(AutomatedShoppingEntry.id)

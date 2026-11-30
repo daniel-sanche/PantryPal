@@ -236,3 +236,83 @@ def test_inventory_simulate_endpoint_and_ui(monkeypatch, tmp_path):
             db.commit()
     finally:
         os.chdir(cwd)
+
+
+def test_one_shot_automation_fires_only_once_in_simulation():
+    """A one-shot rule scheduled between two trips lands only on the second trip and never repeats."""
+    from app.services import inventory_sim, shopping_automations
+
+    today = date(2026, 11, 30)
+    res = inventory_sim.simulate_inventory_pure(
+        today=today,
+        target_date=date(2026, 12, 22),
+        stock_lots=[],
+        shopping_lists=[{"id": "1", "name": "Fred Meyer"}],
+        shopping_items=[],
+        automations=[{
+            "id": 10,
+            "item_name": "Chicken Breast",
+            "list_id": "1",
+            "quantity": 1.0,
+            "interval_value": 1,
+            "interval_unit": "once",
+            "one_shot": True,
+            "enabled": True,
+            "next_run_date": "2026-12-14",
+        }],
+        trips=[
+            {"id": 1, "date": "2026-12-06", "list_id": "1", "store_name": "Fred Meyer"},
+            {"id": 2, "date": "2026-12-13", "list_id": "1", "store_name": "Fred Meyer"},
+            {"id": 3, "date": "2026-12-20", "list_id": "1", "store_name": "Fred Meyer"},
+        ],
+        item_resolver=lambda name, pid, td: {
+            "name": name,
+            "product_id": pid,
+            "best_before_date": (td + timedelta(days=4)).isoformat(),
+            "shelf_life_days": 4,
+            "storage_bucket": "refrigerated",
+        },
+        interval_days_fn=shopping_automations.interval_days,
+    )
+    # Only bought on Dec 20 (active on Dec 22 with 2 days left), NOT on Dec 6 or Dec 13
+    assert len(res["items"]) == 1
+    assert res["items"][0]["sim_trip_date"] == "2026-12-20"
+    assert res["items"][0]["days_remaining"] == 2
+    assert res["expired_items"] == []
+
+    # Projecting past Dec 27 trip: one-shot does NOT fire again!
+    res_later = inventory_sim.simulate_inventory_pure(
+        today=today,
+        target_date=date(2026, 12, 29),
+        stock_lots=[],
+        shopping_lists=[{"id": "1", "name": "Fred Meyer"}],
+        shopping_items=[],
+        automations=[{
+            "id": 10,
+            "item_name": "Chicken Breast",
+            "list_id": "1",
+            "quantity": 1.0,
+            "interval_value": 1,
+            "interval_unit": "once",
+            "one_shot": True,
+            "enabled": True,
+            "next_run_date": "2026-12-14",
+        }],
+        trips=[
+            {"id": 1, "date": "2026-12-06", "list_id": "1", "store_name": "Fred Meyer"},
+            {"id": 2, "date": "2026-12-13", "list_id": "1", "store_name": "Fred Meyer"},
+            {"id": 3, "date": "2026-12-20", "list_id": "1", "store_name": "Fred Meyer"},
+            {"id": 4, "date": "2026-12-27", "list_id": "1", "store_name": "Fred Meyer"},
+        ],
+        item_resolver=lambda name, pid, td: {
+            "name": name,
+            "product_id": pid,
+            "best_before_date": (td + timedelta(days=4)).isoformat(),
+            "shelf_life_days": 4,
+            "storage_bucket": "refrigerated",
+        },
+        interval_days_fn=shopping_automations.interval_days,
+    )
+    assert res_later["items"] == []
+    assert len(res_later["expired_items"]) == 1
+    assert res_later["expired_items"][0]["sim_trip_date"] == "2026-12-20"
