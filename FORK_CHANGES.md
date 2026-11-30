@@ -4,6 +4,34 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-29 — Recipe Per-Serving Nutrition & Serving Size
+
+### Summary
+Added optional **Serving size** (defaulting to `1 plate` in the editor, customizable e.g. `2 cookies`) and per-serving **Calories**, **Protein (g)**, **Carbs (g)**, and **Fat (g)** fields across the SQLite schema (with automatic backfill on existing databases), recipe APIs, Recipe Editor, recipe rows/previews, and Cook cards.
+
+### What Changed
+- **Schema & store (`service/app/models/db_models.py`, `service/app/database.py`, `service/app/services/recipe_store.py`)**:
+  - Added `serving_size` (`VARCHAR`), `calories_per_serving` (`INTEGER`), `protein_per_serving` (`FLOAT`), `carbs_per_serving` (`FLOAT`), and `fat_per_serving` (`FLOAT`) on `recipes` and registered all five in `database._COLUMN_ADDITIONS` so existing databases upgrade automatically via `ensure_schema()`.
+  - Added `_parse_calories()` and `_parse_macro()` normalizing numbers and unit strings (`"450 kcal"`, `"32g"`, `"9.5 grams"`), and exposed all fields in `list_recipes()`, `_detail_dict()`, `create_from_parsed()`, and `update_from_parsed()` (preserving existing values on partial `PUT`s, clearing on explicit `null`/`""`).
+- **APIs (`service/app/routers/mealie.py`, `service/app/services/recipe_match.py`)**:
+  - Added all five nutrition fields to `CreateRecipePayload`, `GET /mealie/recipes`, `GET /mealie/recipes/detail` (also reading Mealie's `nutrition` fields when applicable), and `classify_recipes()` (`GET /mealie/suggest`).
+- **Recipes & Cook UI (`service/app/templates/recipes.html`, `service/app/static/js/pages/recipes.js`, `service/app/static/js/pages/cook-clean.js`)**:
+  - Added a dedicated **Serving size / Calories / Protein / Carbs / Fat** row to the Recipe Editor modal (defaulting **Serving size** to `1 plate`, preserved across AI Optimize passes).
+  - Displayed compact `N cal` and `Ng protein` badges on recipe rows and Cook cards (with full per-serving macro tooltip), and a full `Per <serving_size>: N cal · Ng protein · Ng carbs · Ng fat` summary in both quick-view modals.
+
+### Files Added / Modified
+- Added: `tests/test_recipe_calories.py`
+- Modified: `service/app/models/db_models.py`
+- Modified: `service/app/database.py`
+- Modified: `service/app/services/recipe_store.py`
+- Modified: `service/app/services/recipe_match.py`
+- Modified: `service/app/routers/mealie.py`
+- Modified: `service/app/templates/recipes.html`
+- Modified: `service/app/static/js/pages/recipes.js`
+- Modified: `service/app/static/js/pages/cook-clean.js`
+
+---
+
 ## 2026-11-29 — Optional Recipe Ingredients (`>100%` Ready Coverage, Ranking Boost & Shopping)
 
 ### Summary

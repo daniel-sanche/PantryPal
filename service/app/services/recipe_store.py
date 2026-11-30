@@ -288,6 +288,47 @@ def count(db: Session) -> int:
     return int(db.query(Recipe).count())
 
 
+def _parse_calories(value) -> int | None:
+    """Normalize calories per serving to a non-negative integer, or None when blank/invalid.
+
+    Accepts ints, floats, numeric strings, and strings like "450 kcal" or "450 cal".
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        n = int(round(value))
+        return n if 0 <= n <= 50000 else None
+    s = str(value).strip()
+    if not s:
+        return None
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*(?:k?cal(?:ories?)?)?\s*$", s, re.IGNORECASE)
+    if not m:
+        return None
+    n = int(round(float(m.group(1))))
+    return n if 0 <= n <= 50000 else None
+
+
+def _parse_macro(value) -> float | None:
+    """Normalize a macro (protein/carbs/fat in grams) to a non-negative float
+    rounded to 1 decimal place, or None when blank/invalid.
+
+    Accepts numbers and strings like "32", "32g", "4.5 grams".
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        v = round(float(value), 1)
+        return v if 0.0 <= v <= 10000.0 else None
+    s = str(value).strip()
+    if not s:
+        return None
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*(?:g(?:rams?)?)?\s*$", s, re.IGNORECASE)
+    if not m:
+        return None
+    v = round(float(m.group(1)), 1)
+    return v if 0.0 <= v <= 10000.0 else None
+
+
 def list_recipes(db: Session, search: str = "", limit: int = 50) -> list[dict]:
     """Recipe summaries, newest first, optionally filtered by a name or tag
     substring (case-insensitive). Shaped like the Mealie recipe summary the
@@ -309,6 +350,11 @@ def list_recipes(db: Session, search: str = "", limit: int = 50) -> list[dict]:
             "slug": r.slug,
             "description": r.description or "",
             "totalTime": r.total_time or "",
+            "serving_size": r.serving_size or "",
+            "calories_per_serving": r.calories_per_serving,
+            "protein_per_serving": r.protein_per_serving,
+            "carbs_per_serving": r.carbs_per_serving,
+            "fat_per_serving": r.fat_per_serving,
             "orgURL": r.source_url,
             "origin": r.source,
             "categories": _loads_list(r.categories),
@@ -343,6 +389,11 @@ def _detail_dict(db: Session, r: Recipe) -> dict:
         # current_recipe.from_mealie_detail and the print quick-facts header both
         # read this key for the native store, per its own comment (FoodAssistant-v7gj).
         "cookTime": r.cook_time or "",
+        "serving_size": r.serving_size or "",
+        "calories_per_serving": r.calories_per_serving,
+        "protein_per_serving": r.protein_per_serving,
+        "carbs_per_serving": r.carbs_per_serving,
+        "fat_per_serving": r.fat_per_serving,
         "orgURL": r.source_url,
         "origin": r.source,
         "tags": _loads_list(r.tags),
@@ -430,6 +481,11 @@ def create_from_parsed(db: Session, parsed: dict, *, source: str = "manual",
         total_time=str(parsed.get("total_time") or "").strip(),
         prep_time=str(parsed.get("prep_time") or "").strip(),
         cook_time=str(parsed.get("cook_time") or "").strip(),
+        serving_size=str(parsed.get("serving_size") or "").strip(),
+        calories_per_serving=_parse_calories(parsed.get("calories_per_serving")),
+        protein_per_serving=_parse_macro(parsed.get("protein_per_serving")),
+        carbs_per_serving=_parse_macro(parsed.get("carbs_per_serving")),
+        fat_per_serving=_parse_macro(parsed.get("fat_per_serving")),
         tags=json.dumps([str(t) for t in parsed.get("tags") or []]),
         categories=json.dumps([str(c) for c in parsed.get("categories") or []]),
     )
@@ -496,6 +552,16 @@ def update_from_parsed(db: Session, slug: str, parsed: dict, *,
         r.prep_time = str(parsed.get("prep_time") or "").strip()
     if "cook_time" in parsed:
         r.cook_time = str(parsed.get("cook_time") or "").strip()
+    if "serving_size" in parsed:
+        r.serving_size = str(parsed.get("serving_size") or "").strip()
+    if "calories_per_serving" in parsed:
+        r.calories_per_serving = _parse_calories(parsed.get("calories_per_serving"))
+    if "protein_per_serving" in parsed:
+        r.protein_per_serving = _parse_macro(parsed.get("protein_per_serving"))
+    if "carbs_per_serving" in parsed:
+        r.carbs_per_serving = _parse_macro(parsed.get("carbs_per_serving"))
+    if "fat_per_serving" in parsed:
+        r.fat_per_serving = _parse_macro(parsed.get("fat_per_serving"))
     # Tags and categories are only touched when the caller sends them, so an
     # editor that does not expose them leaves the existing ones intact.
     if "tags" in parsed:

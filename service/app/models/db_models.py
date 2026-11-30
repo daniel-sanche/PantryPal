@@ -244,6 +244,13 @@ class Recipe(Base):
     # install gets it via database.ensure_schema's ALTER TABLE (see
     # _COLUMN_ADDITIONS), nullable/defaulted so old rows read as "".
     cook_time = Column(String, default="")
+    # PantryPal: optional per-serving nutrition & serving size, backfilled via
+    # database.ensure_schema's ALTER TABLE on existing databases.
+    serving_size = Column(String, default="")
+    calories_per_serving = Column(Integer, nullable=True)
+    protein_per_serving = Column(Float, nullable=True)
+    carbs_per_serving = Column(Float, nullable=True)
+    fat_per_serving = Column(Float, nullable=True)
     tags = Column(Text, default="[]")            # JSON array of strings
     categories = Column(Text, default="[]")      # JSON array of strings
     created_at = Column(

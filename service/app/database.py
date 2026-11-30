@@ -339,7 +339,15 @@ _COLUMN_ADDITIONS: dict[str, list[tuple[str, str]]] = {
                       ("lookup_brand", "VARCHAR"),
                       ("lookup_category", "VARCHAR")],
     # FoodAssistant-v7gj: cook time alongside the existing prep/total time.
-    "recipes": [("cook_time", "VARCHAR")],
+    # PantryPal: optional serving size & per-serving nutrition columns.
+    "recipes": [
+        ("cook_time", "VARCHAR"),
+        ("serving_size", "VARCHAR"),
+        ("calories_per_serving", "INTEGER"),
+        ("protein_per_serving", "FLOAT"),
+        ("carbs_per_serving", "FLOAT"),
+        ("fat_per_serving", "FLOAT"),
+    ],
     # FoodAssistant-zq7k: ingredient section headings (grouped recipes). NULL on
     # every existing row, which reads as ungrouped, exactly as before.
     "recipe_ingredients": [("section", "VARCHAR")],

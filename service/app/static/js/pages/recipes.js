@@ -82,6 +82,12 @@ function recipeRow(r) {
           `<span class="badge text-bg-secondary bg-opacity-25 text-body border" style="font-size:0.72rem;font-weight:500;">${PR.esc(c)}</span>`
         ).join('') + '</div>'
       : '';
+    const nutParts = [];
+    if (r.calories_per_serving != null && r.calories_per_serving !== '') nutParts.push(`${Number(r.calories_per_serving)} cal`);
+    if (r.protein_per_serving != null && r.protein_per_serving !== '') nutParts.push(`${Number(r.protein_per_serving)}g protein`);
+    if (r.carbs_per_serving != null && r.carbs_per_serving !== '') nutParts.push(`${Number(r.carbs_per_serving)}g carbs`);
+    if (r.fat_per_serving != null && r.fat_per_serving !== '') nutParts.push(`${Number(r.fat_per_serving)}g fat`);
+    const nutTitle = nutParts.length ? `Per ${r.serving_size || '1 plate'}: ${nutParts.join(' · ')}` : '';
     return `
       <div class="card">
         <div class="card-body py-2 d-flex align-items-center justify-content-between gap-2">
@@ -92,6 +98,8 @@ function recipeRow(r) {
             ${catHtml}
           </div>
           <div class="d-flex align-items-center gap-2 flex-shrink-0">
+            ${r.calories_per_serving != null && r.calories_per_serving !== '' ? `<span class="badge bg-secondary" title="${PR.esc(nutTitle)}">${Number(r.calories_per_serving)} cal</span>` : ''}
+            ${r.protein_per_serving != null && r.protein_per_serving !== '' ? `<span class="badge bg-secondary" title="${PR.esc(nutTitle)}">${Number(r.protein_per_serving)}g protein</span>` : ''}
             ${r.total_time ? `<span class="badge bg-secondary"><i class="bi bi-clock me-1"></i>${PR.esc(r.total_time)}</span>` : ''}
             <button class="btn btn-sm btn-outline-secondary" title="Read this recipe in the app"
                     data-on-click="openMealiePreview(${slugArg}, ${nameArg})">
@@ -240,8 +248,16 @@ async function openMealiePreview(slug, name) {
     img.classList.toggle('d-none', !imgSrc);
     img.alt = (d.name || name || 'Recipe') + ' photo';
     if (imgSrc) { img.src = imgSrc; img.onerror = () => img.classList.add('d-none'); }
+    const nutParts = [
+      d.calories_per_serving != null && `${Number(d.calories_per_serving)} cal`,
+      d.protein_per_serving != null && `${Number(d.protein_per_serving)}g protein`,
+      d.carbs_per_serving != null && `${Number(d.carbs_per_serving)}g carbs`,
+      d.fat_per_serving != null && `${Number(d.fat_per_serving)}g fat`,
+    ].filter(Boolean);
+    const nutLine = nutParts.length ? `Per ${d.serving_size || '1 plate'}: ${nutParts.join(' · ')}` : '';
     document.getElementById('pv-meta').textContent =
-      [d.servings, d.prep_time && `Prep ${d.prep_time}`, d.cook_time && `Cook ${d.cook_time}`,
+      [d.servings, nutLine,
+       d.prep_time && `Prep ${d.prep_time}`, d.cook_time && `Cook ${d.cook_time}`,
        d.total_time && `Total ${d.total_time}`].filter(Boolean).join(' · ');
     document.getElementById('pv-description').textContent = d.description || '';
     document.getElementById('pv-ingredients').innerHTML =
@@ -899,6 +915,16 @@ function fillEditorFields(recipe) {
   document.getElementById('ed-prep').value = recipe?.prep_time || '';
   const cookEl = document.getElementById('ed-cook');
   if (cookEl) cookEl.value = recipe?.cook_time || '';
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = (val != null && val !== '') ? String(val) : '';
+  };
+  const srvSizeEl = document.getElementById('ed-serving-size');
+  if (srvSizeEl) srvSizeEl.value = (recipe?.serving_size || '').trim() || '1 plate';
+  setVal('ed-calories', recipe?.calories_per_serving);
+  setVal('ed-protein', recipe?.protein_per_serving);
+  setVal('ed-carbs', recipe?.carbs_per_serving);
+  setVal('ed-fat', recipe?.fat_per_serving);
   document.getElementById('ed-time').value = recipe?.total_time || '';
   const split = splitOptionalIngredientsForEditor(recipe);
   document.getElementById('ed-ingredients').value = split.requiredText;
@@ -911,6 +937,14 @@ function fillEditorFields(recipe) {
 // Read the current editor fields back into a recipe object (draft to save/optimize).
 function editorToRecipe() {
   const cookEl = document.getElementById('ed-cook');
+  const readNum = (id, isInt) => {
+    const el = document.getElementById(id);
+    const raw = el ? el.value.trim() : '';
+    if (raw === '') return null;
+    const n = isInt ? parseInt(raw, 10) : parseFloat(raw);
+    return Number.isFinite(n) ? n : null;
+  };
+  const srvSizeEl = document.getElementById('ed-serving-size');
   const parsedIngredients = parseIngredientLines(document.getElementById('ed-ingredients').value);
   const optEl = document.getElementById('ed-optional-ingredients');
   const optLines = optEl
@@ -922,6 +956,11 @@ function editorToRecipe() {
     name: document.getElementById('ed-name').value.trim(),
     description: document.getElementById('ed-description').value.trim(),
     servings: document.getElementById('ed-servings').value.trim(),
+    serving_size: srvSizeEl ? srvSizeEl.value.trim() : '',
+    calories_per_serving: readNum('ed-calories', true),
+    protein_per_serving: readNum('ed-protein', false),
+    carbs_per_serving: readNum('ed-carbs', false),
+    fat_per_serving: readNum('ed-fat', false),
     prep_time: document.getElementById('ed-prep').value.trim(),
     cook_time: cookEl ? cookEl.value.trim() : '',
     total_time: document.getElementById('ed-time').value.trim(),
@@ -986,7 +1025,12 @@ async function openRecipeEditor(slug, name) {
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
     openEditor({
       name: d.name, description: d.description,
-      servings: d.servings, prep_time: d.prep_time, cook_time: d.cook_time,
+      servings: d.servings, serving_size: d.serving_size,
+      calories_per_serving: d.calories_per_serving,
+      protein_per_serving: d.protein_per_serving,
+      carbs_per_serving: d.carbs_per_serving,
+      fat_per_serving: d.fat_per_serving,
+      prep_time: d.prep_time, cook_time: d.cook_time,
       total_time: d.total_time, image: d.image,
       categories: d.categories || [],
       ingredients: d.ingredients, ingredient_sections: d.ingredient_sections,
@@ -1027,7 +1071,15 @@ async function optimizeDraft(btn) {
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
-    fillEditorFields({...d.recipe, categories: d.recipe?.categories?.length ? d.recipe.categories : body.categories});
+    fillEditorFields({
+      ...d.recipe,
+      categories: d.recipe?.categories?.length ? d.recipe.categories : body.categories,
+      serving_size: d.recipe?.serving_size || body.serving_size,
+      calories_per_serving: d.recipe?.calories_per_serving ?? body.calories_per_serving,
+      protein_per_serving: d.recipe?.protein_per_serving ?? body.protein_per_serving,
+      carbs_per_serving: d.recipe?.carbs_per_serving ?? body.carbs_per_serving,
+      fat_per_serving: d.recipe?.fat_per_serving ?? body.fat_per_serving,
+    });
     const noteEl = document.getElementById('editor-note');
     noteEl.textContent = d.message || 'Tidied up. Review and save.';
     noteEl.classList.remove('d-none');

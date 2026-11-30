@@ -217,6 +217,12 @@
     var missing = s.unmatched_ingredients || [];
     var optMissing = s.optional_unmatched_ingredients || [];
     var shoppableCount = missing.length + optMissing.length;
+    var nutParts = [];
+    if (s.calories_per_serving != null && s.calories_per_serving !== '') nutParts.push(Number(s.calories_per_serving) + ' cal');
+    if (s.protein_per_serving != null && s.protein_per_serving !== '') nutParts.push(Number(s.protein_per_serving) + 'g protein');
+    if (s.carbs_per_serving != null && s.carbs_per_serving !== '') nutParts.push(Number(s.carbs_per_serving) + 'g carbs');
+    if (s.fat_per_serving != null && s.fat_per_serving !== '') nutParts.push(Number(s.fat_per_serving) + 'g fat');
+    var nutTitle = nutParts.length ? ('Per ' + (s.serving_size || '1 plate') + ': ' + nutParts.join(' · ')) : '';
     var cookAction = isLocal
       ? 'cookThis(' + PR.escAttrJs(s.slug) + ', this)'
       : 'cookExternal(' + PR.escAttrJs(s.external_id) + ', ' + PR.escAttrJs(s.source) + ', this)';
@@ -231,6 +237,8 @@
       + '<div class="d-flex flex-wrap gap-1 mt-1">'
       + coverageBadge(s)
       + expiringBadge(s)
+      + (s.calories_per_serving != null && s.calories_per_serving !== '' ? '<span class="badge text-bg-secondary" title="' + PR.esc(nutTitle) + '">' + Number(s.calories_per_serving) + ' cal</span>' : '')
+      + (s.protein_per_serving != null && s.protein_per_serving !== '' ? '<span class="badge text-bg-secondary" title="' + PR.esc(nutTitle) + '">' + Number(s.protein_per_serving) + 'g protein</span>' : '')
       + (s.total_time ? '<span class="badge text-bg-secondary"><i class="bi bi-clock me-1"></i>' + PR.esc(s.total_time) + '</span>' : '')
       + '</div>'
       + '</div>'
@@ -403,8 +411,16 @@
       var imgSrc = safeUrl(d.image || s.image);
       img.classList.toggle('d-none', !imgSrc);
       if (imgSrc) { img.src = imgSrc; img.onerror = function () { img.classList.add('d-none'); }; }
+      var pvNutParts = [
+        d.calories_per_serving != null && (Number(d.calories_per_serving) + ' cal'),
+        d.protein_per_serving != null && (Number(d.protein_per_serving) + 'g protein'),
+        d.carbs_per_serving != null && (Number(d.carbs_per_serving) + 'g carbs'),
+        d.fat_per_serving != null && (Number(d.fat_per_serving) + 'g fat'),
+      ].filter(Boolean);
+      var pvNutLine = pvNutParts.length ? ('Per ' + (d.serving_size || '1 plate') + ': ' + pvNutParts.join(' · ')) : '';
       $('cpv-meta').textContent = [
         d.servings,
+        pvNutLine,
         d.prep_time && ('Prep ' + d.prep_time),
         d.cook_time && ('Cook ' + d.cook_time),
         d.total_time && ('Total ' + d.total_time),

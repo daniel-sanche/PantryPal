@@ -267,6 +267,11 @@ async def search_recipes(search: str = "", per_page: int = Query(50, ge=1, le=20
             "image": r.get("image"),
             "description": (r.get("description") or "")[:160],
             "total_time": r.get("totalTime"),
+            "serving_size": r.get("serving_size") or "",
+            "calories_per_serving": r.get("calories_per_serving"),
+            "protein_per_serving": r.get("protein_per_serving"),
+            "carbs_per_serving": r.get("carbs_per_serving"),
+            "fat_per_serving": r.get("fat_per_serving"),
             "categories": list(r.get("categories") or []),
             "rating": None,
         } for r in items]
@@ -672,6 +677,11 @@ class CreateRecipePayload(BaseModel):
     total_time: str = ""
     prep_time: str = ""
     cook_time: str = ""
+    serving_size: str = ""
+    calories_per_serving: int | str | None = None
+    protein_per_serving: float | str | None = None
+    carbs_per_serving: float | str | None = None
+    fat_per_serving: float | str | None = None
     ingredients: list[str] = []
     # Position-aligned section heading for each ingredient line ("" = ungrouped),
     # so the editor can keep, rename, or drop ingredient groups (zq7k). Optional:
@@ -1000,6 +1010,27 @@ def _mealie_recipe_preview(detail: dict, slug: str) -> dict:
         # store writes cook time as "cookTime" (FoodAssistant-v7gj).
         "cook_time": str(d.get("performTime") or d.get("cookTime") or "").strip(),
         "total_time": str(d.get("totalTime") or "").strip(),
+        "serving_size": str(d.get("serving_size") or "").strip(),
+        "calories_per_serving": recipe_store._parse_calories(
+            d.get("calories_per_serving")
+            if d.get("calories_per_serving") is not None
+            else (d.get("nutrition") or {}).get("calories")
+        ),
+        "protein_per_serving": recipe_store._parse_macro(
+            d.get("protein_per_serving")
+            if d.get("protein_per_serving") is not None
+            else (d.get("nutrition") or {}).get("proteinContent")
+        ),
+        "carbs_per_serving": recipe_store._parse_macro(
+            d.get("carbs_per_serving")
+            if d.get("carbs_per_serving") is not None
+            else (d.get("nutrition") or {}).get("carbohydrateContent")
+        ),
+        "fat_per_serving": recipe_store._parse_macro(
+            d.get("fat_per_serving")
+            if d.get("fat_per_serving") is not None
+            else (d.get("nutrition") or {}).get("fatContent")
+        ),
         "image": image,
         "categories": cats,
         "ingredients": ings,
