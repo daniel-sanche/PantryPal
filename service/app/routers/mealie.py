@@ -161,41 +161,60 @@ async def status():
 # ── Meal plan ────────────────────────────────────────────────────────────────
 
 @router.get("/mealplan")
-async def get_mealplan(days: int = Query(7, ge=1, le=31),
+async def get_mealplan(days: int = Query(7, ge=1, le=45),
+                       start: str = Query(""),
+                       end: str = Query(""),
                        db: Session = Depends(get_db)):
-    start = date.today()
-    end = start + timedelta(days=days - 1)
+    if start.strip() and end.strip():
+        try:
+            start_d = date.fromisoformat(start.strip())
+            end_d = date.fromisoformat(end.strip())
+        except ValueError:
+            raise HTTPException(400, "start and end must be YYYY-MM-DD dates.")
+        if end_d < start_d or (end_d - start_d).days > 45:
+            raise HTTPException(400, "Date range must be 1 to 46 days.")
+    else:
+        start_d = date.today()
+        end_d = start_d + timedelta(days=days - 1)
 
     by_date: dict[str, list] = {}
-    d = start
-    while d <= end:
+    d = start_d
+    while d <= end_d:
         by_date[d.isoformat()] = []
         d += timedelta(days=1)
 
     if _native():
         # The native meal plan table (FoodAssistant-g0fd): same wire shape the
-        # page and the deck already read, no Mealie involved.
+        # page and the deck already read, plus flat span-aware ``entries``.
         rows = await run_in_threadpool(
-            meal_plan.list_range, db, start.isoformat(), end.isoformat())
+            meal_plan.list_range, db, start_d.isoformat(), end_d.isoformat())
+        entries_out = [dict(r) for r in rows]
         for e in rows:
             entry_date = e.pop("date", "")
-            by_date.setdefault(entry_date, []).append(e)
-        return {"start": start.isoformat(), "end": end.isoformat(),
-                "days": by_date, "mealie_url": None}
+            if entry_date in by_date:
+                by_date[entry_date].append(e)
+        return {"start": start_d.isoformat(), "end": end_d.isoformat(),
+                "days": by_date, "entries": entries_out, "mealie_url": None}
 
     m = _client()
     try:
-        entries = await m.get_mealplan(start.isoformat(), end.isoformat())
+        entries = await m.get_mealplan(start_d.isoformat(), end_d.isoformat())
     except _mealie().MealieError as e:
         raise HTTPException(502, str(e))
+    entries_out = []
     for e in entries:
-        by_date.setdefault(e.get("date", ""), []).append({
+        item = {
             "id": e.get("id"),
             "entry_type": e.get("entryType"),
             "title": e.get("title") or (e.get("recipe") or {}).get("name") or "",
             "recipe_slug": (e.get("recipe") or {}).get("slug"),
-        })
-    return {"start": start.isoformat(), "end": end.isoformat(), "days": by_date,
+            "span_days": 1,
+        }
+        entry_date = e.get("date", "")
+        by_date.setdefault(entry_date, []).append(item)
+        entries_out.append({**item, "date": entry_date})
+    return {"start": start_d.isoformat(), "end": end_d.isoformat(),
+            "days": by_date, "entries": entries_out,
             "mealie_url": settings.mealie_link_url()}
 
 
@@ -204,6 +223,16 @@ class MealplanEntryPayload(BaseModel):
     entry_type: str = "dinner"   # breakfast | lunch | dinner | side
     recipe_id: str | None = None
     title: str = ""
+    span_days: int | None = None
+
+
+class MealplanUpdatePayload(BaseModel):
+    date: str | None = None
+    entry_type: str | None = None
+    recipe_id: str | None = None
+    title: str | None = None
+    span_days: int | None = None
+    clear_recipe: bool = False
 
 
 @router.post("/mealplan")
@@ -216,10 +245,11 @@ async def add_mealplan_entry(payload: MealplanEntryPayload,
             entry = await run_in_threadpool(
                 lambda: meal_plan.add_entry(db, payload.date, payload.entry_type,
                                             recipe_id=payload.recipe_id,
-                                            title=payload.title))
+                                            title=payload.title,
+                                            span_days=payload.span_days))
         except ValueError as e:
             raise HTTPException(400, str(e))
-        return {"ok": True, "id": entry.get("id")}
+        return {"ok": True, "id": entry.get("id"), "entry": entry}
     m = _client()
     try:
         entry = await m.add_mealplan_entry(
@@ -229,6 +259,31 @@ async def add_mealplan_entry(payload: MealplanEntryPayload,
     except _mealie().MealieError as e:
         raise HTTPException(502, str(e))
     return {"ok": True, "id": entry.get("id")}
+
+
+@router.put("/mealplan/{entry_id}")
+async def update_mealplan_entry(entry_id: int, payload: MealplanUpdatePayload,
+                                db: Session = Depends(get_db)):
+    """Move, resize, or edit a planned meal (native store)."""
+    if not _native():
+        raise HTTPException(400, "Editing planned meals inline is supported on the native recipe library.")
+    try:
+        updated = await run_in_threadpool(
+            lambda: meal_plan.update_entry(
+                db,
+                entry_id,
+                date=payload.date,
+                entry_type=payload.entry_type,
+                recipe_id=payload.recipe_id,
+                title=payload.title,
+                span_days=payload.span_days,
+                clear_recipe=payload.clear_recipe,
+            ))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if updated is None:
+        raise HTTPException(404, "That planned meal could not be found.")
+    return {"ok": True, "entry": updated}
 
 
 @router.delete("/mealplan/{entry_id}")
@@ -266,6 +321,7 @@ async def search_recipes(search: str = "", per_page: int = Query(50, ge=1, le=20
             "badge": recipe_source.source_badge("native", bool(r.get("orgURL"))),
             "image": r.get("image"),
             "description": (r.get("description") or "")[:160],
+            "servings": r.get("servings") or "",
             "total_time": r.get("totalTime"),
             "serving_size": r.get("serving_size") or "",
             "calories_per_serving": r.get("calories_per_serving"),
@@ -291,6 +347,7 @@ async def search_recipes(search: str = "", per_page: int = Query(50, ge=1, le=20
             # not, the recipe reads as the user's own, the safe default.
             "badge": recipe_source.source_badge("mealie", bool(r.get("orgURL"))),
             "description": (r.get("description") or "")[:160],
+            "servings": r.get("servings") or "",
             "total_time": r.get("totalTime"),
             "categories": [
                 c.get("name") for c in (r.get("recipeCategory") or [])

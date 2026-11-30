@@ -1,0 +1,321 @@
+/* Pantry Pal Monthly Meal Plan Calendar (/ui/mealplan) */
+
+.mp-shell {
+  max-width: 1220px;
+  margin: 0 auto;
+  padding-bottom: 2.5rem;
+}
+
+.mp-nav-btn {
+  min-height: 36px;
+  min-width: 36px;
+}
+
+.mp-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.mp-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.mp-dot-breakfast { background: #f59e0b; }
+.mp-dot-lunch     { background: #3b82f6; }
+.mp-dot-dinner    { background: #10b981; }
+.mp-dot-side      { background: #a855f7; }
+
+.mp-swatch {
+  width: 14px;
+  height: 10px;
+  border-radius: 3px;
+  display: inline-block;
+}
+.mp-swatch-eatout {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1.5px dashed rgba(148, 163, 184, 0.75);
+}
+
+.mp-calendar {
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.85rem;
+  overflow: hidden;
+  background: var(--bs-body-bg);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mp-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  background: var(--bs-tertiary-bg, rgba(255, 255, 255, 0.04));
+  border-bottom: 1px solid var(--bs-border-color);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--bs-secondary-color);
+}
+
+.mp-weekdays > div {
+  padding: 0.5rem 0.5rem;
+  text-align: center;
+}
+
+.mp-weeks {
+  display: flex;
+  flex-direction: column;
+}
+
+.mp-week {
+  position: relative;
+  border-bottom: 1px solid var(--bs-border-color);
+  min-height: 118px;
+}
+.mp-week:last-child {
+  border-bottom: 0;
+}
+
+.mp-week-bg {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  z-index: 1;
+}
+
+.mp-day-cell {
+  border-right: 1px solid var(--bs-border-color);
+  padding: 0.35rem 0.45rem;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.mp-day-cell:last-child {
+  border-right: 0;
+}
+.mp-day-cell:hover {
+  background: rgba(var(--bs-primary-rgb, 13, 110, 253), 0.06);
+}
+.mp-day-cell.mp-day-outside {
+  background: rgba(128, 128, 128, 0.06);
+}
+.mp-day-cell.mp-day-outside .mp-day-num {
+  opacity: 0.45;
+}
+.mp-day-cell.mp-day-drop {
+  background: rgba(var(--bs-primary-rgb, 13, 110, 253), 0.18) !important;
+  box-shadow: inset 0 0 0 2px var(--bs-primary);
+}
+
+.mp-day-num {
+  font-size: 0.82rem;
+  font-weight: 600;
+  width: 26px;
+  height: 26px;
+  line-height: 26px;
+  text-align: center;
+  border-radius: 999px;
+  color: var(--bs-body-color);
+  pointer-events: none;
+}
+
+.mp-day-today .mp-day-num {
+  background: var(--bs-primary);
+  color: #fff;
+  font-weight: 700;
+}
+
+/* Multi-day meal span lanes overlaid cleanly under day numbers */
+.mp-week-lanes {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-auto-rows: 30px;
+  row-gap: 4px;
+  padding: 34px 0 8px;
+  pointer-events: none;
+}
+
+.mp-span {
+  pointer-events: auto;
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 30px;
+  margin: 0 3px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.1;
+  cursor: grab;
+  touch-action: none;
+  border: 1px solid transparent;
+  overflow: hidden;
+  transition: filter 0.12s ease, opacity 0.12s ease, box-shadow 0.12s ease;
+}
+.mp-span:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+.mp-span.mp-dragging {
+  opacity: 0.55;
+  cursor: grabbing;
+}
+
+.mp-span.mp-cont-left {
+  margin-left: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left-width: 0;
+}
+.mp-span.mp-cont-right {
+  margin-right: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right-width: 0;
+}
+
+/* Color themes: hue by meal type (--mp-rgb); recipes & free-form share solid styling, Eat Out is lighter + dashed */
+.mp-type-breakfast { --mp-rgb: 245, 158, 11; }
+.mp-type-lunch     { --mp-rgb: 59, 130, 246; }
+.mp-type-dinner    { --mp-rgb: 16, 185, 129; }
+.mp-type-side      { --mp-rgb: 168, 85, 247; }
+
+.mp-var-recipe,
+.mp-var-free {
+  background: rgba(var(--mp-rgb), 0.28);
+  border-color: rgba(var(--mp-rgb), 0.78);
+  color: var(--bs-body-color);
+}
+.mp-var-eatout {
+  background: rgba(var(--mp-rgb), 0.12);
+  border-color: rgba(var(--mp-rgb), 0.58);
+  border-style: dashed;
+  color: var(--bs-body-color);
+}
+.mp-badge-eatout {
+  background: rgba(var(--mp-rgb, 16, 185, 129), 0.16);
+  color: var(--bs-body-color);
+  border: 1px dashed rgba(var(--mp-rgb, 16, 185, 129), 0.75);
+}
+
+.mp-span-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.mp-span-days {
+  font-size: 0.7rem;
+  opacity: 0.75;
+  margin-left: 0.35rem;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+/* Left & right resize handles */
+.mp-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 14px;
+  cursor: ew-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+}
+.mp-handle-left { left: 0; }
+.mp-handle-right { right: 0; }
+
+.mp-handle::after {
+  content: "";
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.28;
+  transition: opacity 0.12s ease, height 0.12s ease;
+}
+.mp-span:hover .mp-handle::after,
+.mp-handle:hover::after {
+  opacity: 0.8;
+  height: 16px;
+}
+
+/* Modal recipe autocomplete */
+.mp-ac-wrap {
+  position: relative;
+}
+
+.mp-ac-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  z-index: 1065;
+  max-height: 240px;
+  overflow-y: auto;
+  border-radius: 0.5rem;
+}
+
+.mp-ac-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 42px;
+  text-align: left;
+  cursor: pointer;
+}
+.mp-ac-item.active {
+  background-color: var(--bs-primary);
+  border-color: var(--bs-primary);
+  color: #fff;
+}
+.mp-ac-item.active .text-secondary,
+.mp-ac-item.active .text-success {
+  color: rgba(255, 255, 255, 0.85) !important;
+}
+
+/* Floating drag pill */
+.mp-drag-ghost {
+  position: fixed;
+  z-index: 2000;
+  pointer-events: none;
+  padding: 0.3rem 0.65rem;
+  border-radius: 0.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  background: var(--bs-primary);
+  color: #fff;
+  transform: translate(-50%, -130%);
+  white-space: nowrap;
+}
+
+@media (max-width: 767.98px) {
+  .mp-week { min-height: 92px; }
+  .mp-week-lanes { grid-auto-rows: 26px; padding-top: 30px; }
+  .mp-span { height: 26px; font-size: 0.72rem; padding: 0 8px; }
+  .mp-span-days { display: none; }
+}
+
+@media (pointer: coarse) {
+  .mp-nav-btn { min-height: 42px; min-width: 42px; }
+  .mp-handle { width: 18px; }
+  .mp-handle::after { opacity: 0.45; }
+}

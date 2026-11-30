@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}Meal Plan: {{ app_name }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="static/css/mealplan-month.css?v={{ app_version }}">
+
+<div class="mp-shell">
+  <div class="mp-toolbar d-flex align-items-center justify-content-between flex-wrap gap-2 mt-2 mb-3">
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <h1 class="h4 mb-0 pr-page-title me-1"><i class="bi bi-calendar3 me-2"></i>Meal Plan</h1>
+      <div class="btn-group" role="group" aria-label="Month navigation">
+        <button type="button" class="btn btn-sm btn-outline-secondary mp-nav-btn" id="mp-prev"
+                data-on-click="mpPrevMonth()" aria-label="Previous month">
+          <i class="bi bi-chevron-left"></i>
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-secondary mp-nav-btn" id="mp-today"
+                data-on-click="mpGoToday()">Today</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary mp-nav-btn" id="mp-next"
+                data-on-click="mpNextMonth()" aria-label="Next month">
+          <i class="bi bi-chevron-right"></i>
+        </button>
+      </div>
+      <h2 class="h5 mb-0 ms-1 fw-semibold" id="mp-month-label"></h2>
+    </div>
+
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <div class="mp-legend d-none d-lg-flex align-items-center gap-2 small text-secondary me-1">
+        <span class="mp-legend-item"><span class="mp-dot mp-dot-breakfast"></span>Breakfast</span>
+        <span class="mp-legend-item"><span class="mp-dot mp-dot-lunch"></span>Lunch</span>
+        <span class="mp-legend-item"><span class="mp-dot mp-dot-dinner"></span>Dinner</span>
+        <span class="mp-legend-item"><span class="mp-dot mp-dot-side"></span>Side</span>
+        <span class="opacity-50">|</span>
+        <span class="mp-legend-item" title="Lighter dashed bar with shop icon"><span class="mp-swatch mp-swatch-eatout"></span>Eat Out</span>
+      </div>
+      <button type="button" class="btn btn-sm btn-primary" data-on-click="mpOpenAddToday()">
+        <i class="bi bi-plus-lg me-1"></i>Add meal
+      </button>
+    </div>
+  </div>
+
+  <div id="mp-notice" class="alert alert-warning py-2 px-3 small d-none" role="alert"></div>
+
+  <div class="mp-calendar" id="mp-calendar">
+    <div class="mp-weekdays" aria-hidden="true">
+      <div>Sun</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div>
+    </div>
+    <div id="mp-weeks" class="mp-weeks">
+      <div class="text-secondary small p-4 text-center">
+        <span class="spinner-border spinner-border-sm me-2"></span>Loading calendar…
+      </div>
+    </div>
+  </div>
+
+  <div class="small text-secondary mt-2 d-flex flex-wrap justify-content-between gap-2">
+    <span>Tap any date to add a meal. Drag a meal bar to move it, or drag its edges to change how many days it lasts.</span>
+  </div>
+</div>
+
+<!-- Add / Edit Meal Modal -->
+<div class="modal fade" id="mpMealModal" tabindex="-1" aria-labelledby="mp-modal-title">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form data-on-submit="mpSaveModal(event)">
+        <div class="modal-header">
+          <h5 class="modal-title" id="mp-modal-title">Plan a Meal</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body vstack gap-3">
+          <div id="mp-modal-err" class="alert alert-danger py-2 px-3 small d-none mb-0"></div>
+
+          <div class="mp-ac-wrap" id="mp-ac-wrap">
+            <label class="form-label d-flex align-items-center justify-content-between" for="mp-title">
+              <span>Meal or recipe</span>
+              <span id="mp-eatout-pill" class="badge mp-badge-eatout d-none"><i class="bi bi-shop me-1"></i>Eat Out</span>
+            </label>
+            <input type="text" class="form-control" id="mp-title" autocomplete="off"
+                   placeholder="Search your recipes or type anything (e.g. Eat Out - Tacos)…"
+                   role="combobox" aria-autocomplete="list" aria-expanded="false"
+                   aria-controls="mp-recipe-dropdown"
+                   data-on-input="mpTitleInput(this.value)">
+            <div id="mp-recipe-dropdown" class="mp-ac-menu list-group shadow d-none" role="listbox"></div>
+            <div class="form-text" id="mp-recipe-hint">Pick a recipe from autocomplete or enter free-form text. Phrases containing "Eat Out" are highlighted automatically.</div>
+          </div>
+
+          <div class="row g-2">
+            <div class="col-7">
+              <label class="form-label" for="mp-date">Start date</label>
+              <input type="date" class="form-control" id="mp-date" required data-on-change="mpUpdateRangeHint()">
+            </div>
+            <div class="col-5">
+              <label class="form-label" for="mp-type">Meal</label>
+              <select class="form-select" id="mp-type" data-on-change="mpMealTypeChanged()">
+                <option value="dinner">Dinner</option>
+                <option value="lunch">Lunch</option>
+                <option value="breakfast">Breakfast</option>
+                <option value="side">Side / Snack</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label" for="mp-days">How many days</label>
+            <div class="d-flex align-items-center gap-2">
+              <div class="input-group" style="max-width: 170px;">
+                <button type="button" class="btn btn-outline-secondary" data-on-click="mpStepDays(-1)" aria-label="One fewer day">
+                  <i class="bi bi-dash-lg"></i>
+                </button>
+                <input type="number" class="form-control text-center" id="mp-days" min="1" max="14" value="1"
+                       inputmode="numeric" data-on-input="mpDaysManualInput()">
+                <button type="button" class="btn btn-outline-secondary" data-on-click="mpStepDays(1)" aria-label="One more day">
+                  <i class="bi bi-plus-lg"></i>
+                </button>
+              </div>
+              <span class="small text-secondary" id="mp-days-hint">1 day</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer justify-content-between">
+          <div class="d-flex gap-2">
+            <button type="button" class="btn btn-outline-danger btn-sm d-none" id="mp-delete-btn" data-on-click="mpDeleteCurrent()">
+              <i class="bi bi-trash me-1"></i>Delete
+            </button>
+            <button type="button" class="btn btn-outline-success btn-sm d-none" id="mp-cook-btn" data-on-click="mpCookCurrent(this)">
+              <i class="bi bi-fire me-1"></i>Cook
+            </button>
+          </div>
+          <div class="d-flex gap-2">
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="mp-save-btn">
+              <i class="bi bi-check-lg me-1"></i>Save
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script type="application/json" id="mealplan-data">{{ {'backend': mealplan_backend, 'mealie_url': mealie_url or ''} | tojson }}</script>
+<script src="static/js/pages/mealplan-month.js?v={{ app_version }}"></script>
+{% endblock %}

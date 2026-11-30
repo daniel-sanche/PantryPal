@@ -349,6 +349,7 @@ def list_recipes(db: Session, search: str = "", limit: int = 50) -> list[dict]:
             "name": r.name,
             "slug": r.slug,
             "description": r.description or "",
+            "servings": r.servings or "",
             "totalTime": r.total_time or "",
             "serving_size": r.serving_size or "",
             "calories_per_serving": r.calories_per_serving,

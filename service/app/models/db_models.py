@@ -302,6 +302,8 @@ class MealPlanEntry(Base):
     entry_type = Column(String, nullable=False, default="dinner")
     title = Column(String, nullable=False, default="")
     recipe_slug = Column(String, nullable=True)          # native recipe, when one
+    # Pantry Pal: number of days this planned meal spans (1..14, default 1).
+    span_days = Column(Integer, nullable=False, default=1)
     created_at = Column(
         String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )

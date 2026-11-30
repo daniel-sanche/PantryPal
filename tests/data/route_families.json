@@ -448,6 +448,7 @@
  "POST /ui/start/suggested/dismiss": "kitchen",
  "PUT /api/proxy/{backend}/{path}": "fleet",
  "PUT /defaults/{default_id}": "kitchen",
+ "PUT /mealie/mealplan/{entry_id}": "kitchen",
  "PUT /mealie/recipes/{slug}": "kitchen",
  "PUT /mealie/shopping/items/{item_id}": "kitchen",
  "DELETE /setup/recipe-catalogs/{catalog_id}": "admin",

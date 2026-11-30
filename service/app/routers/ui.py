@@ -1014,10 +1014,11 @@ async def recipes_in_progress_page(request: Request):
 @router.get("/mealplan", response_class=HTMLResponse)
 async def mealplan_page(request: Request):
     from ..services import recipe_source
-    return templates.TemplateResponse(request, "mealplan.html", {
+    # Pantry Pal custom monthly meal plan calendar (keeps upstream mealplan.html intact).
+    return templates.TemplateResponse(request, "mealplan_month.html", {
         "request": request,
         "active": "mealplan",
-        # Where the plan lives: "native" (Pantry Raider's own table, the
+        # Where the plan lives: "native" (Pantry Pal's own table, the
         # default) or "mealie". Follows the recipe backend, since plan entries
         # reference the recipe library.
         "mealplan_backend": recipe_source.active_backend(),

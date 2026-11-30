@@ -4,6 +4,39 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-29 — Custom Monthly Meal Plan Calendar (`/ui/mealplan`)
+
+### Summary
+Replaced `/ui/mealplan` with a custom monthly calendar planner supporting month-to-month navigation, click-a-date meal creation, multi-day meal spans estimated from recipe servings (with manual override), drag-to-move and left/right edge resize handles (mouse + iPad touch), recipe autocomplete or free-form entry, and distinct color highlighting for entries containing **"Eat Out"**.
+
+### What Changed
+- **Schema & Meal Plan Store (`service/app/models/db_models.py`, `service/app/database.py`, `service/app/services/meal_plan.py`, `service/app/services/recipe_store.py`)**:
+  - Added `span_days` (`INTEGER`, default `1`) to `meal_plan_entries` with automatic `ALTER TABLE` backfill via `ensure_schema()`.
+  - Added `estimate_span_days(servings, serving_size)` (e.g. `4 servings` → `4 days`, `6 cookies` with `2 cookies` serving size → `3 days`, capped at 7 days by default), overlap-aware `list_range()` (so spans crossing month boundaries render in both months), `update_entry()` for moving/resizing/editing, and span-aware `summary()`.
+  - Exposed `servings` on `recipe_store.list_recipes()` and `GET /mealie/recipes`.
+- **Meal Plan API (`service/app/routers/mealie.py`, `tests/data/route_families.json`)**:
+  - Extended `GET /mealie/mealplan` to accept `start` / `end` ISO dates (up to 46 days for 6-week month grids) and return flat span-aware `entries` alongside the existing `days` map.
+  - Extended `POST /mealie/mealplan` with optional `span_days` (auto-estimated when omitted for a recipe).
+  - Added `PUT /mealie/mealplan/{entry_id}` and registered it in `tests/data/route_families.json`.
+- **Monthly Calendar UI (`service/app/templates/mealplan_month.html`, `service/app/static/css/mealplan-month.css`, `service/app/static/js/pages/mealplan-month.js`, `service/app/routers/ui.py`)**:
+  - Wired `GET /ui/mealplan` to `mealplan_month.html` (keeping upstream `mealplan.html` intact on disk).
+  - Implemented 7-column month grid with Prev / Today / Next controls, greedy multi-day lane packing across week rows (ordered Breakfast → Lunch → Dinner → Side), unified Pointer Events drag-to-move and left/right resize handles, Add/Edit modal with meal-type selector (auto-inferred from recipe category, defaulting to Dinner), instant saved-recipe autocomplete + free-form input + `-`/`+` days stepper, and meal-type color hues (amber Breakfast, blue Lunch, emerald Dinner, purple Side) where recipes (with book icon) and free-form entries (no icon) share solid styling and **Eat Out** uses the lighter dashed shade with a shop icon.
+
+### Files Added / Modified
+- Added: `service/app/templates/mealplan_month.html`
+- Added: `service/app/static/css/mealplan-month.css`
+- Added: `service/app/static/js/pages/mealplan-month.js`
+- Added: `tests/test_mealplan_month.py`
+- Modified: `service/app/models/db_models.py`
+- Modified: `service/app/database.py`
+- Modified: `service/app/services/meal_plan.py`
+- Modified: `service/app/services/recipe_store.py`
+- Modified: `service/app/routers/mealie.py`
+- Modified: `service/app/routers/ui.py`
+- Modified: `tests/data/route_families.json`
+
+---
+
 ## 2026-11-29 — Configurable Iframe Embedding for Home Assistant (`allowed_frame_ancestors`)
 
 ### Summary
