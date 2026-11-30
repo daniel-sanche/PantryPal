@@ -77,30 +77,37 @@ function recipeRow(r) {
     const slugArg = PR.escAttrJs(r.slug);
     const nameArg = PR.escAttrJs(r.name);
     const cats = Array.isArray(r.categories) ? r.categories.filter(Boolean) : [];
-    const catHtml = cats.length
-      ? '<div class="d-flex flex-wrap gap-1 mt-1">' + cats.map(c =>
-          `<span class="badge text-bg-secondary bg-opacity-25 text-body border" style="font-size:0.72rem;font-weight:500;">${PR.esc(c)}</span>`
-        ).join('') + '</div>'
-      : '';
     const nutParts = [];
     if (r.calories_per_serving != null && r.calories_per_serving !== '') nutParts.push(`${Number(r.calories_per_serving)} cal`);
     if (r.protein_per_serving != null && r.protein_per_serving !== '') nutParts.push(`${Number(r.protein_per_serving)}g protein`);
     if (r.carbs_per_serving != null && r.carbs_per_serving !== '') nutParts.push(`${Number(r.carbs_per_serving)}g carbs`);
     if (r.fat_per_serving != null && r.fat_per_serving !== '') nutParts.push(`${Number(r.fat_per_serving)}g fat`);
     const nutTitle = nutParts.length ? `Per ${r.serving_size || '1 plate'}: ${nutParts.join(' · ')}` : '';
+    const metaBadges = cats.map(c =>
+      `<span class="badge text-bg-secondary bg-opacity-25 text-body border" style="font-size:0.72rem;font-weight:500;">${PR.esc(c)}</span>`
+    );
+    if (r.calories_per_serving != null && r.calories_per_serving !== '') {
+      metaBadges.push(`<span class="badge bg-secondary" title="${PR.esc(nutTitle)}">${Number(r.calories_per_serving)} cal</span>`);
+    }
+    if (r.protein_per_serving != null && r.protein_per_serving !== '') {
+      metaBadges.push(`<span class="badge bg-secondary" title="${PR.esc(nutTitle)}">${Number(r.protein_per_serving)}g protein</span>`);
+    }
+    if (r.total_time) {
+      metaBadges.push(`<span class="badge bg-secondary"><i class="bi bi-clock me-1"></i>${PR.esc(r.total_time)}</span>`);
+    }
+    const metaHtml = metaBadges.length
+      ? '<div class="d-flex flex-wrap gap-1 mt-1">' + metaBadges.join('') + '</div>'
+      : '';
     return `
       <div class="card">
-        <div class="card-body py-2 d-flex align-items-center justify-content-between gap-2">
-          <div class="min-width-0">
+        <div class="card-body py-2 d-flex flex-wrap flex-lg-nowrap align-items-center justify-content-between gap-2">
+          <div class="min-width-0 flex-grow-1">
             <a href="#" class="fw-semibold" title="Read this recipe in the app"
                data-on-click="openMealiePreview(${slugArg}, ${nameArg}); return false;">${PR.esc(r.name)}</a>${sourceBadge(r)}${madeBadge(r)}
             ${r.description ? `<div class="small text-secondary recipe-desc">${PR.esc(r.description)}</div>` : ''}
-            ${catHtml}
+            ${metaHtml}
           </div>
-          <div class="d-flex align-items-center gap-2 flex-shrink-0">
-            ${r.calories_per_serving != null && r.calories_per_serving !== '' ? `<span class="badge bg-secondary" title="${PR.esc(nutTitle)}">${Number(r.calories_per_serving)} cal</span>` : ''}
-            ${r.protein_per_serving != null && r.protein_per_serving !== '' ? `<span class="badge bg-secondary" title="${PR.esc(nutTitle)}">${Number(r.protein_per_serving)}g protein</span>` : ''}
-            ${r.total_time ? `<span class="badge bg-secondary"><i class="bi bi-clock me-1"></i>${PR.esc(r.total_time)}</span>` : ''}
+          <div class="d-flex flex-wrap align-items-center gap-2 flex-shrink-0">
             <button class="btn btn-sm btn-outline-secondary" title="Read this recipe in the app"
                     data-on-click="openMealiePreview(${slugArg}, ${nameArg})">
               <i class="bi bi-eye me-1"></i>View
