@@ -18,7 +18,7 @@ Added **Shopping Trips** directly on the Monthly Meal Plan calendar (`/ui/mealpl
 - **Calendar UI (`service/app/templates/mealplan_month.html`, `service/app/static/css/mealplan-month.css`, `service/app/static/js/pages/mealplan-month.js`)**:
   - Rendered distinct cyan/teal shopping-trip bars with cart icon and live item-count badge (current unchecked + scheduled automations due by that date), with Pointer Events drag-to-move that recalculates projected counts for the new date.
   - Added `#mpTripModal` with store/date pickers and a live embedded shopping list (inventory autocomplete quick-add, live check-off, delete, automated/custom indicators, and a **Scheduled automations** section with 1-tap early add).
-  - Updated the calendar legend to dynamically show only the entry types actually present on the currently visible month.
+  - Updated the calendar legend to dynamically show only the entry types actually present on the currently visible month, and subtly muted/hatched past days and past bars so today and upcoming plans stand out.
 - **Cook Plan Modal Fix (`service/app/routers/mealie.py`, `service/app/services/recipe_match.py`, `service/app/templates/cook_clean.html`, `service/app/static/js/pages/cook-clean.js`)**:
   - Accepted integer `recipe_id` in `MealplanEntryPayload` / `MealplanUpdatePayload` (fixing the HTTP 422 `[object Object]` error when planning from the Cook tab) and added a **How many days** (`1..14`) stepper pre-filled from each recipe's servings estimate.
 

@@ -201,8 +201,10 @@
         var d = parseIso(iso);
         var outside = d.getMonth() !== viewMonth;
         var isToday = iso === today;
+        var isPast = iso < today;
         var cls = 'mp-day-cell'
           + (outside ? ' mp-day-outside' : '')
+          + (isPast ? ' mp-day-past' : '')
           + (isToday ? ' mp-day-today' : '');
         return '<div class="' + cls + '" data-date="' + iso + '" data-on-click="mpClickDay(' + PR.escAttrJs(iso) + ')">'
           + '<span class="mp-day-num">' + d.getDate() + '</span>'
@@ -229,6 +231,7 @@
           colSpan: colSpan,
           isStart: segStart === eStart,
           isEnd: segEnd === eEnd,
+          isPast: eEnd < today,
         });
       });
 
@@ -245,6 +248,7 @@
             colSpan: 1,
             isStart: true,
             isEnd: true,
+            isPast: t.date < today,
           });
         });
       }
@@ -278,7 +282,7 @@
           var tipParts = [t.store_name + ' shopping trip'];
           if (t.current_count) tipParts.push(t.current_count + ' on list');
           if (t.projected_count) tipParts.push(t.projected_count + ' scheduled');
-          return '<div class="mp-span mp-type-shopping mp-var-shopping" data-trip-id="' + t.id + '" '
+          return '<div class="mp-span mp-type-shopping mp-var-shopping' + (seg.isPast ? ' mp-span-past' : '') + '" data-trip-id="' + t.id + '" '
             + 'style="grid-column: ' + seg.colStart + ' / span 1; grid-row: ' + rowNum + ';" '
             + 'title="' + PR.esc(tipParts.join(' · ')) + '">'
             + '<i class="bi bi-cart3 me-1 flex-shrink-0"></i>'
@@ -292,6 +296,7 @@
         usedLegend[normalizeMealType(e.entry_type)] = true;
         if (eatOut) usedLegend.eatout = true;
         var cls = 'mp-span ' + spanClass(e)
+          + (seg.isPast ? ' mp-span-past' : '')
           + (seg.isStart ? '' : ' mp-cont-left')
           + (seg.isEnd ? '' : ' mp-cont-right');
         var icon = eatOut
