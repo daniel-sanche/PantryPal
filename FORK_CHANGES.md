@@ -16,6 +16,9 @@ Redesigned `/ui/current-recipe` (**On the Line**) into a calm, iPad-friendly two
   - Added optional `slot` support to `GET /current-recipe/timer-suggestions` and `POST /current-recipe/timers/start` so secondary concurrent courses also get inline step timer pills.
 - **Smarter Step Timer Naming (`service/app/services/recipe_timers.py`)**:
   - Improved automatic duration label extraction to ignore doneness adjectives after `until` (`until brown and crispy`), preserve phrasal objects (`Stir in Parmesan` → `Stir parmesan`, `Whisk in heavy cream` → `Whisk heavy cream`), pull the food noun from preceding `Add <food> ... and cook` clauses (`Cook garlic`, `Cook bacon`, `Cook chicken`), and use `step_sections` headings when disambiguating repeated timer verbs.
+- **From the Web `Save` & `Plan` Actions (`/ui/cook`, `service/app/templates/cook_clean.html`, `service/app/static/js/pages/cook-clean.js`, `service/app/routers/mealie.py`)**:
+  - Included native `id` in `POST /mealie/recipes/import-external` responses.
+  - Added **`Save`** (imports to My Recipes via `POST /mealie/recipes/import-external` and turns into **`Saved ✓`**) and **`Plan`** (opens the Plan modal with a subtle *"This will also save the recipe to My Recipes"* notice and automatically imports the recipe before adding it to the meal plan) on both **From the Web** cards and their quick-view modal.
 - **Recipes List Thumbnails (`service/app/static/js/pages/recipes.js`)**:
   - Added clickable `64×64` rounded photo thumbnails (`safeImageUrl(r.image)` with a clean placeholder tile when no photo exists) to every saved recipe row on `/ui/recipes`.
 - **Inline `[optional]` Markup Replacing Separate Optional Box (`service/app/templates/recipes.html`, `service/app/static/js/pages/recipes.js`, `service/app/services/recipe_match.py`, `service/app/services/current_recipe.py`, `service/app/static/js/pages/current-recipe.js`)**:

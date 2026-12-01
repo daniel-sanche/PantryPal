@@ -1879,7 +1879,7 @@ async def import_external_recipe(payload: ImportExternalPayload,
                                    source_url=recipe.get("source_url"),
                                    image_url=recipe.get("image"))
         slug = saved["slug"]
-        result = {"ok": True, "slug": slug, "name": recipe["name"],
+        result = {"ok": True, "id": saved.get("native_id"), "slug": slug, "name": recipe["name"],
                   "mealie_url": None,
                   "message": f"\"{recipe['name']}\" saved to your recipes."}
     else:

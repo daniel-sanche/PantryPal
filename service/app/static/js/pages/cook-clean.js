@@ -250,7 +250,8 @@
       + '<div class="cook-card-actions">'
       + '<button type="button" class="btn btn-sm btn-primary" data-on-click="' + cookAction + '">'
       + '<i class="bi bi-fire me-1"></i>Cook</button>'
-      + (isLocal && s.id ? '<button type="button" class="btn btn-sm btn-outline-secondary" data-on-click="openPlan(' + PR.escAttrJs(String(s.id)) + ', ' + PR.escAttrJs(s.name) + ', ' + cidArg + ')"><i class="bi bi-calendar-plus me-1"></i>Plan</button>' : '')
+      + (!isLocal ? '<button type="button" class="btn btn-sm btn-outline-info" id="save-btn-' + cid + '" data-on-click="saveExternalCard(' + cidArg + ', this)"><i class="bi bi-download me-1"></i>Save</button>' : '')
+      + ((isLocal && s.id) || !isLocal ? '<button type="button" class="btn btn-sm btn-outline-secondary" data-on-click="openPlanForCard(' + cidArg + ')"><i class="bi bi-calendar-plus me-1"></i>Plan</button>' : '')
       + (shoppableCount ? '<button type="button" class="btn btn-sm btn-outline-warning" data-on-click="addCardMissing(' + cidArg + ', this)"><i class="bi bi-cart-plus me-1"></i>Shop</button>' : '')
       + '</div>'
       + '</div>'
@@ -378,6 +379,7 @@
     var s = cardIndex[cid];
     if (!s) return;
     cookPreview = s;
+    cookPreviewCid = cid;
     var show = function (id, on) {
       var el = $(id);
       if (el) el.classList.toggle('d-none', !on);
@@ -388,6 +390,18 @@
     $('cpv-name').textContent = s.name || 'Recipe';
     var openBtn = $('cpv-open');
     openBtn.classList.add('d-none');
+    var saveBtn = $('cpv-save');
+    if (saveBtn) {
+      var showSave = s.source !== 'mealie';
+      saveBtn.className = 'btn btn-outline-info' + (showSave ? '' : ' d-none');
+      saveBtn.disabled = false;
+      saveBtn.innerHTML = '<i class="bi bi-download me-1"></i>Save';
+    }
+    var planBtn = $('cpv-plan');
+    if (planBtn) {
+      var canPlan = (s.source === 'mealie' && !!s.id) || s.source !== 'mealie';
+      planBtn.classList.toggle('d-none', !canPlan);
+    }
     var cartBtn = $('cpv-cart');
     var hasMissing = ((s.unmatched_ingredients || []).length + (s.optional_unmatched_ingredients || []).length) > 0;
     cartBtn.classList.toggle('d-none', !hasMissing);
@@ -590,8 +604,84 @@
     }
   }
 
+  var cookPreviewCid = null;
+
+  async function importExternalCard(s) {
+    var r = await fetch('mealie/recipes/import-external', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        external_id: s.external_id,
+        source: s.source,
+        add_missing_to_list: false,
+      }),
+    });
+    var d = await r.json().catch(function () { return {}; });
+    if (!r.ok) throw new Error(formatApiError(d, r.statusText));
+    s.source = 'mealie';
+    s.slug = d.slug || s.slug;
+    if (d.id != null) s.id = d.id;
+    else if (d.slug) s.id = d.slug;
+    return d;
+  }
+
+  function markCardSavedUi(cid) {
+    var cardBtn = cid ? $('save-btn-' + cid) : null;
+    if (cardBtn) {
+      cardBtn.disabled = true;
+      cardBtn.className = 'btn btn-sm btn-success';
+      cardBtn.innerHTML = '<i class="bi bi-check2 me-1"></i>Saved';
+    }
+  }
+
+  async function saveExternalCard(cid, btn) {
+    var s = cardIndex[cid];
+    if (!s || s.source === 'mealie') return;
+    var orig = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>'; }
+    try {
+      var d = await importExternalCard(s);
+      markCardSavedUi(cid);
+      showToast(d.message || ('Saved "' + (s.name || 'recipe') + '" to ' + LIBRARY_NAME));
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+      showToast('Could not save recipe: ' + (e.message || e), true);
+    }
+  }
+
+  async function saveFromPreview(btn) {
+    if (!cookPreview || cookPreview.source === 'mealie') return;
+    var orig = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving…'; }
+    try {
+      var d = await importExternalCard(cookPreview);
+      if (btn) {
+        btn.className = 'btn btn-success';
+        btn.innerHTML = '<i class="bi bi-check2 me-1"></i>Saved';
+      }
+      markCardSavedUi(cookPreviewCid);
+      showToast(d.message || ('Saved "' + (cookPreview.name || 'recipe') + '" to ' + LIBRARY_NAME));
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+      showToast('Could not save recipe: ' + (e.message || e), true);
+    }
+  }
+
+  function planFromPreview() {
+    if (!cookPreview) return;
+    var pvModal = bootstrap.Modal.getInstance($('cookPreviewModal'));
+    if (pvModal) pvModal.hide();
+    openPlanForCard(cookPreviewCid);
+  }
+
+  function openPlanForCard(cid) {
+    var card = cid ? cardIndex[cid] : null;
+    if (!card) return;
+    openPlan(card.source === 'mealie' ? card.id : null, card.name, cid);
+  }
+
   // ----------------------------------------------------------- meal plan --
   var planEstimateReason = '';
+  var planCardCid = null;
 
   function localTodayIso() {
     var d = new Date();
@@ -676,9 +766,13 @@
 
   function openPlan(recipeId, name, cid) {
     planRecipeId = recipeId != null ? String(recipeId) : null;
+    planCardCid = cid || null;
     $('plan-recipe-name').textContent = name || '';
     $('plan-date').value = localTodayIso();
     var card = cid ? cardIndex[cid] : null;
+    var isExternal = !!(card && card.source !== 'mealie');
+    var extNote = $('plan-external-note');
+    if (extNote) extNote.classList.toggle('d-none', !isExternal);
     var typeEl = $('plan-type');
     if (typeEl) {
       var cat = String(activeCategory || '').trim().toLowerCase();
@@ -695,13 +789,28 @@
     bootstrap.Modal.getOrCreateInstance($('planModal')).show();
   }
 
-  async function savePlan() {
-    if (!planRecipeId) return;
+  async function savePlan(btn) {
+    var card = planCardCid ? cardIndex[planCardCid] : null;
+    if (!planRecipeId && !(card && card.source !== 'mealie')) return;
     var err = $('plan-error');
     err.classList.add('d-none');
     var daysEl = $('plan-days');
     var spanDays = daysEl ? clampPlanDays(daysEl.value) : 1;
+    var saveBtn = btn || $('plan-save-btn');
+    var origLabel = saveBtn ? saveBtn.innerHTML : '';
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving…';
+    }
     try {
+      var savedExternal = false;
+      if (card && card.source !== 'mealie') {
+        await importExternalCard(card);
+        markCardSavedUi(planCardCid);
+        planRecipeId = card.id != null ? String(card.id) : (card.slug || null);
+        savedExternal = true;
+      }
+      if (!planRecipeId) throw new Error('Could not determine saved recipe ID.');
       var r = await fetch('mealie/mealplan', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -714,10 +823,18 @@
       var d = await r.json().catch(function () { return {}; });
       if (!r.ok) throw new Error(formatApiError(d, r.statusText));
       bootstrap.Modal.getInstance($('planModal')).hide();
-      showToast('Added to meal plan (' + (spanDays === 1 ? '1 day' : spanDays + ' days') + ')');
+      var spanTxt = spanDays === 1 ? '1 day' : spanDays + ' days';
+      showToast(savedExternal
+        ? ('Saved to ' + LIBRARY_NAME + ' & added to meal plan (' + spanTxt + ')')
+        : ('Added to meal plan (' + spanTxt + ')'));
     } catch (e) {
       err.textContent = e.message || String(e);
       err.classList.remove('d-none');
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = origLabel;
+      }
     }
   }
 
@@ -856,6 +973,10 @@
   window.toggleCardIngredients = toggleCardIngredients;
   window.loadSuggestions = loadSuggestions;
   window.openCookPreview = openCookPreview;
+  window.saveExternalCard = saveExternalCard;
+  window.saveFromPreview = saveFromPreview;
+  window.planFromPreview = planFromPreview;
+  window.openPlanForCard = openPlanForCard;
   window.cookThis = cookThis;
   window.cookExternal = cookExternal;
   window.cookFromPreview = cookFromPreview;
