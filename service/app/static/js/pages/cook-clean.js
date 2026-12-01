@@ -208,6 +208,20 @@
     return '<div class="small text-secondary"><i class="bi bi-cart-plus me-1"></i>Needs: ' + shown + extra + '</div>';
   }
 
+  function fmtCookDate(iso) {
+    var s = String(iso || '').slice(0, 10);
+    var p = s.split('-').map(Number);
+    if (p.length !== 3 || !p[0] || !p[1] || !p[2]) return s;
+    var d = new Date(p[0], p[1] - 1, p[2]);
+    var now = new Date();
+    var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    var diff = Math.round((today - d) / 86400000);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Yesterday';
+    var mo = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
+    return d.getFullYear() === now.getFullYear() ? (mo + ' ' + d.getDate()) : (mo + ' ' + d.getDate() + ', ' + d.getFullYear());
+  }
+
   function suggestionCard(s) {
     var cid = 'c' + (++cardSeq);
     cardIndex[cid] = s;
@@ -432,12 +446,18 @@
         d.fat_per_serving != null && (Number(d.fat_per_serving) + 'g fat'),
       ].filter(Boolean);
       var pvNutLine = pvNutParts.length ? ('Per ' + (d.serving_size || '1 plate') + ': ' + pvNutParts.join(' · ')) : '';
+      var pvMadeDates = Array.isArray(d.cook_dates) ? d.cook_dates : (Array.isArray(s.cook_dates) ? s.cook_dates : []);
+      var pvCookCount = Number(d.cook_count || s.cook_count || 0);
+      var pvMadeLine = pvCookCount > 0
+        ? ('Made ' + pvCookCount + '×' + (pvMadeDates.length ? ' (' + pvMadeDates.slice(0, 4).map(fmtCookDate).join(', ') + ')' : ''))
+        : '';
       $('cpv-meta').textContent = [
         d.servings,
         pvNutLine,
         d.prep_time && ('Prep ' + d.prep_time),
         d.cook_time && ('Cook ' + d.cook_time),
         d.total_time && ('Total ' + d.total_time),
+        pvMadeLine,
       ].filter(Boolean).join(' · ');
       $('cpv-description').textContent = d.description || '';
       $('cpv-ingredients').innerHTML = ingredientListHtml(d.ingredients, d.ingredient_sections);

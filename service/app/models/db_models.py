@@ -212,6 +212,7 @@ class RecipeCookCount(Base):
     source = Column(String, nullable=True)  # mealie | themealdb | spoonacular | forager
     count = Column(Integer, default=0)
     last_cooked_at = Column(String, nullable=True)  # ISO datetime of the last cook
+    dates_json = Column(Text, nullable=True)        # JSON list of YYYY-MM-DD cook dates
 
 
 class Recipe(Base):

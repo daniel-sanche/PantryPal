@@ -1522,6 +1522,8 @@ async def mealie_recipe_detail(slug: str = "", db: Session = Depends(get_db)):
         # The native store serves its own image and has no Mealie to open.
         preview["image"] = detail.get("image")
         preview["mealie_url"] = None
+        preview["source"] = "mealie"
+        await run_in_threadpool(cook_counts.annotate, db, [preview])
         return preview
     try:
         detail = await _client().get_recipe(slug)
@@ -1529,7 +1531,10 @@ async def mealie_recipe_detail(slug: str = "", db: Session = Depends(get_db)):
         raise HTTPException(502, f"Could not load this recipe from Mealie: {e}")
     if not detail:
         raise HTTPException(404, "That recipe could not be found in your Mealie library.")
-    return _mealie_recipe_preview(detail, slug)
+    preview = _mealie_recipe_preview(detail, slug)
+    preview["source"] = "mealie"
+    await run_in_threadpool(cook_counts.annotate, db, [preview])
+    return preview
 
 
 class ParseIngredientsPayload(BaseModel):

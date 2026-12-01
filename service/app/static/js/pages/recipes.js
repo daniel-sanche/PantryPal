@@ -60,14 +60,24 @@ function sourceBadge(r) {
   return `<span class="badge ${PR.esc(r.badge.css_class)} ms-1">${PR.esc(r.badge.label)}</span>`;
 }
 
-// "Made N times" once a recipe has been cooked; nothing for one never cooked
-// (FoodAssistant-bjps). Last-cooked date rides along as a tooltip.
-function madeBadge(r) {
-  const n = r.cook_count || 0;
-  if (!n) return '';
-  const label = n === 1 ? 'Made once' : `Made ${n} times`;
-  const when = r.last_cooked_at ? ` title="Last cooked ${PR.esc(String(r.last_cooked_at).slice(0, 10))}"` : '';
-  return `<span class="small text-secondary ms-2"${when}><i class="bi bi-check2-circle me-1"></i>${label}</span>`;
+function fmtCookDate(iso) {
+  const s = String(iso || '').slice(0, 10);
+  const p = s.split('-').map(Number);
+  if (p.length !== 3 || !p[0] || !p[1] || !p[2]) return s;
+  const d = new Date(p[0], p[1] - 1, p[2]);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((today - d) / 86400000);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Yesterday';
+  const mo = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
+  return d.getFullYear() === now.getFullYear() ? `${mo} ${d.getDate()}` : `${mo} ${d.getDate()}, ${d.getFullYear()}`;
+}
+
+// Keep the card list calm: cook history is captured in the background and
+// shown inside the recipe detail quick-view modal (#pv-meta) instead.
+function madeBadge() {
+  return '';
 }
 
 function recipeRow(r) {
@@ -279,10 +289,15 @@ async function openMealiePreview(slug, name) {
       d.fat_per_serving != null && `${Number(d.fat_per_serving)}g fat`,
     ].filter(Boolean);
     const nutLine = nutParts.length ? `Per ${d.serving_size || '1 plate'}: ${nutParts.join(' · ')}` : '';
+    const madeDates = Array.isArray(d.cook_dates) ? d.cook_dates : [];
+    const madeCount = Number(d.cook_count || 0);
+    const madeLine = madeCount > 0
+      ? `Made ${madeCount}×${madeDates.length ? ' (' + madeDates.slice(0, 5).map(fmtCookDate).join(', ') + ')' : ''}`
+      : '';
     document.getElementById('pv-meta').textContent =
       [d.servings, nutLine,
        d.prep_time && `Prep ${d.prep_time}`, d.cook_time && `Cook ${d.cook_time}`,
-       d.total_time && `Total ${d.total_time}`].filter(Boolean).join(' · ');
+       d.total_time && `Total ${d.total_time}`, madeLine].filter(Boolean).join(' · ');
     document.getElementById('pv-description').textContent = d.description || '';
     document.getElementById('pv-ingredients').innerHTML =
       ingredientListHtml(d.ingredients, d.ingredient_sections);

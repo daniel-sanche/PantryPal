@@ -314,17 +314,9 @@ function renderRecipe() {
     btn.classList.toggle('is-active', Math.abs(scale - target) < 0.02);
   });
 
-  // Cooked count badge
+  // Keep header calm: cook count is tracked in the background and shown in recipe detail.
   const cookedBadge = document.getElementById('cr-cooked-badge');
-  if (cookedBadge) {
-    const count = Number(r.cook_count || 0);
-    if (count > 0) {
-      cookedBadge.textContent = `Made ${count}×`;
-      cookedBadge.classList.remove('d-none');
-    } else {
-      cookedBadge.classList.add('d-none');
-    }
-  }
+  if (cookedBadge) cookedBadge.classList.add('d-none');
 
   // Open in Mealie anchor (kept gated on r.source === 'mealie' + MEALIE_URL)
   const mealieLink = document.getElementById('cr-open-mealie');

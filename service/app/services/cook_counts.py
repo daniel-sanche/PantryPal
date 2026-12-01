@@ -21,13 +21,14 @@ never blocks a cook or breaks the recipe list.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
-from ..models.db_models import RecipeCookCount
+from ..models.db_models import MealPlanEntry, RecipeCookCount
 
 logger = logging.getLogger("foodassistant.cook_counts")
 
@@ -76,6 +77,16 @@ def key_for_recipe(recipe: dict) -> str:
     )
 
 
+def _parse_dates_json(raw) -> list[str]:
+    try:
+        vals = json.loads(raw or "[]")
+        if isinstance(vals, list):
+            return [str(v)[:10] for v in vals if str(v or "").strip()]
+    except (TypeError, ValueError):
+        pass
+    return []
+
+
 def record_cook(db: Session, source, *, external_id=None, slug=None,
                 title=None) -> dict | None:
     """Bump the cook count for a recipe and stamp last_cooked_at. Returns the
@@ -89,16 +100,21 @@ def record_cook(db: Session, source, *, external_id=None, slug=None,
                .filter(RecipeCookCount.recipe_key == key)
                .one_or_none())
         now = _now_iso()
+        today_iso = date.today().isoformat()
         clean_title = (str(title).strip()[:200] if title else None)
         if row is None:
             row = RecipeCookCount(
                 recipe_key=key, title=clean_title,
                 source=(str(source or "").strip().lower() or None),
-                count=1, last_cooked_at=now)
+                count=1, last_cooked_at=now,
+                dates_json=json.dumps([today_iso]))
             db.add(row)
         else:
             row.count = (row.count or 0) + 1
             row.last_cooked_at = now
+            dates = _parse_dates_json(getattr(row, "dates_json", None))
+            dates.append(today_iso)
+            row.dates_json = json.dumps(dates)
             if clean_title and not row.title:
                 row.title = clean_title
         db.commit()
@@ -114,22 +130,119 @@ def record_cook(db: Session, source, *, external_id=None, slug=None,
         return None
 
 
-def counts_for(db: Session, keys: list[str]) -> dict[str, dict]:
-    """Batch lookup: one query for a set of recipe keys, so the recipe list
-    never does N+1. Returns ``{key: {"count", "last_cooked_at"}}`` for the keys
-    that have been cooked; missing keys are simply absent. Fails soft to {}."""
+def _date_in_spans(d_iso: str, spans: list[tuple[str, str]]) -> bool:
+    for start_s, end_s in spans:
+        if start_s <= d_iso <= end_s:
+            return True
+    return False
+
+
+def _span_bounds(start_iso: str, span_days: int | None) -> tuple[str, str]:
+    days = max(1, int(span_days or 1))
+    try:
+        sd = date.fromisoformat(start_iso[:10])
+        ed = sd + timedelta(days=days - 1)
+        return sd.isoformat(), ed.isoformat()
+    except ValueError:
+        return start_iso[:10], start_iso[:10]
+
+
+def counts_for(db: Session, keys: list[str], *, today: date | None = None) -> dict[str, dict]:
+    """Batch lookup combining On-the-Line ``recipe_cook_counts`` with strictly
+    past ``meal_plan_entries`` (``date < today``; deleted meal plans
+    automatically stop counting, and finishing a recipe on On the Line during
+    an already-planned meal span does not double-count). Returns
+    ``{key: {"count", "last_cooked_at", "dates"}}`` for recipes cooked at least
+    once; never-cooked keys are omitted."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return {}
+    today_iso = (today or date.today()).isoformat()
+
+    manual_by_key: dict[str, RecipeCookCount] = {}
     try:
         rows = (db.query(RecipeCookCount)
                 .filter(RecipeCookCount.recipe_key.in_(wanted))
                 .all())
+        manual_by_key = {r.recipe_key: r for r in rows}
     except Exception as exc:  # noqa: BLE001
         logger.info("cook count: batch lookup failed: %s", exc)
-        return {}
-    return {r.recipe_key: {"count": r.count or 0, "last_cooked_at": r.last_cooked_at}
-            for r in rows}
+
+    # Pull strictly past meal-plan entries (date < today) so a meal planned for
+    # today doesn't claim to be made before the day has passed.
+    slug_to_key = {
+        k[len("mealie:"):]: k
+        for k in wanted
+        if k.startswith("mealie:") and not k.startswith("mealie:t:")
+    }
+    plans_by_key: dict[str, list[tuple[str, int]]] = {}
+    if slug_to_key:
+        try:
+            mp_rows = (
+                db.query(MealPlanEntry)
+                .filter(
+                    MealPlanEntry.recipe_slug.in_(list(slug_to_key.keys())),
+                    MealPlanEntry.date < today_iso,
+                )
+                .order_by(MealPlanEntry.date.desc(), MealPlanEntry.id.desc())
+                .all()
+            )
+            for mp in mp_rows:
+                k = slug_to_key.get(mp.recipe_slug or "")
+                if k and mp.date:
+                    plans_by_key.setdefault(k, []).append((mp.date[:10], int(mp.span_days or 1)))
+        except Exception as exc:  # noqa: BLE001
+            logger.info("cook count: meal plan lookup failed: %s", exc)
+
+    out: dict[str, dict] = {}
+    for k in wanted:
+        mp_list = plans_by_key.get(k) or []
+        row = manual_by_key.get(k)
+        if not mp_list and (row is None or not (row.count or 0)):
+            continue
+
+        plan_dates = [d for d, _ in mp_list]
+        plan_spans = [_span_bounds(d, sp) for d, sp in mp_list]
+
+        extra_manual_dates: list[str] = []
+        extra_manual_count = 0
+        manual_stamp = None
+        if row is not None and (row.count or 0) > 0:
+            manual_stamp = row.last_cooked_at
+            recorded = _parse_dates_json(getattr(row, "dates_json", None))
+            if recorded:
+                for d in recorded:
+                    if not _date_in_spans(d, plan_spans):
+                        extra_manual_dates.append(d)
+                # Preserve any legacy count above len(recorded)
+                untracked = max(0, (row.count or 0) - len(recorded))
+                extra_manual_count = len(extra_manual_dates) + untracked
+            else:
+                # Legacy row without dates_json
+                last_d = (row.last_cooked_at or "")[:10]
+                overlapped = 1 if (last_d and _date_in_spans(last_d, plan_spans)) else 0
+                extra_manual_count = max(0, (row.count or 0) - overlapped)
+                if extra_manual_count > 0 and last_d:
+                    extra_manual_dates.append(last_d)
+
+        total = len(plan_dates) + extra_manual_count
+        if total <= 0:
+            continue
+
+        all_dates = sorted(plan_dates + extra_manual_dates, reverse=True)
+        newest_date = all_dates[0] if all_dates else ""
+        # Keep full ISO timestamp if manual stamp is at least as recent as newest date
+        if manual_stamp and (not newest_date or manual_stamp[:10] >= newest_date):
+            last_cooked = manual_stamp
+        else:
+            last_cooked = newest_date or manual_stamp
+
+        out[k] = {
+            "count": total,
+            "last_cooked_at": last_cooked,
+            "dates": all_dates,
+        }
+    return out
 
 
 def top_counts(db: Session, min_count: int = 1, limit: int = 10) -> list[dict]:
@@ -169,4 +282,6 @@ def annotate(db: Session, recipes: list[dict]) -> list[dict]:
         r["cook_count"] = info["count"] if info else 0
         if info and info.get("last_cooked_at"):
             r["last_cooked_at"] = info["last_cooked_at"]
+        if info and info.get("dates"):
+            r["cook_dates"] = info["dates"]
     return recipes

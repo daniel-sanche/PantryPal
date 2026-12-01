@@ -353,6 +353,8 @@ _COLUMN_ADDITIONS: dict[str, list[tuple[str, str]]] = {
     "recipe_ingredients": [("section", "VARCHAR")],
     # Pantry Pal: step section headings (grouped instructions).
     "recipe_steps": [("section", "VARCHAR")],
+    # Pantry Pal: individual On-the-Line cook dates for de-duping against meal plans.
+    "recipe_cook_counts": [("dates_json", "TEXT")],
     # Pantry Pal: multi-day meal plan spans (NULL reads as 1 day).
     "meal_plan_entries": [("span_days", "INTEGER")],
     # Pantry Pal: repeating shopping trips & per-occurrence overrides.

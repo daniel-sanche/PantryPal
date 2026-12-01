@@ -10,7 +10,7 @@ SERVICE = Path(__file__).resolve().parents[1] / "service"
 sys.path.insert(0, str(SERVICE))
 
 from app.database import SessionLocal  # noqa: E402
-from app.models.db_models import RecipeCookCount  # noqa: E402
+from app.models.db_models import MealPlanEntry, RecipeCookCount  # noqa: E402
 from app.services import cook_counts as cc  # noqa: E402
 
 
@@ -18,11 +18,13 @@ from app.services import cook_counts as cc  # noqa: E402
 def _clean_table():
     db = SessionLocal()
     db.query(RecipeCookCount).delete()
+    db.query(MealPlanEntry).delete()
     db.commit()
     db.close()
     yield
     db = SessionLocal()
     db.query(RecipeCookCount).delete()
+    db.query(MealPlanEntry).delete()
     db.commit()
     db.close()
 
@@ -142,3 +144,38 @@ def test_top_counts_respects_limit(db):
         for _ in range(2):
             cc.record_cook(db, "mealie", slug=f"r{i}", title=f"Recipe {i}")
     assert len(cc.top_counts(db, min_count=1, limit=3)) == 3
+
+
+def test_meal_plan_past_counts_and_dedupes_with_on_the_line(db):
+    from datetime import date, timedelta
+    today = date.today()
+    past = (today - timedelta(days=10)).isoformat()
+    yesterday = (today - timedelta(days=1)).isoformat()
+    future = (today + timedelta(days=5)).isoformat()
+
+    e_past = MealPlanEntry(date=past, entry_type="dinner", title="Pasta", recipe_slug="pasta", span_days=2)
+    e_yest = MealPlanEntry(date=yesterday, entry_type="dinner", title="Pasta", recipe_slug="pasta", span_days=2)
+    e_today = MealPlanEntry(date=today.isoformat(), entry_type="dinner", title="Pasta", recipe_slug="pasta", span_days=2)
+    e_future = MealPlanEntry(date=future, entry_type="dinner", title="Pasta", recipe_slug="pasta", span_days=2)
+    db.add_all([e_past, e_yest, e_today, e_future])
+    db.commit()
+
+    # Only strictly past entries (date < today) count; today and future do not count yet.
+    recipes = [{"source": "mealie", "slug": "pasta", "name": "Pasta"}]
+    cc.annotate(db, recipes)
+    assert recipes[0]["cook_count"] == 2
+    assert recipes[0]["cook_dates"] == [yesterday, past]
+
+    # Finishing on On the Line during yesterday's 2-day span (today) does not double-count.
+    cc.record_cook(db, "mealie", slug="pasta", title="Pasta")
+    recipes = [{"source": "mealie", "slug": "pasta", "name": "Pasta"}]
+    cc.annotate(db, recipes)
+    assert recipes[0]["cook_count"] == 2
+
+    # Deleting the older past entry drops the count immediately to 1.
+    db.delete(e_past)
+    db.commit()
+    recipes = [{"source": "mealie", "slug": "pasta", "name": "Pasta"}]
+    cc.annotate(db, recipes)
+    assert recipes[0]["cook_count"] == 1
+    assert recipes[0]["cook_dates"] == [yesterday]
