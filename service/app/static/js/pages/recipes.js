@@ -98,14 +98,31 @@ function recipeRow(r) {
     const metaHtml = metaBadges.length
       ? '<div class="d-flex flex-wrap gap-1 mt-1">' + metaBadges.join('') + '</div>'
       : '';
+    const img = safeImageUrl(r.image);
+    const thumbHtml = img
+      ? `<a href="#" class="flex-shrink-0" title="Read this recipe in the app"
+            data-on-click="openMealiePreview(${slugArg}, ${nameArg}); return false;">
+           <img src="${PR.esc(img)}" alt="${PR.esc(r.name || 'Recipe')} photo"
+                class="rounded" style="width:64px;height:64px;object-fit:cover;display:block"
+                loading="lazy" data-on-error="this.closest('a').remove()">
+         </a>`
+      : `<a href="#" class="flex-shrink-0 rounded bg-body-tertiary border d-flex align-items-center justify-content-center text-secondary text-decoration-none"
+            style="width:64px;height:64px" title="Read this recipe in the app"
+            aria-label="View ${PR.esc(r.name || 'Recipe')}"
+            data-on-click="openMealiePreview(${slugArg}, ${nameArg}); return false;">
+           <i class="bi bi-journal-richtext fs-4"></i>
+         </a>`;
     return `
       <div class="card">
         <div class="card-body py-2 d-flex flex-wrap flex-lg-nowrap align-items-center justify-content-between gap-2">
-          <div class="min-width-0 flex-grow-1">
-            <a href="#" class="fw-semibold" title="Read this recipe in the app"
-               data-on-click="openMealiePreview(${slugArg}, ${nameArg}); return false;">${PR.esc(r.name)}</a>${sourceBadge(r)}${madeBadge(r)}
-            ${r.description ? `<div class="small text-secondary recipe-desc">${PR.esc(r.description)}</div>` : ''}
-            ${metaHtml}
+          <div class="d-flex align-items-center gap-3 min-width-0 flex-grow-1">
+            ${thumbHtml}
+            <div class="min-width-0 flex-grow-1">
+              <a href="#" class="fw-semibold" title="Read this recipe in the app"
+                 data-on-click="openMealiePreview(${slugArg}, ${nameArg}); return false;">${PR.esc(r.name)}</a>${sourceBadge(r)}${madeBadge(r)}
+              ${r.description ? `<div class="small text-secondary recipe-desc">${PR.esc(r.description)}</div>` : ''}
+              ${metaHtml}
+            </div>
           </div>
           <div class="d-flex flex-wrap align-items-center gap-2 flex-shrink-0">
             <button class="btn btn-sm btn-outline-secondary" title="Read this recipe in the app"
