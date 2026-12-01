@@ -1,0 +1,37 @@
+name: Build and Push Container
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      DOCKER_HOST: tcp://dind:2375
+      REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Manual Auth to Forgejo Registry
+        run: |
+          mkdir -p ~/.docker
+          AUTH=$(echo -n "${{ github.actor }}:${{ secrets.REGISTRY_TOKEN }}" | base64 | tr -d '\n')
+          echo "{\"auths\":{\"forgejo-server:3000\":{\"auth\":\"$AUTH\"}}}" > ~/.docker/config.json
+
+      - name: Build and Push codex-builder
+        run: |
+          # The repository name, lowercased for Docker: forgejo-server:3000/<owner>/<repo>
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          IMAGE_NAME="forgejo-server:3000/$REPO_LOWER"
+          COMMIT_HASH="${{ github.sha }}"
+          SHORT_HASH="${COMMIT_HASH:0:7}"
+
+          echo "Building image: $IMAGE_NAME:latest and $IMAGE_NAME:$SHORT_HASH"
+
+          docker build --build-arg GIT_COMMIT="$COMMIT_HASH" -t "$IMAGE_NAME:latest" -t "$IMAGE_NAME:$SHORT_HASH" .
+          docker push "$IMAGE_NAME:latest"
+          docker push "$IMAGE_NAME:$SHORT_HASH"
