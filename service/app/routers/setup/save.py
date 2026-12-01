@@ -3,7 +3,7 @@ categories."""
 
 import asyncio
 import re
-from fastapi import Request
+from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
 from ...config import (
@@ -742,3 +742,63 @@ async def save_recipe_categories(payload: RecipeCategoriesPayload):
         "recipe_default_category": default_cat,
     })
     return {"ok": True, "categories": clean, "default_category": default_cat}
+
+
+class GcalSettingsPayload(BaseModel):
+    enabled: bool = False
+    service_account_json: str | None = None   # None/"" = keep existing; "__CLEAR__" = clear
+    meals_calendar_id: str = ""
+    shopping_calendar_id: str = ""
+    two_way: bool = True
+    sync_days_ahead: int = 60
+    event_config: dict | None = None
+
+
+@router.post("/gcal")
+async def save_gcal_settings(payload: GcalSettingsPayload):
+    """Save Google Calendar Service Account sync settings."""
+    from ...services import gcal_sync
+    updates: dict = {
+        "gcal_enabled": bool(payload.enabled),
+        "gcal_meals_calendar_id": (payload.meals_calendar_id or "").strip(),
+        "gcal_shopping_calendar_id": (payload.shopping_calendar_id or "").strip(),
+        "gcal_two_way": bool(payload.two_way),
+        "gcal_sync_days_ahead": max(7, min(365, int(payload.sync_days_ahead or 60))),
+    }
+    if payload.event_config is not None:
+        updates["gcal_event_times"] = gcal_sync.normalize_event_config(payload.event_config)
+    raw_sa = (payload.service_account_json or "").strip()
+    if raw_sa == _CLEAR:
+        updates["gcal_service_account_json"] = ""
+    elif raw_sa:
+        try:
+            gcal_sync.parse_service_account_json(raw_sa)
+        except gcal_sync.GcalError as e:
+            raise HTTPException(400, str(e))
+        updates["gcal_service_account_json"] = raw_sa
+
+    settings.save(updates)
+    return {
+        "ok": True,
+        "configured": gcal_sync.is_configured(),
+        "client_email": gcal_sync.configured_service_account_email(),
+        "event_config": gcal_sync.configured_event_config(),
+    }
+
+
+@router.post("/gcal/test")
+async def test_gcal_settings(payload: GcalSettingsPayload):
+    """Verify Google Calendar Service Account credentials and calendar sharing."""
+    from ...services import gcal_sync
+    raw_sa = (payload.service_account_json or "").strip()
+    use_sa = raw_sa if (raw_sa and raw_sa != _CLEAR) else None
+    m_id = (payload.meals_calendar_id or "").strip() or settings.gcal_meals_calendar_id
+    s_id = (payload.shopping_calendar_id or "").strip() or settings.gcal_shopping_calendar_id
+    try:
+        return await gcal_sync.test_connection(
+            service_account_json=use_sa,
+            meals_calendar_id=m_id,
+            shopping_calendar_id=s_id,
+        )
+    except gcal_sync.GcalError as e:
+        raise HTTPException(400, str(e))

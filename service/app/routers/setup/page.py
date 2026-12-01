@@ -22,6 +22,12 @@ from ...navigation import all_tabs, default_tabs, split_pane_pages
 from ...services import tunnel as tunnel_service
 from ...services.host_panel import mealie_action_state
 from ...recipe_categories import configured_recipe_categories, default_recipe_category
+from ...services.gcal_sync import (
+    configured_event_config as _gcal_event_config,
+    configured_service_account_email as _gcal_sa_email,
+    get_last_sync_info as _gcal_last_sync,
+    is_configured as _gcal_is_configured,
+)
 from ...storage_categories import (
     builtin_categories_for_editor, custom_categories, default_type_owners, editor_categories,
 )
@@ -272,6 +278,15 @@ async def setup_page(request: Request):
         "storage_default_owners": default_type_owners(),
         "recipe_categories": configured_recipe_categories(),
         "recipe_default_category": default_recipe_category(),
+        "gcal_configured": _gcal_is_configured(),
+        "gcal_enabled": bool(settings.gcal_enabled),
+        "gcal_two_way": bool(settings.gcal_two_way),
+        "gcal_meals_calendar_id": settings.gcal_meals_calendar_id or "",
+        "gcal_shopping_calendar_id": settings.gcal_shopping_calendar_id or "",
+        "gcal_sync_days_ahead": int(settings.gcal_sync_days_ahead or 60),
+        "gcal_event_config": _gcal_event_config(),
+        "gcal_service_account_email": _gcal_sa_email(),
+        "gcal_last_sync": _gcal_last_sync(),
         "themes": THEMES,
         # Saved named custom themes for the Theme dropdown, plus the colour set
         # and name to seed the builder from the active theme (FoodAssistant-nw49).

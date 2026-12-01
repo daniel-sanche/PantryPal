@@ -158,6 +158,8 @@ async def lifespan(app: FastAPI):
             _periodic_kitchen_history())
         app.state.shopping_automations_task = asyncio.create_task(
             _periodic_shopping_automations())
+        app.state.gcal_sync_task = asyncio.create_task(
+            _periodic_gcal_sync())
     # Home Assistant thermometer source (FoodAssistant-mnks): read configured
     # HA temperature entities into the gadgets state so probes work without a
     # host Bluetooth reader. Runs on every mode; the loop sits idle until the
@@ -602,6 +604,21 @@ async def _periodic_shopping_automations():
         except Exception:
             pass
         await asyncio.sleep(3600)
+
+
+async def _periodic_gcal_sync():
+    """Periodically run 2-way Google Calendar sync every 10 minutes (Pantry Pal)."""
+    from .database import SessionLocal
+    from .services import gcal_sync
+    await asyncio.sleep(45)
+    while True:
+        try:
+            if gcal_sync.is_configured():
+                with SessionLocal() as db:
+                    await gcal_sync.sync_all(db, pull=True, push=True)
+        except Exception:
+            pass
+        await asyncio.sleep(600)
 
 
 async def _periodic_usb_backup():

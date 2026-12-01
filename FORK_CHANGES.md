@@ -4,6 +4,48 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Google Calendar 2-Way Sync (Service Account Push & Pull)
+
+### Summary
+Added outbound **Google Calendar 2-way sync** for planned meals and shopping trips using a Google Cloud Service Account JSON key (zero OAuth browser flow, zero public URLs needed, zero extra dependencies beyond `cryptography` + `httpx`), with support for either a single combined calendar or separate **Meals** and **Shopping Trips** calendars and full step-by-step setup documentation inside Settings.
+
+### What Changed
+- **Sync Engine & DB Mapping (`service/app/services/gcal_sync.py`, `service/app/models/db_models.py`, `service/app/config.py`)**:
+  - Added `GcalSyncLink` (`gcal_sync_links`) table (with `ensure_schema()` column backfill in `service/app/database.py`) mapping Pantry Pal meal entries and shopping-trip occurrences to Google Calendar event IDs, last synced dates, payload hash, Google's `updated` timestamp, and optional user-dragged time overrides (`custom_start_time`, `custom_duration_min`, `custom_all_day`).
+  - Added `gcal_enabled`, `gcal_service_account_json` (`secret=True`), `gcal_meals_calendar_id`, `gcal_shopping_calendar_id`, `gcal_two_way`, `gcal_sync_days_ahead`, and `gcal_event_times` structured around **3 independent switches**:
+    1. **🛒 Shopping trips** (`enabled`, `all_day` or `time` + `duration_min`)
+    2. **🍽️ All-day meal banners** (`enabled`, covers all days of each meal's span)
+    3. **🍳 Cook-time events (`Make: <meal>`)** (`enabled`, `skip_eat_out` default `True` to skip *Eat Out* / *Takeout* / *Leftovers* entries, with independent per-meal-type toggles, start times, and durations for Breakfast, Lunch, Dinner, and Side).
+  - Built `GcalClient` (RS256 JWT assertion + cached Bearer tokens + cached calendar `timeZone` + Google Calendar v3 REST with `PATCH` all-day ↔ timed null-clearing) tagging all events with `extendedProperties.private.pantrypal_managed = "1"` so Pantry Pal never reads or touches personal calendar events.
+  - Built `sync_all()`:
+    - **2-way pull**: detects moves, multi-day meal resizes, custom time-of-day drags (including dragging a `🍳 Make:` event to an earlier prep day or deleting just the `Make:` block without removing the meal), and cancellations made in Google Calendar and applies them back to `meal_plan_entries` and `shopping_trips`.
+    - **Push**: creates, patches, or removes events for planned meals (full-span all-day `🍽️` / `☀️` / `🥗` / `🥄` banner + Day 1 timed `🍳 Make: <meal>` block when timed) and shopping trips (`🛒 <Store>` with configured time and projected shopping list items & notes in the description), automatically migrating events if you switch between combined and separate calendars.
+- **Automatic Triggers & Endpoints (`service/app/routers/setup/save.py`, `service/app/routers/setup/page.py`, `service/app/routers/mealie.py`, `service/app/main.py`, `service/app/routers/ui.py`, `tests/data/route_families.json`)**:
+  - Added `POST /setup/gcal`, `POST /setup/gcal/test` (`admin`), and `POST /mealie/mealplan/gcal-sync` (`kitchen`).
+  - Wired debounced instant background pushes (`gcal_sync.schedule_push()`) after every meal plan and shopping trip create/update/delete, plus a 10-minute periodic 2-way poll (`_periodic_gcal_sync`) in `main.py`.
+- **Settings UI + In-App Setup Guide & Meal Plan Sync Button (`service/app/templates/setup/_pane_personalization_recipes.html`, `service/app/static/js/setup/helpers.js`, `service/app/static/js/setup/dirty-guard.js`, `service/app/templates/mealplan_month.html`, `service/app/static/js/pages/mealplan-month.js`)**:
+  - Added the **Google Calendar sync** panel in **Settings → Recipes** with Enable & 2-way toggles, masked Service Account JSON field (showing configured `client_email` with 1-click Copy & Clear), Meals & optional Shopping Calendar IDs, **Save**, **Test connection**, **Sync now**, and a built-in step-by-step setup guide (`<details>`).
+  - Added a compact **Sync** button (`#mp-gcal-sync-btn`) to the `/ui/mealplan` toolbar whenever Google Calendar sync is configured.
+
+### Files Added / Modified
+- Added: `service/app/services/gcal_sync.py`
+- Added: `tests/test_gcal_sync.py`
+- Modified: `service/app/models/db_models.py`
+- Modified: `service/app/config.py`
+- Modified: `service/app/main.py`
+- Modified: `service/app/routers/setup/save.py`
+- Modified: `service/app/routers/setup/page.py`
+- Modified: `service/app/routers/mealie.py`
+- Modified: `service/app/routers/ui.py`
+- Modified: `service/app/templates/setup/_pane_personalization_recipes.html`
+- Modified: `service/app/static/js/setup/helpers.js`
+- Modified: `service/app/static/js/setup/dirty-guard.js`
+- Modified: `service/app/templates/mealplan_month.html`
+- Modified: `service/app/static/js/pages/mealplan-month.js`
+- Modified: `tests/data/route_families.json`
+
+---
+
 ## 2026-11-30 — Removal Reasons (Consumed / Thrown Away / Deleted) & Real 1-Tap Undo
 
 ### Summary

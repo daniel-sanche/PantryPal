@@ -47,5 +47,206 @@
               <span id="recipeCatSaveResult" class="small"></span>
             </div>
           {% endcall %}
+
+          {% call panel('Google Calendar sync',
+                        'Sync planned meals and shopping trips to Google Calendar from your LAN server (no public URL or OAuth needed).') %}
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-2 mb-3">
+              <div class="form-check form-switch m-0">
+                <input class="form-check-input" type="checkbox" role="switch" id="gcalEnabled"
+                       {% if gcal_enabled %}checked{% endif %}>
+                <label class="form-check-label small fw-semibold" for="gcalEnabled">Enable Google Calendar sync</label>
+              </div>
+              <div class="form-check form-switch m-0">
+                <input class="form-check-input" type="checkbox" role="switch" id="gcalTwoWay"
+                       {% if gcal_two_way %}checked{% endif %}>
+                <label class="form-check-label small" for="gcalTwoWay">2-way sync (move/resize/delete from Google Calendar)</label>
+              </div>
+            </div>
+
+            <div class="mb-3">
+              <div class="d-flex align-items-center justify-content-between gap-2 mb-1">
+                <label class="form-label small fw-semibold mb-0" for="gcalServiceAccountJson">Service Account JSON key</label>
+                {% if gcal_service_account_email %}
+                <span class="small text-success" id="gcalConfiguredEmailWrap">
+                  <i class="bi bi-check-circle me-1"></i>Configured:
+                  <code id="gcalConfiguredEmail">{{ gcal_service_account_email }}</code>
+                  <button type="button" class="btn btn-link btn-sm p-0 ms-1 text-decoration-none" data-on-click="copyGcalEmail()" title="Copy service account email">Copy</button>
+                  <button type="button" class="btn btn-link btn-sm p-0 ms-2 text-danger text-decoration-none" data-on-click="clearGcalKey()">Clear</button>
+                </span>
+                {% else %}
+                <span class="small text-secondary d-none" id="gcalConfiguredEmailWrap">
+                  <i class="bi bi-check-circle me-1"></i>Configured:
+                  <code id="gcalConfiguredEmail"></code>
+                  <button type="button" class="btn btn-link btn-sm p-0 ms-1 text-decoration-none" data-on-click="copyGcalEmail()" title="Copy service account email">Copy</button>
+                  <button type="button" class="btn btn-link btn-sm p-0 ms-2 text-danger text-decoration-none" data-on-click="clearGcalKey()">Clear</button>
+                </span>
+                {% endif %}
+              </div>
+              <textarea class="form-control form-control-sm font-monospace" id="gcalServiceAccountJson" rows="3"
+                        autocomplete="off" spellcheck="false"
+                        placeholder="{% if gcal_service_account_email %}Saved on server — paste a new JSON key only to replace it.{% else %}Paste the entire downloaded .json service account key here…{% endif %}"></textarea>
+              <div class="form-text">Stored privately on your server and never sent back to the browser.</div>
+            </div>
+
+            <div class="row g-2 mb-3">
+              <div class="col-12 col-md-6">
+                <label class="form-label small fw-semibold mb-1" for="gcalMealsCalendarId">Meals Calendar ID</label>
+                <input type="text" class="form-control form-control-sm font-monospace" id="gcalMealsCalendarId"
+                       value="{{ gcal_meals_calendar_id }}"
+                       placeholder="abc123...@group.calendar.google.com" autocomplete="off">
+                <div class="form-text">Leave Shopping Calendar ID blank to combine meals &amp; trips here.</div>
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label small fw-semibold mb-1" for="gcalShoppingCalendarId">Shopping Trips Calendar ID <span class="text-secondary fw-normal">(optional)</span></label>
+                <input type="text" class="form-control form-control-sm font-monospace" id="gcalShoppingCalendarId"
+                       value="{{ gcal_shopping_calendar_id }}"
+                       placeholder="Leave blank to share Meals calendar" autocomplete="off">
+                <div class="form-text">Fill in to keep 🛒 Shopping Trips on a separate calendar.</div>
+              </div>
+            </div>
+
+            <div class="mb-3" style="max-width: 220px;">
+              <label class="form-label small fw-semibold mb-1" for="gcalSyncDaysAhead">Sync window (days ahead)</label>
+              <input type="number" class="form-control form-control-sm" id="gcalSyncDaysAhead"
+                     min="7" max="365" value="{{ gcal_sync_days_ahead }}">
+            </div>
+
+            <div class="mb-3">
+              <div class="small fw-semibold mb-2">Events to sync</div>
+              <div class="vstack gap-2" id="gcalEventConfigBox">
+                {% set scfg = gcal_event_config.shopping %}
+                {% set bcfg = gcal_event_config.meal_banners %}
+                {% set ccfg = gcal_event_config.cook_events %}
+                {% set _dur_opts = [(15,'15 min'),(30,'30 min'),(45,'45 min'),(60,'1 hr'),(90,'1.5 hr'),(120,'2 hr'),(180,'3 hr')] %}
+
+                <!-- 1. Shopping trips -->
+                <div class="border rounded p-2">
+                  <div class="d-flex align-items-center justify-content-between gap-2">
+                    <div class="form-check form-switch m-0">
+                      <input class="form-check-input" type="checkbox" role="switch" id="gcalShopEnabled"
+                             {% if scfg.enabled %}checked{% endif %}
+                             data-on-change="toggleGcalSection('gcalShopOpts', this.checked)">
+                      <label class="form-check-label small fw-semibold" for="gcalShopEnabled">🛒 Shopping trips</label>
+                    </div>
+                    <span class="small text-secondary">Includes projected list in notes</span>
+                  </div>
+                  <div id="gcalShopOpts" class="d-flex align-items-center flex-wrap gap-2 mt-2 ps-4{% if not scfg.enabled %} d-none{% endif %}">
+                    <select class="form-select form-select-sm w-auto" id="gcalShopMode" aria-label="Shopping trip timing"
+                            data-on-change="toggleGcalShopTime(this.value)">
+                      <option value="all_day" {% if scfg.all_day %}selected{% endif %}>All day</option>
+                      <option value="timed" {% if not scfg.all_day %}selected{% endif %}>Specific time</option>
+                    </select>
+                    <div id="gcalShopTimeFields" class="d-flex align-items-center gap-2{% if scfg.all_day %} d-none{% endif %}">
+                      <input type="time" class="form-control form-control-sm w-auto" id="gcalShopTime"
+                             value="{{ scfg.time }}" aria-label="Shopping trip start time">
+                      <select class="form-select form-select-sm w-auto" id="gcalShopDur" aria-label="Shopping trip duration">
+                        {% for mins, dlabel in _dur_opts %}
+                        <option value="{{ mins }}" {% if scfg.duration_min == mins %}selected{% endif %}>{{ dlabel }}</option>
+                        {% endfor %}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 2. All-day meal banners -->
+                <div class="border rounded p-2">
+                  <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
+                    <div class="form-check form-switch m-0">
+                      <input class="form-check-input" type="checkbox" role="switch" id="gcalBannersEnabled"
+                             {% if bcfg.enabled %}checked{% endif %}>
+                      <label class="form-check-label small fw-semibold" for="gcalBannersEnabled">🍽️ All-day meal banners</label>
+                    </div>
+                    <span class="small text-secondary">Shows each meal across all days of its span</span>
+                  </div>
+                </div>
+
+                <!-- 3. Cook-time ("Make: <meal>") events -->
+                <div class="border rounded p-2">
+                  <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
+                    <div class="form-check form-switch m-0">
+                      <input class="form-check-input" type="checkbox" role="switch" id="gcalCookEnabled"
+                             {% if ccfg.enabled %}checked{% endif %}
+                             data-on-change="toggleGcalSection('gcalCookOpts', this.checked)">
+                      <label class="form-check-label small fw-semibold" for="gcalCookEnabled">🍳 Cook-time events (<em>Make: &lt;meal&gt;</em>)</label>
+                    </div>
+                    <span class="small text-secondary">Timed block on Day 1 for making the meal</span>
+                  </div>
+                  <div id="gcalCookOpts" class="vstack gap-2 mt-2 ps-4{% if not ccfg.enabled %} d-none{% endif %}">
+                    {% for mkind, mlabel in [('breakfast','☀️ Breakfast'),('lunch','🥗 Lunch'),('dinner','🍽️ Dinner'),('side','🥄 Side')] %}
+                    {% set mcfg = ccfg.meals[mkind] %}
+                    <div class="gcal-cook-row d-flex align-items-center flex-wrap gap-2" data-cook-kind="{{ mkind }}">
+                      <div class="form-check m-0" style="min-width: 120px;">
+                        <input class="form-check-input gcal-cook-on" type="checkbox" id="gcalCookOn-{{ mkind }}"
+                               {% if mcfg.enabled %}checked{% endif %}
+                               data-on-change="toggleGcalCookRow(this)">
+                        <label class="form-check-label small" for="gcalCookOn-{{ mkind }}">{{ mlabel }}</label>
+                      </div>
+                      <div class="d-flex align-items-center gap-2 gcal-cook-time-fields{% if not mcfg.enabled %} d-none{% endif %}">
+                        <input type="time" class="form-control form-control-sm w-auto gcal-cook-start"
+                               value="{{ mcfg.time }}" aria-label="{{ mlabel }} cook start time">
+                        <select class="form-select form-select-sm w-auto gcal-cook-dur" aria-label="{{ mlabel }} cook duration">
+                          {% for mins, dlabel in _dur_opts %}
+                          <option value="{{ mins }}" {% if mcfg.duration_min == mins %}selected{% endif %}>{{ dlabel }}</option>
+                          {% endfor %}
+                        </select>
+                      </div>
+                    </div>
+                    {% endfor %}
+                    <div class="form-check mt-1">
+                      <input class="form-check-input" type="checkbox" id="gcalCookSkipEatOut"
+                             {% if ccfg.skip_eat_out %}checked{% endif %}>
+                      <label class="form-check-label small text-secondary" for="gcalCookSkipEatOut">
+                        Skip <em>Eat Out</em>, <em>Takeout</em>, and <em>Leftovers</em> entries
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="form-text">If you drag an event to a different time (or drag a <em>Make:</em> block to prep a day early) in Google Calendar, Pantry Pal preserves your chosen time on future syncs.</div>
+            </div>
+
+            <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+              <button type="button" class="btn btn-primary btn-sm" id="gcalSaveBtn" data-on-click="saveGcalSettings()">
+                <i class="bi bi-check2 me-1"></i>Save
+              </button>
+              <button type="button" class="btn btn-outline-secondary btn-sm" id="gcalTestBtn" data-on-click="testGcalSettings()">
+                <i class="bi bi-plug me-1"></i>Test connection
+              </button>
+              <button type="button" class="btn btn-outline-info btn-sm" id="gcalSyncBtn" data-on-click="syncGcalNow()">
+                <i class="bi bi-arrow-repeat me-1"></i>Sync now
+              </button>
+              <span id="gcalStatusResult" class="small"></span>
+            </div>
+            {% if gcal_last_sync and gcal_last_sync.at %}
+            <div class="small text-secondary mb-2" id="gcalLastSyncLine">
+              Last sync: {{ gcal_last_sync.at }} — {{ gcal_last_sync.summary or gcal_last_sync.error }}
+            </div>
+            {% else %}
+            <div class="small text-secondary mb-2 d-none" id="gcalLastSyncLine"></div>
+            {% endif %}
+
+            <details class="mt-2 border rounded p-2">
+              <summary class="small fw-semibold" style="cursor:pointer;">
+                <i class="bi bi-question-circle me-1"></i>How to set up Google Calendar sync (one-time, ~3 minutes)
+              </summary>
+              <ol class="small text-secondary mt-2 mb-1 ps-3 vstack gap-1">
+                <li>Open <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a> and create a new project (e.g., <strong>Pantry Pal</strong>). No billing card is needed.</li>
+                <li>Go to <strong>APIs &amp; Services → Library</strong>, search for <strong>Google Calendar API</strong>, and click <strong>Enable</strong>.</li>
+                <li>Go to <strong>APIs &amp; Services → Credentials → + Create Credentials → Service Account</strong>, give it a name like <code>pantrypal</code>, click <strong>Create and Continue</strong>, skip the optional <em>Permissions / Role</em> step (no GCP role is needed), and click <strong>Done</strong>.</li>
+                <li>Click the new service account, open the <strong>Keys</strong> tab, click <strong>Add Key → Create new key → JSON</strong>, and download the <code>.json</code> file.</li>
+                <li>Open <a href="https://calendar.google.com/" target="_blank" rel="noopener">Google Calendar</a> on the web → <strong>Settings (⚙) → Add calendar → Create new calendar</strong>. Create either <strong>1 calendar</strong> (e.g. <em>Pantry Pal</em>) or <strong>2 calendars</strong> (<em>Meals</em> and <em>Shopping Trips</em>).</li>
+                <li>Open each new calendar's settings on the left:
+                  <ul class="mt-1">
+                    <li>Under <strong>Share with specific people or groups</strong>, click <strong>+ Add people</strong>, enter the service account's <code>client_email</code> (ends in <code>@….iam.gserviceaccount.com</code>), and set permission to <strong>Make changes to events</strong>.</li>
+                    <li>Scroll down to <strong>Integrate calendar</strong> and copy the <strong>Calendar ID</strong> (ends in <code>@group.calendar.google.com</code>).</li>
+                  </ul>
+                </li>
+                <li>Paste the downloaded JSON key and Calendar ID(s) above, toggle <strong>Enable Google Calendar sync</strong>, click <strong>Save</strong>, then click <strong>Test connection</strong> and <strong>Sync now</strong>.</li>
+              </ol>
+              <p class="small text-secondary mb-0 mt-2">
+                <strong>How 2-way sync works:</strong> Edits made in Pantry Pal push to Google Calendar right away. Moving, resizing, or deleting a meal or shopping trip in Google Calendar syncs back to Pantry Pal automatically every 10 minutes (or immediately when you tap <strong>Sync</strong> on the Meal Plan page). Pantry Pal only touches events it created and never reads your personal calendar events.
+              </p>
+            </details>
+          {% endcall %}
           {% endif %}
         </div>

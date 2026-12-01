@@ -399,3 +399,27 @@ class ShoppingTrip(Base):
     created_at = Column(
         String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )
+
+
+class GcalSyncLink(Base):
+    """Maps one Pantry Pal meal or shopping-trip occurrence to its Google Calendar event."""
+    __tablename__ = "gcal_sync_links"
+
+    id = Column(Integer, primary_key=True, index=True)
+    local_key = Column(String, nullable=False, unique=True, index=True)
+    kind = Column(String, nullable=False)            # "meal" | "trip"
+    calendar_id = Column(String, nullable=False)
+    gcal_event_id = Column(String, nullable=False, index=True)
+    last_start_date = Column(String, nullable=False) # YYYY-MM-DD (inclusive)
+    last_end_date = Column(String, nullable=False)   # YYYY-MM-DD (inclusive)
+    last_payload_hash = Column(String, nullable=False, default="")
+    last_gcal_updated = Column(String, nullable=False, default="")
+    meal_entry_id = Column(Integer, nullable=True)
+    trip_id = Column(Integer, nullable=True)
+    series_id = Column(Integer, nullable=True)
+    occurrence_date = Column(String, nullable=True)
+    # User time adjustments pulled from Google Calendar so Pantry Pal preserves
+    # custom times when syncing descriptions or dates.
+    custom_start_time = Column(String, nullable=True)     # "HH:MM" or None
+    custom_duration_min = Column(Integer, nullable=True)  # minutes or None
+    custom_all_day = Column(Integer, nullable=True)       # 1 = forced all-day, 0/None = default

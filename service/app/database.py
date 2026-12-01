@@ -368,6 +368,12 @@ _COLUMN_ADDITIONS: dict[str, list[tuple[str, str]]] = {
     "satellite_devices": [("caps", "VARCHAR"), ("client", "VARCHAR"),
                           ("peer", "VARCHAR"), ("reported_ip", "VARCHAR"),
                           ("trust", "VARCHAR"), ("ip_unverified", "INTEGER")],
+    # Pantry Pal: preserve user-dragged event times from Google Calendar.
+    "gcal_sync_links": [
+        ("custom_start_time", "VARCHAR"),
+        ("custom_duration_min", "INTEGER"),
+        ("custom_all_day", "INTEGER"),
+    ],
 }
 
 # How many column backfills the last ensure_schema() run could not apply.

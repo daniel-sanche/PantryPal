@@ -1709,6 +1709,35 @@
     openAddTripModal(todayIso(), false);
   }
 
+  async function mpSyncGcal() {
+    var btn = $('mp-gcal-sync-btn');
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Syncing…';
+    }
+    try {
+      var r = await fetch('mealie/mealplan/gcal-sync', { method: 'POST' });
+      var d = await r.json().catch(function () { return {}; });
+      if (!r.ok) throw new Error(d.detail || r.statusText);
+      await loadMonth();
+      if (btn) {
+        btn.classList.remove('btn-outline-secondary');
+        btn.classList.add('btn-success');
+        btn.innerHTML = '<i class="bi bi-check2 me-1"></i>Synced';
+        setTimeout(function () {
+          btn.classList.remove('btn-success');
+          btn.classList.add('btn-outline-secondary');
+          btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Sync';
+        }, 2000);
+      }
+    } catch (e) {
+      setStatus('Google Calendar sync failed: ' + (e.message || e), 'warning');
+      if (btn) btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Sync';
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function mpSwitchToTripModal() {
     var dateIso = ($('mp-date') && $('mp-date').value) || todayIso();
     var mealModal = bootstrap.Modal.getInstance($('mpMealModal'));
@@ -2160,6 +2189,7 @@
     window.mpSaveModal = mpSaveModal;
     window.mpDeleteCurrent = mpDeleteCurrent;
     window.mpCookCurrent = mpCookCurrent;
+    window.mpSyncGcal = mpSyncGcal;
 
     loadRecipesCache();
     loadMonth();

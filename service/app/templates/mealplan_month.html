@@ -34,6 +34,12 @@
         <span class="mp-legend-item d-none" data-legend="shopping"><span class="mp-dot mp-dot-shopping"></span>Shopping</span>
         {% endif %}
       </div>
+      {% if gcal_configured %}
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="mp-gcal-sync-btn"
+              title="Sync with Google Calendar" data-on-click="mpSyncGcal()">
+        <i class="bi bi-arrow-repeat me-1"></i>Sync
+      </button>
+      {% endif %}
       {% if shopping_backend == 'grocy' %}
       <button type="button" class="btn btn-sm btn-outline-info" id="mp-add-trip-btn" data-on-click="mpOpenAddTripToday()">
         <i class="bi bi-cart-plus me-1"></i>Shopping trip

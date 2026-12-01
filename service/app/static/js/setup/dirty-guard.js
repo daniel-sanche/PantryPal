@@ -11,7 +11,7 @@
     root.addEventListener('change', function () { dirty = true; });
   }, 400);
   // Any successful POST to a settings-save endpoint means the page is saved.
-  var SAVE_RE = /(setup\/save|setup\/cameras|setup\/ha\/|setup\/theme|setup\/scale|setup\/mode|setup\/storage-categories|setup\/update|admin\/logging|setup\/security|api\/credentials)/;
+  var SAVE_RE = /(setup\/save|setup\/cameras|setup\/ha\/|setup\/theme|setup\/scale|setup\/mode|setup\/storage-categories|setup\/recipe-categories|setup\/gcal|setup\/update|admin\/logging|setup\/security|api\/credentials)/;
   var _fetch = window.fetch;
   window.fetch = function (url, opts) {
     var p = _fetch.apply(this, arguments);

@@ -250,6 +250,8 @@ async def add_mealplan_entry(payload: MealplanEntryPayload,
                                             span_days=payload.span_days))
         except ValueError as e:
             raise HTTPException(400, str(e))
+        from ..services import gcal_sync
+        gcal_sync.schedule_push()
         return {"ok": True, "id": entry.get("id"), "entry": entry}
     m = _client()
     try:
@@ -285,6 +287,8 @@ async def update_mealplan_entry(entry_id: int, payload: MealplanUpdatePayload,
         raise HTTPException(400, str(e))
     if updated is None:
         raise HTTPException(404, "That planned meal could not be found.")
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True, "entry": updated}
 
 
@@ -293,6 +297,8 @@ async def delete_mealplan_entry(entry_id: int, db: Session = Depends(get_db)):
     if _native():
         if not await run_in_threadpool(meal_plan.delete_entry, db, entry_id):
             raise HTTPException(404, "That planned meal is already gone.")
+        from ..services import gcal_sync
+        gcal_sync.schedule_push()
         return {"ok": True}
     try:
         await _client().delete_mealplan_entry(entry_id)
@@ -607,6 +613,8 @@ async def create_mealplan_shopping_trip(
         )
     except ValueError as e:
         raise HTTPException(400, str(e))
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True, "trip": trip}
 
 
@@ -649,6 +657,8 @@ async def update_mealplan_shopping_trip(
         raise HTTPException(400, str(e))
     if trip is None:
         raise HTTPException(404, "That shopping trip could not be found.")
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True, "trip": trip}
 
 
@@ -670,7 +680,21 @@ async def delete_mealplan_shopping_trip(
         raise HTTPException(400, str(e))
     if not removed:
         raise HTTPException(404, "That shopping trip is already gone.")
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True}
+
+
+@router.post("/mealplan/gcal-sync")
+async def trigger_gcal_sync(db: Session = Depends(get_db)):
+    """Run an immediate 2-way Google Calendar sync for meals & shopping trips."""
+    from ..services import gcal_sync
+    if not gcal_sync.is_configured():
+        raise HTTPException(400, "Google Calendar sync is not enabled or configured yet. Open Settings → Recipes to set it up.")
+    try:
+        return await gcal_sync.sync_all(db, pull=True, push=True)
+    except gcal_sync.GcalError as e:
+        raise HTTPException(502, str(e))
 
 
 # ── Recipes ──────────────────────────────────────────────────────────────────

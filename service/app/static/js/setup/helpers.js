@@ -414,6 +414,196 @@ async function saveRecipeCategories() {
   }
 }
 
+function toggleGcalSection(elId, show) {
+  const el = document.getElementById(elId);
+  if (el) el.classList.toggle('d-none', !show);
+}
+
+function toggleGcalShopTime(mode) {
+  const el = document.getElementById('gcalShopTimeFields');
+  if (el) el.classList.toggle('d-none', mode === 'all_day');
+}
+
+function toggleGcalCookRow(chk) {
+  const row = chk && chk.closest ? chk.closest('.gcal-cook-row') : null;
+  if (!row) return;
+  const fields = row.querySelector('.gcal-cook-time-fields');
+  if (fields) fields.classList.toggle('d-none', !chk.checked);
+}
+
+function _collectGcalEventConfig() {
+  const cookMeals = {};
+  document.querySelectorAll('#gcalCookOpts .gcal-cook-row').forEach(row => {
+    const kind = row.dataset.cookKind;
+    if (!kind) return;
+    cookMeals[kind] = {
+      enabled: !!row.querySelector('.gcal-cook-on')?.checked,
+      time: (row.querySelector('.gcal-cook-start')?.value || '').trim() || '18:00',
+      duration_min: parseInt(row.querySelector('.gcal-cook-dur')?.value || '60', 10) || 60,
+    };
+  });
+  return {
+    shopping: {
+      enabled: !!document.getElementById('gcalShopEnabled')?.checked,
+      all_day: (document.getElementById('gcalShopMode')?.value || 'all_day') === 'all_day',
+      time: (document.getElementById('gcalShopTime')?.value || '').trim() || '10:00',
+      duration_min: parseInt(document.getElementById('gcalShopDur')?.value || '60', 10) || 60,
+    },
+    meal_banners: {
+      enabled: !!document.getElementById('gcalBannersEnabled')?.checked,
+    },
+    cook_events: {
+      enabled: !!document.getElementById('gcalCookEnabled')?.checked,
+      skip_eat_out: !!document.getElementById('gcalCookSkipEatOut')?.checked,
+      meals: cookMeals,
+    },
+  };
+}
+
+function _gcalPayload(overrideSa) {
+  const saEl = document.getElementById('gcalServiceAccountJson');
+  return {
+    enabled: !!document.getElementById('gcalEnabled')?.checked,
+    two_way: !!document.getElementById('gcalTwoWay')?.checked,
+    service_account_json: overrideSa !== undefined ? overrideSa : (saEl ? saEl.value.trim() : ''),
+    meals_calendar_id: (document.getElementById('gcalMealsCalendarId')?.value || '').trim(),
+    shopping_calendar_id: (document.getElementById('gcalShoppingCalendarId')?.value || '').trim(),
+    sync_days_ahead: parseInt(document.getElementById('gcalSyncDaysAhead')?.value || '60', 10) || 60,
+    event_config: _collectGcalEventConfig(),
+  };
+}
+
+function _setGcalStatus(msg, cls) {
+  const el = document.getElementById('gcalStatusResult');
+  if (!el) return;
+  el.className = 'small ' + (cls || 'text-secondary');
+  el.textContent = msg || '';
+}
+
+function _updateGcalEmailBadge(email) {
+  const wrap = document.getElementById('gcalConfiguredEmailWrap');
+  const code = document.getElementById('gcalConfiguredEmail');
+  const ta = document.getElementById('gcalServiceAccountJson');
+  if (!wrap || !code) return;
+  if (email) {
+    code.textContent = email;
+    wrap.classList.remove('d-none');
+    wrap.className = 'small text-success';
+    if (ta) ta.placeholder = 'Saved on server — paste a new JSON key only to replace it.';
+  } else {
+    code.textContent = '';
+    wrap.classList.add('d-none');
+    if (ta) ta.placeholder = 'Paste the entire downloaded .json service account key here…';
+  }
+}
+
+async function saveGcalSettings(overrideSa) {
+  const btn = document.getElementById('gcalSaveBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving…';
+  }
+  _setGcalStatus('');
+  try {
+    const r = await fetch('setup/gcal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(_gcalPayload(overrideSa)),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || r.statusText);
+    const ta = document.getElementById('gcalServiceAccountJson');
+    if (ta) ta.value = '';
+    _updateGcalEmailBadge(d.client_email || '');
+    _setGcalStatus(overrideSa === '__CLEAR__' ? 'Key cleared' : 'Saved', 'text-success');
+  } catch (e) {
+    _setGcalStatus(e.message || String(e), 'text-danger');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="bi bi-check2 me-1"></i>Save';
+    }
+  }
+}
+
+function clearGcalKey() {
+  saveGcalSettings('__CLEAR__');
+}
+
+function copyGcalEmail() {
+  const email = (document.getElementById('gcalConfiguredEmail')?.textContent || '').trim();
+  if (!email) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(email).then(
+      () => _setGcalStatus('Copied service account email', 'text-success'),
+      () => _setGcalStatus('Copy manually: ' + email, 'text-secondary')
+    );
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = email;
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); _setGcalStatus('Copied service account email', 'text-success'); } catch (_) {}
+    document.body.removeChild(ta);
+  }
+}
+
+async function testGcalSettings() {
+  const btn = document.getElementById('gcalTestBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Testing…';
+  }
+  _setGcalStatus('');
+  try {
+    const r = await fetch('setup/gcal/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(_gcalPayload()),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || r.statusText);
+    const cals = (d.calendars || []).map(c => `${c.role}: "${c.summary}"`).join(' · ');
+    _setGcalStatus('Connected — ' + (cals || d.client_email), 'text-success');
+  } catch (e) {
+    _setGcalStatus(e.message || String(e), 'text-danger');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="bi bi-plug me-1"></i>Test connection';
+    }
+  }
+}
+
+async function syncGcalNow() {
+  const btn = document.getElementById('gcalSyncBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Syncing…';
+  }
+  _setGcalStatus('');
+  try {
+    const r = await fetch('mealie/mealplan/gcal-sync', { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || r.statusText);
+    _setGcalStatus(d.summary || 'Synced', 'text-success');
+    const line = document.getElementById('gcalLastSyncLine');
+    if (line && d.synced_at) {
+      line.textContent = 'Last sync: ' + d.synced_at + ' — ' + (d.summary || 'Up to date');
+      line.classList.remove('d-none');
+    }
+  } catch (e) {
+    _setGcalStatus(e.message || String(e), 'text-danger');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Sync now';
+    }
+  }
+}
+
 function toggleAuthRequired() {
   const on = document.getElementById('auth_required').checked;
   const hint = document.getElementById('auth-pw-hint');

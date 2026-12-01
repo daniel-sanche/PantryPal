@@ -2019,6 +2019,18 @@ class Settings(BaseSettings):
     # Display order of storage category keys (built-in and custom interleaved)
     # on the Inventory dashboard and Move menu. Empty = built-ins then customs.
     storage_category_order: list = setting([], pull=True)
+    # Google Calendar 2-way sync (Service Account JSON, outbound from LAN).
+    gcal_enabled: bool = setting(False, pull=True)
+    gcal_service_account_json: str = setting("", secret=True)
+    gcal_meals_calendar_id: str = setting("", pull=True)
+    gcal_shopping_calendar_id: str = setting("", pull=True)
+    gcal_two_way: bool = setting(True, pull=True)
+    gcal_sync_days_ahead: int = setting(60, pull=True)
+    # Structured Google Calendar event switches & timing:
+    # {shopping: {enabled, all_day, time, duration_min},
+    #  meal_banners: {enabled},
+    #  cook_events: {enabled, meals: {breakfast|lunch|dinner|side: {enabled, time, duration_min}}}}
+    gcal_event_times: dict = setting({}, pull=True)
     # Customizable recipe categories shown as tabs on the Recipes page and as
     # one-tap pills in the recipe editor. See recipe_categories.py.
     recipe_categories: list = setting(
