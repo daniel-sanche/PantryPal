@@ -347,6 +347,8 @@ def test_start_endpoint_creates_timer_from_suggestion(monkeypatch, tmp_path):
     ("Stir in Parmesan until slightly thickened, about 1-2 minutes.", "Stir parmesan"),
     ("Add bacon and cook until brown and crispy, about 6-8 minutes.", "Cook bacon"),
     ("Add chicken to the skillet and cook, flipping once, until cooked through, about 2-3 minutes on each side.", "Cook chicken"),
+    ("Cook ground beef in a skillet over medium-high heat until browned, about 10-12 minutes.", "Cook ground beef"),
+    ("Brown chicken or sausage in a skillet over medium-high heat until cooked through, about 6-8 minutes.", "Brown chicken"),
 ])
 def test_improved_timer_labels_keep_food_names(step, expected):
     out = recipe_timers.parse_step_durations(step)

@@ -105,10 +105,19 @@ _STATE_MODS = frozenset({
 })
 
 
+_HEAT_LEVELS = frozenset({
+    "low", "medium", "high", "medium-low", "medium-high", "med", "med-low",
+    "med-high", "gentle", "moderate", "direct", "indirect", "residual", "off",
+})
+
+
 def _is_doneness_adjective(words: list[str], idx: int) -> bool:
     """True when ``words[idx]`` sits inside an 'until <adj>' doneness phrase
-    ('until brown and crispy', 'until golden brown', 'until set'), so it is
-    not mistaken for the main cooking verb."""
+    ('until brown and crispy', 'until golden brown', 'until set') or is the
+    noun 'heat' after a heat level ('over medium-high heat'), so it is not
+    mistaken for the main cooking verb."""
+    if words[idx].lower() == "heat" and idx > 0 and words[idx - 1].lower() in _HEAT_LEVELS:
+        return True
     k = idx - 1
     steps = 0
     while k >= 0 and steps < 4:
