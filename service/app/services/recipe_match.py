@@ -679,7 +679,7 @@ def partition_recipe_ingredients(ingredients: list[dict], stock: list[dict],
     owned: list[str] = []
     needed: list[str] = []
     for ing in ingredients or []:
-        text = strip_consumes_marker(_ingredient_text(ing).strip())
+        text = strip_optional_bracket(strip_consumes_marker(_ingredient_text(ing).strip()))
         ing_toks = _tokens(text)
         if not text or not ing_toks or ing_toks <= _FREEBIE_TOKENS:
             continue
@@ -729,6 +729,15 @@ _OPTIONAL_INLINE_RE = re.compile(
     r"(?:\(\s*optional\s*\)|\[\s*optional\s*\]|,\s*optional\b|\boptional\s*:)",
     re.IGNORECASE,
 )
+_OPTIONAL_BRACKET_RE = re.compile(r"\s*\[\s*optional\s*\]\s*", re.IGNORECASE)
+
+
+def strip_optional_bracket(text: str) -> str:
+    """Remove inline ``[optional]`` bracket markup from an ingredient line cleanly."""
+    cleaned = _OPTIONAL_BRACKET_RE.sub(" ", text or "")
+    cleaned = re.sub(r"\s+,", ",", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,")
+    return cleaned
 
 
 def is_optional_ingredient(text: str, section: str = "", ing=None) -> bool:

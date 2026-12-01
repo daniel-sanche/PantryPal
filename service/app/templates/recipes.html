@@ -322,15 +322,12 @@
             <li>One per line; end a line with <code>:</code> to start a group (e.g. <code>Sauce:</code>)</li>
             <li>Use <code>or</code> for alternatives and parentheses for comments</li>
             <li>Add <code>[consumes]</code> if the recipe uses up one full inventory unit (e.g. a whole can, jar, or frozen meal)</li>
+            <li>Add <code>[optional]</code> for optional items (won't block Ready to Cook; boosts rank when in stock; works inside any group)</li>
           </ul>
-          <textarea class="form-control font-monospace" id="ed-ingredients" rows="6"></textarea>
+          <textarea class="form-control font-monospace" id="ed-ingredients" rows="8"></textarea>
         </div>
         <div>
-          <label class="form-label" for="ed-optional-ingredients">Optional ingredients <span class="text-secondary small">(one per line; not required to be Ready to Cook, boost rank when in stock, still added to shopping list)</span></label>
-          <textarea class="form-control font-monospace" id="ed-optional-ingredients" rows="3" placeholder="e.g. Cheese&#10;Mushrooms"></textarea>
-        </div>
-        <div>
-          <label class="form-label" for="ed-instructions">Instructions <span class="text-secondary small">(one step per line)</span></label>
+          <label class="form-label" for="ed-instructions">Instructions <span class="text-secondary small">(one step per line; end a line with <code>:</code> to start a group)</span></label>
           <textarea class="form-control" id="ed-instructions" rows="7"></textarea>
         </div>
         <div class="text-danger small d-none" id="editor-error"></div>

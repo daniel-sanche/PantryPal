@@ -1,653 +1,1256 @@
-// On the Line page (templates/current-recipe.html).
-const CR_PAGE = JSON.parse(document.getElementById('current-recipe-data').textContent);
-// The public demo's Mealie is not reachable from a visitor's browser, so it
-// offers no Open Mealie links.
-const MEALIE_URL = document.documentElement.dataset.demo === '1' ? null : CR_PAGE.mealie_url;
-// A tablet in Pantry Raider mode cooks a recipe of its own, the one its cook
-// mode and voice follow. The page shows that one (the kitchen's while the
-// tablet has none) and its buttons act on it as the tablet's own pages do:
-// the kitchen's recipe becomes the tablet's own at the first tap. Courses
-// stay with the kitchen. A browser and the kitchen display show the
-// kitchen's recipes, courses and all.
-let crTablet = CR_PAGE.tablet === true;
-let crRecipe = null;
-let crTimerPoll = null;
+// On the Line — Cook Guide page controller
+// Supports: independent out-of-order step checkboxes, checkable ingredients,
+// multi-course tabs, slim active timers strip + slide-over Timers drawer,
+// inline step timer pills, zero-fear Finish Cooking pantry checklist,
+// Screen Wake Lock, text-size scaling, and smart empty state.
 
-
-function fmtQty(q) {
-  if (q === null || q === undefined || q === '') return '';
-  const n = Number(q);
-  if (Number.isNaN(n)) return PR.esc(q);
-  // Trim trailing zeros (e.g. 6.0 -> 6, 1.50 -> 1.5).
-  return n.toFixed(2).replace(/\.?0+$/, '');
-}
-
-function fmtClock(secs) {
-  secs = Math.max(0, Math.round(secs));
-  const m = Math.floor(secs / 60);
-  const s = secs % 60;
-  if (m >= 60) {
-    const h = Math.floor(m / 60);
-    return `${h}:${String(m % 60).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
-  }
-  return `${m}:${String(s).padStart(2,'0')}`;
-}
-
-function show(id) { document.getElementById(id).classList.remove('d-none'); }
-function hide(id) { document.getElementById(id).classList.add('d-none'); }
-
-let crAll = [];       // every recipe in progress
-let crFocus = 0;      // slot of the recipe shown in detail
-
-async function loadCurrentRecipe() {
-  // A pending Cooked confirmation belongs to the recipe it was opened for.
-  hide('cr-cooked-confirm');
-  show('cr-loading');
-  hide('cr-empty');
-  hide('cr-active');
-  hide('cr-courses');
+const _crRoot = document.getElementById('cr-page');
+const _crData = (() => {
   try {
-    if (crTablet && await loadTabletRecipe()) return;
-    const r = await fetch('current-recipe/all');
-    if (!r.ok) throw new Error(r.statusText);
-    crAll = (await r.json()).recipes || [];
+    const el = document.getElementById('current-recipe-data');
+    return el ? JSON.parse(el.textContent || '{}') : {};
+  } catch (_) {
+    return {};
+  }
+})();
+const MEALIE_URL = _crData.mealie_url || ((_crRoot && _crRoot.dataset.mealieUrl) ? _crRoot.dataset.mealieUrl : '');
+let crTablet = typeof _crData.tablet === 'boolean' ? _crData.tablet : !!(_crRoot && _crRoot.dataset.tablet === '1');
+
+let crAll = [];
+let crFocus = 0;
+let crRecipe = null;
+let crStep = null;
+let crSuggestions = [];
+let crTimers = [];
+let crTimersPollId = null;
+let crTimersTickId = null;
+let crFinishPreviewItems = [];
+let crEmptySearchTimer = null;
+let crAddSearchTimer = null;
+const crChimedIds = new Set();
+
+const CHECKS_PREFIX = 'cr_checks_v1:';
+
+// ── Utilities ────────────────────────────────────────────────────────────────
+
+function crShow(id) {
+  const el = document.getElementById(id);
+  if (el) el.classList.remove('d-none');
+}
+function crHide(id) {
+  const el = document.getElementById(id);
+  if (el) el.classList.add('d-none');
+}
+
+function recipeStorageKey(r) {
+  if (!r) return '';
+  const ident = (r.id || r.title || '').toString().trim().toLowerCase();
+  return ident ? CHECKS_PREFIX + ident : '';
+}
+
+function loadRecipeChecks(r) {
+  const key = recipeStorageKey(r);
+  if (!key) return { ings: [], steps: [] };
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return { ings: [], steps: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      ings: Array.isArray(parsed.ings) ? parsed.ings : [],
+      steps: Array.isArray(parsed.steps) ? parsed.steps : [],
+    };
+  } catch (_) {
+    return { ings: [], steps: [] };
+  }
+}
+
+function saveRecipeChecks(r, state) {
+  const key = recipeStorageKey(r);
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(state));
+  } catch (_) {}
+}
+
+function clearRecipeChecks(r) {
+  const key = recipeStorageKey(r);
+  if (!key) return;
+  try {
+    localStorage.removeItem(key);
+  } catch (_) {}
+}
+
+function fmtQty(n) {
+  if (n == null || Number.isNaN(n)) return '';
+  const rounded = Math.round(n * 100) / 100;
+  const whole = Math.floor(rounded);
+  const frac = rounded - whole;
+  const fracs = [
+    [0.25, '¼'],
+    [0.33, '⅓'],
+    [0.5, '½'],
+    [0.67, '⅔'],
+    [0.75, '¾'],
+  ];
+  for (const [v, sym] of fracs) {
+    if (Math.abs(frac - v) < 0.03) {
+      return whole > 0 ? `${whole} ${sym}` : sym;
+    }
+  }
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+// Keep exact duration label shape (covered by test_cook_by_voice.py).
+function fmtLength(sec) {
+  sec = Math.max(1, Math.round(sec || 0));
+  if (sec < 60) return `${sec} sec`;
+  if (sec < 600) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return s ? `${m} min ${s} sec` : `${m} min`;
+  }
+  const mins = Math.round(sec / 60);
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h) return m ? `${h} hr ${m} min` : `${h} hr`;
+  return `${mins} min`;
+}
+
+function fmtClock(sec) {
+  const total = Math.max(0, Math.ceil(sec || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function timerRemaining(t) {
+  if (typeof t.deadline_epoch === 'number') {
+    return Math.max(0, t.deadline_epoch - Date.now() / 1000);
+  }
+  return Math.max(0, Number(t.remaining_seconds || 0));
+}
+
+function chimeFinished() {
+  if (document.documentElement.getAttribute('data-quiet-mode') === 'true') return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 880;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.65);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.65);
+    osc.onended = () => { try { ctx.close(); } catch (_) {} };
+  } catch (_) {}
+}
+
+// ── Load active recipes (standard + tablet mode) ─────────────────────────────
+
+function show(id) { crShow(id); }
+function hide(id) { crHide(id); }
+
+async function loadTabletRecipe() {
+  const resp = await fetch('api/screens/recipe?full=1&extras=1');
+  if (resp.status === 404 || resp.status === 401 || resp.status === 403) {
+    crTablet = false;
+    return false;
+  }
+  if (!resp.ok) throw new Error(resp.statusText || 'Could not load tablet recipe');
+  const data = await resp.json();
+  const rec = data && data.recipe ? data.recipe : null;
+  crSuggestions = Array.isArray(data && data.suggestions) ? data.suggestions : [];
+  crStep = typeof (data && data.step) === 'number' ? data.step : null;
+  if (!rec) {
+    crAll = [];
+    crRecipe = null;
     hide('cr-loading');
-    if (!crAll.length) { show('cr-empty'); return; }
-    // Keep the focused slot if it still exists, else focus the first recipe.
-    if (!crAll.some(x => x.slot === crFocus)) crFocus = crAll[0].slot;
-    crRecipe = crAll.find(x => x.slot === crFocus) || crAll[0];
+    hide('cr-active');
+    show('cr-empty');
+  } else {
+    rec.slot = 0;
+    crAll = [rec];
+    crFocus = 0;
+    crRecipe = rec;
+    hide('cr-loading');
+    hide('cr-empty');
+    show('cr-active');
     renderCourseStrip();
     renderRecipe();
-    show('cr-active');
-    loadEquipment();
-    // Timers come from the primary (slot 0); show them only when it is focused.
-    if (crFocus === 0) { await loadTimerSuggestions(); startTimerPolling(); }
-    else {
-      crSuggestions = [];
-      document.getElementById('cr-quick-timers').classList.add('d-none');
-    }
-  } catch (e) {
-    hide('cr-loading');
-    show('cr-empty');
-    document.getElementById('cr-empty').querySelector('p').innerHTML =
-      `<span class="text-danger">Could not load the active recipe: ${PR.esc(e.message)}</span>`;
+    fillTimerButtons();
   }
-}
-
-// The recipe this tablet cooks, as its cook mode reads it, with the timers it
-// offers and the step it is on. False when the tablet is not known here (any
-// more): the page then shows the kitchen's recipes, as a browser does.
-async function loadTabletRecipe() {
-  const r = await fetch('api/screens/recipe?full=1&extras=1');
-  if (r.status === 403 || r.status === 404) { crTablet = false; return false; }
-  if (!r.ok) throw new Error(r.statusText);
-  const d = await r.json();
-  hide('cr-loading');
-  crFocus = 0;
-  if (!d.ok || !d.recipe) { crAll = []; crRecipe = null; show('cr-empty'); return true; }
-  crRecipe = Object.assign({}, d.recipe, { slot: 0 });
-  crAll = [crRecipe];
-  renderCourseStrip();
-  renderRecipe();
-  show('cr-active');
-  renderEquipment(d);
-  crSuggestions = d.suggestions || [];
-  fillTimerButtons();
-  crStep = d.step || null;
-  paintSteps();
   startTimerPolling();
   return true;
 }
 
-async function loadEquipment() {
-  document.getElementById('cr-equipment-wrap').classList.add('d-none');
-  let data = { equipment: [], missing_appliances: [] };
-  try {
-    const r = await fetch('current-recipe/equipment?slot=' + crFocus);
-    if (r.ok) data = await r.json();
-  } catch (e) { return; }
-  renderEquipment(data);
-}
-
-function renderEquipment(data) {
-  const wrap = document.getElementById('cr-equipment-wrap');
-  const list = document.getElementById('cr-equipment');
-  const miss = document.getElementById('cr-equipment-missing');
-  wrap.classList.add('d-none');
-  const eq = data.equipment || [];
-  if (!eq.length) return;
-  const missing = new Set(data.missing_appliances || []);
-  list.innerHTML = '';
-  eq.forEach(item => {
-    const chip = document.createElement('span');
-    const lacking = missing.has(item.name);
-    chip.className = 'badge ' + (lacking ? 'text-bg-warning' : 'text-bg-secondary');
-    chip.textContent = item.name + (lacking ? ' ?' : '');
-    list.appendChild(chip);
-  });
-  if (missing.size) {
-    miss.textContent = 'You may not have: ' + [...missing].join(', ') +
-      '. Update your kitchen in Settings > Kitchen > Recipe suggestions.';
-    miss.classList.remove('d-none');
-  } else { miss.classList.add('d-none'); }
-  wrap.classList.remove('d-none');
-}
-
-function renderCourseStrip() {
-  const strip = document.getElementById('cr-courses');
-  if (crAll.length < 2) { strip.classList.add('d-none'); strip.innerHTML = ''; return; }
-  strip.classList.remove('d-none');
-  strip.innerHTML = '';
-  crAll.forEach(rc => {
-    const b = document.createElement('button');
-    const on = rc.slot === crFocus;
-    b.className = 'btn btn-sm ' + (on ? 'btn-primary' : 'btn-outline-primary');
-    b.innerHTML = (rc.slot === 0 ? '<i class="bi bi-star-fill me-1"></i>' : '') + PR.esc(rc.title || 'Recipe');
-    b.onclick = () => { crFocus = rc.slot; loadCurrentRecipe(); };
-    strip.appendChild(b);
-  });
-}
-
-async function clearCurrentRecipe(btn) {
-  const title = (crRecipe && crRecipe.title) ? crRecipe.title : 'this recipe';
-  if (!(await PR.confirmBox('Its timers keep running.', { title: 'Stop cooking ' + title + '?', ok: 'Stop cooking' }))) return;
-  if (btn) btn.disabled = true;
+async function loadCurrentRecipe() {
   try {
     if (crTablet) {
-      await fetch('api/screens/recipe/clear', {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}',
-      });
-    } else {
-      await fetch('current-recipe/' + crFocus, { method: 'DELETE' });
+      const handled = await loadTabletRecipe();
+      if (handled) return;
     }
-  } catch (e) { /* ignore: reload reflects the truth */ }
-  if (btn) btn.disabled = false;
-  loadCurrentRecipe();
-}
-
-// Cooked is two steps (FoodAssistant-hyr67): the button only opens the
-// confirmation, and nothing leaves the pantry until "Use them up" is pressed.
-function askCooked() {
-  const box = document.getElementById('cr-cooked-confirm');
-  box.classList.remove('d-none');
-  box.scrollIntoView({block: 'nearest', behavior: 'smooth'});
-  document.getElementById('cr-cooked-no').focus();
-}
-
-function cancelCooked() {
-  document.getElementById('cr-cooked-confirm').classList.add('d-none');
-}
-
-async function confirmCooked(btn) {
-  if (btn) btn.disabled = true;
-  cancelCooked();
-  try {
-    // A tablet marks the recipe it shows cooked: its own, or the kitchen's.
-    const r = await fetch((crTablet ? 'api/screens/recipe' : 'current-recipe/' + crFocus) + '/cooked',
-      crTablet ? { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }
-        : { method: 'POST' });
-    if (!r.ok) throw new Error(await prErrText(r));
+    const r = await fetch('current-recipe/all');
+    if (!r.ok) throw new Error(r.statusText || 'Failed to load recipes');
     const data = await r.json();
-    if (data.ok === false) throw new Error(data.speech || 'No recipe is open.');
-    const n = (data.consumed || []).length;
-    // The leftovers prompt now lives in the Pending page Action Items inbox.
-    PR.notice('Consumed ' + n + ' item' + (n === 1 ? '' : 's') +
-          ' from inventory. A "save to leftovers?" item is waiting on the Pending page.',
-          { title: 'Marked cooked' });
-  } catch (e) {
-    PR.notice('Could not mark the recipe cooked. ' + prReason(e));
-  }
-  if (btn) btn.disabled = false;
-  loadCurrentRecipe();
-}
-
-function renderRecipe() {
-  const r = crRecipe;
-  document.getElementById('cr-title').textContent = r.title || 'Untitled recipe';
-  // Source, plus a "made before" note once this recipe has been cooked
-  // (FoodAssistant-bjps). No count shows for a recipe new to you.
-  let meta = r.source ? `Source: ${r.source}` : '';
-  const madeN = r.cook_count || 0;
-  if (madeN) {
-    const made = madeN === 1 ? 'Made once before' : `Made ${madeN} times before`;
-    meta = meta ? `${meta} · ${made}` : made;
-  }
-  document.getElementById('cr-source').textContent = meta;
-
-  // Link back to Mealie when this recipe came from there (FoodAssistant-f546).
-  const openMealie = document.getElementById('cr-open-mealie');
-  const slug = r.id || r.slug;
-  if (MEALIE_URL && r.source === 'mealie' && slug) {
-    openMealie.href = `${MEALIE_URL}/g/home/r/${encodeURIComponent(slug)}`;
-    openMealie.classList.remove('d-none');
-  } else {
-    openMealie.classList.add('d-none');
-  }
-
-  // Servings input reflects scaled servings (base servings * scale).
-  const scale = r.servings_scale || 1;
-  const base = r.servings || 1;
-  document.getElementById('cr-servings').value = Math.round(base * scale);
-
-  // A heading row opens each ingredient group when the recipe has them (sz4h);
-  // a recipe with no sections renders as one flat list, exactly as before.
-  const ing = document.getElementById('cr-ingredients');
-  let prevSection = null;
-  ing.innerHTML = (r.ingredients || []).map(i => {
-    const qty = i.scaled_quantity != null ? i.scaled_quantity : i.quantity;
-    const amount = [fmtQty(qty), PR.esc(i.unit || '')].filter(Boolean).join(' ');
-    const section = String(i.section || '').trim();
-    let heading = '';
-    if (section && section !== prevSection) {
-      heading = `<li class="list-group-item bg-transparent px-0 border-0 pb-0 fw-semibold">${PR.esc(section)}</li>`;
+    crAll = Array.isArray(data.recipes) ? data.recipes : [];
+    crStep = null;
+    hide('cr-loading');
+    if (!crAll.length) {
+      crRecipe = null;
+      crSuggestions = [];
+      hide('cr-active');
+      show('cr-empty');
+      if (typeof loadEmptyStateSuggestions === 'function') loadEmptyStateSuggestions();
+      if (typeof renderDrawerRecipeTimers === 'function') renderDrawerRecipeTimers();
+      startTimerPolling();
+      return;
     }
-    prevSection = section || null;
-    return heading + `<li class="list-group-item bg-transparent px-0 d-flex justify-content-between gap-2">
-      <span>${PR.esc(i.name)}</span>
-      <span class="text-secondary text-nowrap">${amount}</span>
-    </li>`;
-  }).join('') || '<li class="list-group-item bg-transparent px-0 text-secondary">No ingredients listed.</li>';
-
-  // Each step has a slot for its own timer buttons, filled once the
-  // suggestions are in. On the primary recipe a tap marks the step you are on.
-  const steps = document.getElementById('cr-steps');
-  const mark = crFocus === 0;
-  steps.classList.toggle('can-mark', mark);
-  document.getElementById('cr-step-hint').classList.toggle('d-none', !mark || !(r.steps || []).length);
-  steps.innerHTML = (r.steps || []).map((s, i) => `<li class="mb-2" data-step="${i + 1}"${mark ? ` data-on-click="markStep(${i + 1})"` : ''}>${PR.esc(s)}<div class="cr-step-timers d-none" data-step-timers="${i}"></div></li>`).join('')
-    || '<li class="text-secondary">No steps listed.</li>';
-
-  const notes = document.getElementById('cr-notes');
-  if (r.notes) {
-    notes.innerHTML = `<i class="bi bi-sticky me-1"></i>${PR.esc(r.notes)}`;
-    notes.classList.remove('d-none');
-  } else {
-    notes.classList.add('d-none');
-  }
-}
-
-function showToast(msg, isError = false) {
-  const toast = document.getElementById('crToast');
-  toast.className = `toast align-items-center border-0 text-bg-${isError ? 'danger' : 'success'}`;
-  document.getElementById('crToastMsg').textContent = msg;
-  new bootstrap.Toast(toast, { delay: 3000 }).show();
-}
-
-// Ask before printing the same recipe again within a minute (FoodAssistant-r1nf).
-// It is easy to hit Print twice in a row (a stuck job, a double tap); this only
-// guards accidental repeats, so it remembers just the last id + time in memory.
-const RECENT_PRINT_WINDOW_MS = 60000;
-let _lastPrinted = null; // {id, at}
-async function confirmIfRecentlyPrinted(id) {
-  const now = Date.now();
-  if (_lastPrinted && _lastPrinted.id === id && (now - _lastPrinted.at) < RECENT_PRINT_WINDOW_MS) {
-    if (!(await PR.confirmBox('You printed this less than a minute ago.', { title: 'Print it again?', ok: 'Print' }))) return false;
-  }
-  _lastPrinted = { id, at: now };
-  return true;
-}
-
-// Print the recipe as it appears on screen (FoodAssistant-fb8x). Built as text
-// client-side so the printout matches the current scaled servings and works for
-// recipes that did not come from Mealie. The server lays it out onto a page.
-async function printRecipe(btn) {
-  const r = crRecipe;
-  if (!r) return;
-  const recipeId = r.id || r.slug || r.title;
-  if (recipeId && !(await confirmIfRecentlyPrinted(recipeId))) return;
-  const scale = r.servings_scale || 1;
-  const base = r.servings || 1;
-  const lines = [];
-  lines.push(`Serves ${Math.round(base * scale)}`);
-  lines.push('');
-  lines.push('Ingredients');
-  (r.ingredients || []).forEach(i => {
-    const qty = i.scaled_quantity != null ? i.scaled_quantity : i.quantity;
-    const amount = [fmtQty(qty), i.unit || ''].filter(Boolean).join(' ');
-    lines.push(`- ${[amount, i.name].filter(Boolean).join(' ')}`);
-  });
-  lines.push('');
-  lines.push('Steps');
-  (r.steps || []).forEach((s, idx) => lines.push(`${idx + 1}. ${s}`));
-  if (r.notes) { lines.push(''); lines.push('Notes'); lines.push(r.notes); }
-  const orig = btn ? btn.innerHTML : '';
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>'; }
-  try {
-    const resp = await fetch('printing/document', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ title: r.title || 'Recipe', text: lines.join('\n') }),
-    });
-    const d = await resp.json().catch(() => ({}));
-    if (!resp.ok || !d.ok) throw new Error(d.detail || d.error || resp.statusText);
-    showToast('Recipe sent to the printer.');
-  } catch (e) {
-    showToast('Print failed: ' + e.message, true);
-  } finally {
-    if (btn) { btn.disabled = false; btn.innerHTML = orig; }
-  }
-}
-
-async function applyScale(factor) {
-  try {
-    // A tablet scales its own copy, so the kitchen's servings stay as they are.
-    const r = await fetch(crTablet ? 'api/screens/recipe/scale' : 'current-recipe/' + crFocus + '/scale', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({factor}),
-    });
-    if (!r.ok) throw new Error(await prErrText(r));
-    // The answer is the recipe alone: keep what the load added beside it
-    // (its slot, how many times it was made).
-    crRecipe = Object.assign({}, crRecipe, (await r.json()).recipe);
+    const found = crAll.find(item => item.slot === crFocus);
+    crRecipe = found || crAll[0];
+    crFocus = crRecipe.slot;
+    hide('cr-empty');
+    show('cr-active');
+    renderCourseStrip();
+    await loadTimerSuggestions();
     renderRecipe();
-    // The steps were drawn again: put back their timer buttons and the marker.
-    fillTimerButtons();
-    if (crFocus === 0) paintSteps();
+    if (typeof renderDrawerRecipeTimers === 'function') renderDrawerRecipeTimers();
+    startTimerPolling();
   } catch (e) {
-    PR.notice('Could not rescale: ' + e.message);
-  }
-}
-
-function servingsToFactor(target) {
-  const base = crRecipe.servings || 1;
-  return Math.max(1, target) / base;
-}
-
-function bumpServings(delta) {
-  const input = document.getElementById('cr-servings');
-  const target = Math.max(1, (parseInt(input.value, 10) || 1) + delta);
-  input.value = target;
-  applyScale(servingsToFactor(target));
-}
-
-document.getElementById('cr-servings')?.addEventListener('change', function() {
-  const target = Math.max(1, parseInt(this.value, 10) || 1);
-  this.value = target;
-  applyScale(servingsToFactor(target));
-});
-
-let crSuggestions = [];
-let crStep = null;          // the step the kitchen is on, from 1, or null
-const crFinished = new Set();
-
-function suggestionKey(s) { return String(s.label).toLowerCase() + '|' + Math.round(s.seconds); }
-
-// A timer's length for a button: "30 sec", "1 min 30 sec", "10 min",
-// "1 hr 30 min". Seconds show under ten minutes, where they matter.
-function fmtLength(secs) {
-  secs = Math.max(0, Math.round(secs));
-  if (secs < 60) return `${secs} sec`;
-  let h = Math.floor(secs / 3600);
-  if (h) {
-    let m = Math.round((secs - h * 3600) / 60);
-    if (m === 60) { h += 1; m = 0; }
-    return m ? `${h} hr ${m} min` : `${h} hr`;
-  }
-  if (secs >= 600) return `${Math.round(secs / 60)} min`;
-  const m = Math.floor(secs / 60), s = secs % 60;
-  return s ? `${m} min ${s} sec` : `${m} min`;
-}
-
-// The timer a suggestion started: same name and length, as the server
-// matches it. A running one wins over a finished one.
-function timerForSuggestion(s) {
-  const want = suggestionKey(s);
-  const now = Date.now() / 1000;
-  let ringing = null;
-  for (const t of runningTimers) {
-    if (String(t.label).toLowerCase() + '|' + Math.round(t.total_seconds) !== want) continue;
-    if (t.deadline_epoch - now > 0) return t;
-    ringing = t;
-  }
-  return ringing;
-}
-
-function timerButtonHtml(i, withStep) {
-  return `<button class="btn cr-tbtn" data-tbtn="${i}" data-with-step="${withStep ? 1 : 0}"
-    data-on-click="event.stopPropagation(); startSuggested(${i}, this)"></button>`;
-}
-
-// Paint every timer button from the timer list: idle ones say what they
-// start, a running one is its own countdown, a finished one says so.
-function paintTimerButtons() {
-  const now = Date.now() / 1000;
-  document.querySelectorAll('[data-tbtn]').forEach(btn => {
-    const s = crSuggestions[Number(btn.dataset.tbtn)];
-    if (!s) return;
-    const t = timerForSuggestion(s);
-    const key = suggestionKey(s);
-    let state = 'idle', main = `\u25B6 Start ${fmtLength(s.seconds)} \u00B7 ${s.label}`, sub = '';
-    if (t && t.deadline_epoch - now <= 0) {
-      state = 'ringing'; main = `${s.label} \u00B7 Done`; sub = 'Time is up. Tap to stop the alarm';
-      crFinished.add(key);
-    } else if (t) {
-      state = 'running'; main = `${s.label} \u00B7 ${fmtClock(t.deadline_epoch - now)} left`; sub = 'Running';
-    } else if (crFinished.has(key)) {
-      state = 'done'; sub = 'Done. Tap to start it again';
-    } else if (btn.dataset.withStep === '1') {
-      sub = `Step ${s.step_index + 1}`;
+    hide('cr-loading');
+    show('cr-empty');
+    if (window.PR && PR.notice) {
+      PR.notice('Could not load On the Line: ' + (e.message || e));
     }
-    btn.className = 'btn cr-tbtn' + (state === 'idle' ? '' : ' is-' + state);
-    const html = PR.esc(main) + (sub ? `<span class="cr-tbtn-sub">${PR.esc(sub)}</span>` : '');
-    if (btn.innerHTML !== html) btn.innerHTML = html;
-    btn.setAttribute('aria-label', state === 'idle' || state === 'done'
-      ? `Start a ${fmtLength(s.seconds)} timer: ${s.label}` : main);
-  });
+  }
 }
 
 async function loadTimerSuggestions() {
-  try {
-    const r = await fetch('current-recipe/timer-suggestions');
-    if (!r.ok) throw new Error(r.statusText);
-    crSuggestions = (await r.json()).suggestions || [];
-  } catch (e) {
+  if (!crRecipe) {
     crSuggestions = [];
-  }
-  fillTimerButtons();
-  loadStep();
-}
-
-// A button for every timer the recipe offers, in the row up top and under
-// each step it belongs to.
-function fillTimerButtons() {
-  const wrap = document.getElementById('cr-quick-timers');
-  const box = document.getElementById('cr-timer-suggestions');
-  document.getElementById('cr-quick-timers-label').textContent =
-    crSuggestions.length === 1 ? 'Timer in this recipe' : 'Timers in this recipe';
-  box.innerHTML = crSuggestions.map((s, i) => timerButtonHtml(i, true)).join('');
-  wrap.classList.toggle('d-none', !crSuggestions.length);
-  document.querySelectorAll('[data-step-timers]').forEach(slot => {
-    const idx = Number(slot.dataset.stepTimers);
-    const mine = crSuggestions.map((s, i) => [s, i]).filter(([s]) => s.step_index === idx);
-    slot.innerHTML = mine.map(([, i]) => timerButtonHtml(i, false)).join('');
-    slot.classList.toggle('d-none', !mine.length);
-  });
-  paintTimerButtons();
-}
-
-async function startSuggested(i, btn) {
-  const s = crSuggestions[i];
-  if (!s) return;
-  const t = timerForSuggestion(s);
-  if (t && t.deadline_epoch - Date.now() / 1000 <= 0) {
-    try { await fetch('timers/' + t.id + '/dismiss', { method: 'POST' }); } catch (_) {}
-    await refreshTimers();
     return;
   }
-  if (t) { PR.notice(`${s.label} is already running.`); return; }
-  btn.disabled = true;
   try {
-    // A tablet starts the timer from its own recipe (adopt: the kitchen's it
-    // shows becomes its own, as a tap on a step does).
-    const r = crTablet
-      ? await fetch('api/screens/recipe/timer', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({step: s.step_index + 1, label: s.label, adopt: true}),
-      })
-      : await fetch('current-recipe/timers/start', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({step_index: s.step_index, label: s.label, seconds: s.seconds}),
-      });
-    if (!r.ok) throw new Error(await prErrText(r));
-    if (crTablet) {
-      const d = await r.json();
-      if (d.ok === false) throw new Error(d.speech || 'That timer did not start.');
+    const r = await fetch(`current-recipe/timer-suggestions?slot=${encodeURIComponent(crFocus)}`);
+    if (!r.ok) {
+      crSuggestions = [];
+      return;
     }
-    crFinished.delete(suggestionKey(s));
-    await refreshTimers();
-  } catch (e) {
-    PR.notice('Could not start timer: ' + e.message);
-  } finally {
-    btn.disabled = false;
+    const data = await r.json();
+    crSuggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
+  } catch (_) {
+    crSuggestions = [];
   }
 }
 
-// The step the kitchen is on lives on the server, so a tap here and "next
-// step" said to a voice assistant move the same marker.
-function paintSteps() {
-  document.querySelectorAll('#cr-steps > li[data-step]').forEach(li => {
-    const n = Number(li.dataset.step);
-    li.classList.toggle('is-on', crStep === n);
-    li.classList.toggle('is-done', crStep !== null && n < crStep);
+// ── Course tabs ──────────────────────────────────────────────────────────────
+
+function renderCourseStrip() {
+  const bar = document.getElementById('cr-courses');
+  if (!bar) return;
+  if (crAll.length <= 1) {
+    bar.classList.add('d-none');
+    bar.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('d-none');
+  const html = crAll.map(rec => {
+    const active = rec.slot === crFocus;
+    const checks = loadRecipeChecks(rec);
+    const total = (rec.steps || []).length;
+    const done = checks.steps.filter(idx => idx >= 0 && idx < total).length;
+    const prog = total ? `<span class="cr-course-progress">${done}/${total}</span>` : '';
+    return `<button type="button" class="cr-course-tab${active ? ' is-active' : ''}" role="tab"
+      aria-selected="${active ? 'true' : 'false'}"
+      data-on-click="selectCourse(${Number(rec.slot)})">
+      <span>${PR.esc(rec.title || 'Untitled')}</span>${prog}
+    </button>`;
+  }).join('');
+  bar.innerHTML = html;
+}
+
+async function selectCourse(slot) {
+  const next = crAll.find(r => r.slot === slot);
+  if (!next) return;
+  crFocus = next.slot;
+  crRecipe = next;
+  await loadTimerSuggestions();
+  renderCourseStrip();
+  renderRecipe();
+  renderDrawerRecipeTimers();
+}
+
+// ── Render Active Recipe (Ingredients + Independent Steps) ───────────────────
+
+function renderRecipe() {
+  const r = crRecipe;
+  if (!r) return;
+
+  const titleEl = document.getElementById('cr-title');
+  if (titleEl) titleEl.textContent = r.title || 'Untitled recipe';
+
+  const scaledServings = r.scaled_servings || r.servings || 1;
+  const servInput = document.getElementById('cr-servings');
+  if (servInput) servInput.value = String(Math.round(scaledServings * 10) / 10);
+
+  const metaServ = document.getElementById('cr-meta-servings');
+  if (metaServ) {
+    const n = Math.round(scaledServings * 10) / 10;
+    metaServ.textContent = `${n} serving${n === 1 ? '' : 's'}`;
+  }
+
+  // Highlight quick scale pills (0.5x, 1x, 2x)
+  const scale = Number(r.servings_scale || 1);
+  document.querySelectorAll('.cr-scale-pill').forEach(btn => {
+    const target = Number(btn.getAttribute('data-scale'));
+    btn.classList.toggle('is-active', Math.abs(scale - target) < 0.02);
   });
+
+  // Cooked count badge
+  const cookedBadge = document.getElementById('cr-cooked-badge');
+  if (cookedBadge) {
+    const count = Number(r.cook_count || 0);
+    if (count > 0) {
+      cookedBadge.textContent = `Made ${count}×`;
+      cookedBadge.classList.remove('d-none');
+    } else {
+      cookedBadge.classList.add('d-none');
+    }
+  }
+
+  // Open in Mealie anchor (kept gated on r.source === 'mealie' + MEALIE_URL)
+  const mealieLink = document.getElementById('cr-open-mealie');
+  if (mealieLink) {
+    if (MEALIE_URL && r.source === 'mealie' && r.id) {
+      mealieLink.href = `${MEALIE_URL.replace(/\/$/, '')}/g/home/r/${encodeURIComponent(r.id)}`;
+      mealieLink.classList.remove('d-none');
+    } else {
+      mealieLink.classList.add('d-none');
+      mealieLink.removeAttribute('href');
+    }
+  }
+
+  // Notes card
+  const notesText = (r.notes || '').trim();
+  const notesCard = document.getElementById('cr-notes-card');
+  const notesEl = document.getElementById('cr-notes');
+  if (notesCard && notesEl) {
+    if (notesText) {
+      notesEl.textContent = notesText;
+      notesCard.classList.remove('d-none');
+    } else {
+      notesCard.classList.add('d-none');
+    }
+  }
+
+  renderIngredients();
+  renderSteps();
 }
 
-async function loadStep() {
-  if (crFocus !== 0) return;
-  try {
-    const r = await fetch('api/screens/recipe');
-    if (!r.ok) return;
-    const d = await r.json();
-    if (d.ok && d.title === (crRecipe && crRecipe.title)) { crStep = d.step || null; paintSteps(); }
-  } catch (_) { /* keep what is shown */ }
+function renderIngredients() {
+  const r = crRecipe;
+  const ul = document.getElementById('cr-ingredients');
+  if (!r || !ul) return;
+
+  const ings = Array.isArray(r.ingredients) ? r.ingredients : [];
+  const checks = loadRecipeChecks(r);
+  const checkedSet = new Set(checks.ings);
+
+  const countEl = document.getElementById('cr-ing-count');
+  const resetBtn = document.getElementById('cr-ing-reset');
+  const checkedCount = ings.reduce((acc, _, idx) => acc + (checkedSet.has(idx) ? 1 : 0), 0);
+  if (countEl) {
+    countEl.textContent = checkedCount > 0 ? `${checkedCount}/${ings.length}` : String(ings.length);
+  }
+  if (resetBtn) resetBtn.classList.toggle('d-none', checkedCount === 0);
+
+  if (!ings.length) {
+    ul.innerHTML = '<li class="px-3 py-3 text-secondary small">No ingredients listed.</li>';
+    return;
+  }
+
+  let prevSection = null;
+  const rows = [];
+  ings.forEach((i, idx) => {
+    const sec = (i.section || '').trim();
+    if (sec && sec !== prevSection) {
+      rows.push(`<li class="cr-ing-section">${PR.esc(sec)}</li>`);
+      prevSection = sec;
+    } else if (!sec && prevSection) {
+      prevSection = null;
+    }
+
+    const qty = i.scaled_quantity != null ? fmtQty(i.scaled_quantity) : '';
+    const unit = (i.unit || '').trim();
+    const amountStr = [qty, unit].filter(Boolean).join(' ');
+    const isChecked = checkedSet.has(idx);
+    const optBadge = i.optional
+      ? ' <span class="badge text-bg-secondary bg-opacity-25 text-secondary fw-normal ms-1">optional</span>'
+      : '';
+
+    rows.push(`<li>
+      <button type="button" class="cr-ing-row${isChecked ? ' is-checked' : ''}"
+              aria-pressed="${isChecked ? 'true' : 'false'}"
+              data-on-click="toggleIngredient(${idx})">
+        <span class="cr-check-circle" aria-hidden="true"><i class="bi bi-check-lg"></i></span>
+        <span class="cr-ing-text">
+          ${amountStr ? `<span class="cr-ing-qty">${PR.esc(amountStr)}</span>` : ''}${PR.esc(i.name || '')}${optBadge}
+        </span>
+      </button>
+    </li>`);
+  });
+
+  ul.innerHTML = rows.join('');
 }
 
-async function markStep(n) {
+function toggleIngredient(idx) {
+  if (!crRecipe) return;
+  const state = loadRecipeChecks(crRecipe);
+  const set = new Set(state.ings);
+  if (set.has(idx)) set.delete(idx);
+  else set.add(idx);
+  state.ings = Array.from(set).sort((a, b) => a - b);
+  saveRecipeChecks(crRecipe, state);
+  renderIngredients();
+}
+
+function resetIngredientChecks() {
+  if (!crRecipe) return;
+  const state = loadRecipeChecks(crRecipe);
+  state.ings = [];
+  saveRecipeChecks(crRecipe, state);
+  renderIngredients();
+}
+
+function renderSteps() {
+  const r = crRecipe;
+  const list = document.getElementById('cr-steps');
+  if (!r || !list) return;
+
+  const steps = Array.isArray(r.steps) ? r.steps : [];
+  const checks = loadRecipeChecks(r);
+  const doneSet = new Set(checks.steps.filter(i => i >= 0 && i < steps.length));
+
+  const progEl = document.getElementById('cr-steps-progress');
+  const metaProg = document.getElementById('cr-meta-progress');
+  const resetBtn = document.getElementById('cr-steps-reset');
+
+  const doneCount = doneSet.size;
+  if (progEl) progEl.textContent = steps.length ? `${doneCount} / ${steps.length} done` : '0 steps';
+  if (metaProg) {
+    if (steps.length) {
+      metaProg.textContent = `${doneCount} of ${steps.length} steps done`;
+      metaProg.classList.remove('d-none');
+    } else {
+      metaProg.classList.add('d-none');
+    }
+  }
+  if (resetBtn) resetBtn.classList.toggle('d-none', doneCount === 0);
+
+  if (!steps.length) {
+    list.innerHTML = '<div class="text-secondary small">No directions listed for this recipe.</div>';
+    return;
+  }
+
+  // Group timer suggestions by step_index so each step shows its own inline pills
+  const timersByStep = new Map();
+  for (const s of crSuggestions) {
+    const si = Number(s.step_index);
+    if (!timersByStep.has(si)) timersByStep.set(si, []);
+    timersByStep.get(si).push(s);
+  }
+
+  // First unchecked step gets a subtle visual cue (without forcing order!)
+  let firstUnchecked = -1;
+  for (let i = 0; i < steps.length; i++) {
+    if (!doneSet.has(i)) {
+      firstUnchecked = i;
+      break;
+    }
+  }
+
+  const stepSections = Array.isArray(r.step_sections) ? r.step_sections : [];
+  let prevStepSection = null;
+
+  list.innerHTML = steps.map((text, idx) => {
+    const isDone = doneSet.has(idx);
+    const isNext = !isDone && idx === firstUnchecked;
+    const sec = String(stepSections[idx] || '').trim();
+    let headingHtml = '';
+    if (sec && sec !== prevStepSection) {
+      headingHtml = `<div class="cr-step-section">${PR.esc(sec)}</div>`;
+      prevStepSection = sec;
+    } else if (!sec && prevStepSection) {
+      prevStepSection = null;
+    }
+
+    const stepTimers = timersByStep.get(idx) || [];
+    const timerPills = stepTimers.length
+      ? `<div class="cr-step-timers">${stepTimers.map(t => {
+          const dur = fmtLength(t.seconds);
+          const lbl = (t.label || '').trim();
+          const btnText = lbl && lbl.toLowerCase() !== 'timer' ? `${dur} · ${lbl}` : dur;
+          return `<button type="button" class="cr-inline-timer-btn"
+            data-on-click="startSuggestedTimer(${idx}, ${PR.escAttrJs(lbl)}, ${Number(t.seconds)}, this, event)">
+            <i class="bi bi-play-fill"></i><span>${PR.esc(btnText)}</span>
+          </button>`;
+        }).join('')}</div>`
+      : '';
+
+    const numContent = isDone ? '<i class="bi bi-check-lg"></i>' : String(idx + 1);
+    return `${headingHtml}<div class="cr-step-card${isDone ? ' is-done' : ''}${isNext ? ' is-next' : ''}"
+                 role="checkbox" tabindex="0"
+                 aria-checked="${isDone ? 'true' : 'false'}"
+                 data-step-idx="${idx}"
+                 data-on-click="toggleStep(${idx}, event)">
+      <div class="cr-step-num" aria-hidden="true">${numContent}</div>
+      <div class="cr-step-content">
+        <div class="cr-step-body-text">${PR.esc(text)}</div>
+        ${timerPills}
+      </div>
+    </div>`;
+  }).join('');
+
+  renderCourseStrip();
+}
+
+function toggleStep(idx, ev) {
+  if (ev && ev.target && ev.target.closest && ev.target.closest('.cr-inline-timer-btn')) {
+    return;
+  }
+  if (!crRecipe) return;
+  const state = loadRecipeChecks(crRecipe);
+  const set = new Set(state.steps);
+  if (set.has(idx)) set.delete(idx);
+  else set.add(idx);
+  state.steps = Array.from(set).sort((a, b) => a - b);
+  saveRecipeChecks(crRecipe, state);
+  renderSteps();
+}
+
+function resetStepChecks() {
+  if (!crRecipe) return;
+  const state = loadRecipeChecks(crRecipe);
+  state.steps = [];
+  saveRecipeChecks(crRecipe, state);
+  renderSteps();
+}
+
+// ── Scaling ──────────────────────────────────────────────────────────────────
+
+async function applyScaleFactor(factor) {
+  if (!crRecipe || !(factor > 0)) return;
   try {
-    const r = await fetch('api/screens/recipe/step', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      // adopt: on a tablet showing the whole interface, the kitchen's recipe
-      // becomes that screen's own, so voice there follows the same steps.
-      body: JSON.stringify({step: crStep === n ? 'none' : n, adopt: true}),
+    const url = crTablet ? 'api/screens/recipe/scale' : `current-recipe/${crFocus}/scale`;
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ factor }),
     });
     if (!r.ok) throw new Error(await prErrText(r));
-    crStep = (await r.json()).step || null;
-    paintSteps();
+    const data = await r.json();
+    if (data && data.recipe) {
+      data.recipe.slot = crFocus;
+      crRecipe = data.recipe;
+      crAll = crAll.map(item => (item.slot === crFocus ? crRecipe : item));
+      renderRecipe();
+    }
   } catch (e) {
-    PR.notice('Could not mark the step. ' + prReason(e));
+    PR.notice('Could not scale recipe: ' + (e.message || e));
+  }
+}
+
+function setScaleFactor(factor) {
+  applyScaleFactor(Number(factor));
+}
+
+function setServings(raw) {
+  if (!crRecipe) return;
+  const target = parseFloat(raw);
+  const base = Number(crRecipe.servings || 1);
+  if (!(target > 0) || !(base > 0)) return;
+  applyScaleFactor(target / base);
+}
+
+function stepServings(delta) {
+  if (!crRecipe) return;
+  const cur = Math.round(Number(crRecipe.scaled_servings || crRecipe.servings || 1));
+  const next = Math.max(1, Math.min(99, cur + delta));
+  setServings(next);
+}
+
+// ── Timers (Shared /timers backend + Slim Strip + Slide-over Drawer) ─────────
+
+function openTimersDrawer() {
+  const el = document.getElementById('crTimersDrawer');
+  if (!el || !window.bootstrap) return;
+  bootstrap.Offcanvas.getOrCreateInstance(el).show();
+  refreshTimers();
+}
+
+function startTimerPolling() {
+  refreshTimers();
+  if (!crTimersPollId) {
+    crTimersPollId = setInterval(() => {
+      if (!document.hidden) refreshTimers();
+    }, 5000);
+  }
+  if (!crTimersTickId) {
+    crTimersTickId = setInterval(renderTimersUi, 1000);
+  }
+}
+
+async function refreshTimers() {
+  try {
+    const r = await fetch('timers');
+    if (!r.ok) return;
+    const data = await r.json();
+    crTimers = Array.isArray(data.timers) ? data.timers : [];
+    renderTimersUi();
+  } catch (_) {}
+}
+
+function renderTimersUi() {
+  const activeTimers = crTimers;
+  const count = activeTimers.length;
+  let anyDone = false;
+
+  for (const t of activeTimers) {
+    const rem = timerRemaining(t);
+    const done = !!t.expired || t.state === 'ringing' || t.state === 'expired' || rem <= 0;
+    if (done) {
+      anyDone = true;
+      if (!crChimedIds.has(t.id)) {
+        crChimedIds.add(t.id);
+        chimeFinished();
+      }
+    }
+  }
+
+  // Header badges
+  document.querySelectorAll('.cr-timers-badge').forEach(badge => {
+    badge.textContent = String(count);
+    badge.classList.toggle('d-none', count === 0);
+    badge.classList.toggle('text-bg-danger', anyDone);
+    badge.classList.toggle('text-bg-primary', !anyDone);
+  });
+
+  // Slim top strips (both active view & empty view)
+  const stripHtml = count
+    ? activeTimers.map(t => {
+        const rem = timerRemaining(t);
+        const done = !!t.expired || t.state === 'ringing' || t.state === 'expired' || rem <= 0;
+        const label = (t.label || 'Timer').trim();
+        const actions = done
+          ? `<button type="button" class="cr-timer-pill-btn is-dismiss"
+               data-on-click="dismissTimer(${Number(t.id)})">Dismiss</button>`
+          : `<button type="button" class="cr-timer-pill-btn"
+               data-on-click="extendTimer(${Number(t.id)}, 60)" title="Add 1 minute">+1m</button>
+             <button type="button" class="cr-timer-pill-btn"
+               data-on-click="cancelTimer(${Number(t.id)})" aria-label="Cancel ${PR.esc(label)}">✕</button>`;
+        return `<div class="cr-timer-pill${done ? ' is-done' : ''}">
+          <i class="bi bi-stopwatch${done ? ' text-danger' : ' text-primary'}"></i>
+          <span class="cr-timer-pill-label">${PR.esc(label)}</span>
+          <span class="cr-timer-pill-clock">${done ? 'Done!' : fmtClock(rem)}</span>
+          ${actions}
+        </div>`;
+      }).join('') +
+      `<button type="button" class="btn btn-sm btn-outline-secondary rounded-pill ms-auto"
+               data-on-click="openTimersDrawer()">
+         <i class="bi bi-plus-lg me-1"></i>Timer
+       </button>`
+    : '';
+
+  for (const stripId of ['cr-timers-strip', 'cr-empty-timers-strip']) {
+    const strip = document.getElementById(stripId);
+    if (!strip) continue;
+    if (count === 0) {
+      strip.classList.add('d-none');
+      strip.innerHTML = '';
+    } else {
+      strip.classList.remove('d-none');
+      strip.innerHTML = stripHtml;
+    }
+  }
+
+  // Slide-over drawer running timers
+  const drawerList = document.getElementById('cr-drawer-timers');
+  const drawerEmpty = document.getElementById('cr-drawer-timers-empty');
+  const clearAllBtn = document.getElementById('cr-drawer-clear-all');
+  if (drawerEmpty) drawerEmpty.classList.toggle('d-none', count > 0);
+  if (clearAllBtn) clearAllBtn.classList.toggle('d-none', count < 2);
+  if (drawerList) {
+    drawerList.innerHTML = activeTimers.map(t => {
+      const rem = timerRemaining(t);
+      const done = !!t.expired || t.state === 'ringing' || t.state === 'expired' || rem <= 0;
+      const label = (t.label || 'Timer').trim();
+      return `<div class="cr-drawer-timer-card${done ? ' is-done' : ''}">
+        <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+          <div class="fw-semibold text-truncate">${PR.esc(label)}</div>
+          <div class="cr-drawer-timer-clock">${done ? 'Done!' : fmtClock(rem)}</div>
+        </div>
+        <div class="d-flex gap-2">
+          ${done
+            ? `<button type="button" class="btn btn-danger btn-sm flex-grow-1"
+                 data-on-click="dismissTimer(${Number(t.id)})">
+                 <i class="bi bi-check2 me-1"></i>Dismiss
+               </button>`
+            : `<button type="button" class="btn btn-outline-secondary btn-sm flex-grow-1"
+                 data-on-click="extendTimer(${Number(t.id)}, 60)">+1 min</button>
+               <button type="button" class="btn btn-outline-danger btn-sm"
+                 data-on-click="cancelTimer(${Number(t.id)})">Stop</button>`}
+        </div>
+      </div>`;
+    }).join('');
+  }
+}
+
+function fillTimerButtons() {
+  renderDrawerRecipeTimers();
+}
+
+function renderDrawerRecipeTimers() {
+  const wrap = document.getElementById('cr-drawer-recipe-timers');
+  const list = document.getElementById('cr-drawer-recipe-timers-list');
+  if (!wrap || !list) return;
+  if (!crSuggestions.length) {
+    wrap.classList.add('d-none');
+    list.innerHTML = '';
+    return;
+  }
+  wrap.classList.remove('d-none');
+  list.innerHTML = crSuggestions.map(s => {
+    const dur = fmtLength(s.seconds);
+    const lbl = (s.label || '').trim();
+    const text = lbl && lbl.toLowerCase() !== 'timer' ? `${dur} · ${lbl}` : dur;
+    return `<button type="button" class="cr-inline-timer-btn"
+      data-on-click="startSuggestedTimer(${Number(s.step_index)}, ${PR.escAttrJs(lbl)}, ${Number(s.seconds)}, this, event)">
+      <i class="bi bi-play-fill"></i><span>${PR.esc(text)}</span>
+    </button>`;
+  }).join('');
+}
+
+async function startQuickTimer(label, minutes) {
+  const seconds = Math.round(Number(minutes) * 60);
+  if (!(seconds > 0)) return;
+  try {
+    const r = await fetch('timers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: label || '', seconds }),
+    });
+    if (!r.ok) throw new Error(await prErrText(r));
+    await refreshTimers();
+  } catch (e) {
+    PR.notice('Could not start timer: ' + (e.message || e));
+  }
+}
+
+async function startSuggestedTimer(stepIndex, label, seconds, btn, ev) {
+  if (ev && ev.stopPropagation) ev.stopPropagation();
+  const orig = btn ? btn.innerHTML : '';
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('current-recipe/timers/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        step_index: stepIndex,
+        label: label || null,
+        seconds: seconds || null,
+        slot: crFocus,
+      }),
+    });
+    if (!r.ok) throw new Error(await prErrText(r));
+    if (btn) {
+      btn.classList.add('is-started');
+      btn.innerHTML = '<i class="bi bi-check2"></i><span>Started</span>';
+      setTimeout(() => {
+        btn.classList.remove('is-started');
+        btn.innerHTML = orig;
+        btn.disabled = false;
+      }, 1400);
+    }
+    await refreshTimers();
+  } catch (e) {
+    if (btn) {
+      btn.innerHTML = orig;
+      btn.disabled = false;
+    }
+    PR.notice('Could not start timer: ' + (e.message || e));
+  }
+}
+
+async function extendTimer(id, seconds) {
+  try {
+    const r = await fetch(`timers/${id}/extend`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seconds: seconds || 60 }),
+    });
+    if (!r.ok) throw new Error(await prErrText(r));
+    await refreshTimers();
+  } catch (e) {
+    PR.notice('Could not extend timer: ' + (e.message || e));
   }
 }
 
 async function cancelTimer(id) {
   try {
-    await fetch('timers/' + id, {method: 'DELETE'});
+    const r = await fetch(`timers/${id}`, { method: 'DELETE' });
+    if (!r.ok && r.status !== 404) throw new Error(await prErrText(r));
+    crChimedIds.delete(id);
     await refreshTimers();
-  } catch (_) {}
-}
-
-let runningTimers = [];
-
-async function refreshTimers(signal) {
-  try {
-    const r = await fetch('timers', { signal });
-    if (!r.ok) throw new Error(r.statusText);
-    runningTimers = (await r.json()).timers || [];
-  } catch (_) {
-    // A timed refresh that ran out of time keeps the timers it had.
-    if (signal && signal.aborted) return;
-    runningTimers = [];
+  } catch (e) {
+    PR.notice('Could not stop timer: ' + (e.message || e));
   }
-  renderTimers();
-  paintTimerButtons();
 }
 
-function renderTimers() {
-  const box = document.getElementById('cr-running-timers');
-  if (!runningTimers.length) {
-    box.innerHTML = '<span class="small text-secondary">No timers running.</span>';
+async function dismissTimer(id) {
+  try {
+    const r = await fetch(`timers/${id}/dismiss`, { method: 'POST' });
+    if (!r.ok && r.status !== 404) throw new Error(await prErrText(r));
+    crChimedIds.delete(id);
+    await refreshTimers();
+  } catch (e) {
+    PR.notice('Could not dismiss timer: ' + (e.message || e));
+  }
+}
+
+async function clearAllTimers() {
+  if (!crTimers.length) return;
+  const ok = await PR.confirmBox(
+    `This will cancel all ${crTimers.length} running timers.`,
+    { title: 'Clear all timers?', ok: 'Clear all', danger: true }
+  );
+  if (!ok) return;
+  try {
+    const r = await fetch('timers', { method: 'DELETE' });
+    if (!r.ok) throw new Error(await prErrText(r));
+    crChimedIds.clear();
+    await refreshTimers();
+  } catch (e) {
+    PR.notice('Could not clear timers: ' + (e.message || e));
+  }
+}
+
+// ── Close recipe without changing pantry ─────────────────────────────────────
+
+async function clearCurrentRecipe(btn) {
+  if (!crRecipe) return;
+  const title = crRecipe.title || 'this recipe';
+  const ok = await PR.confirmBox(
+    'This removes the recipe from On the Line without changing your pantry. Its timers keep running.',
+    { title: `Close "${title}"?`, ok: 'Close recipe' }
+  );
+  if (!ok) return;
+  if (btn) btn.disabled = true;
+  try {
+    const url = crTablet ? 'api/screens/recipe/clear' : `current-recipe/${crFocus}`;
+    const opts = crTablet
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
+      : { method: 'DELETE' };
+    const r = await fetch(url, opts);
+    if (!r.ok) throw new Error(await prErrText(r));
+    clearRecipeChecks(crRecipe);
+    await loadCurrentRecipe();
+  } catch (e) {
+    PR.notice('Could not close recipe: ' + (e.message || e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ── Zero-Fear Finish Cooking Modal ───────────────────────────────────────────
+
+function openFinishModal() {
+  if (!crRecipe) return;
+  const titleEl = document.getElementById('crFinishModalLabel');
+  if (titleEl) titleEl.textContent = `Finish "${crRecipe.title || 'recipe'}"`;
+
+  crShow('cr-finish-loading');
+  crHide('cr-finish-body');
+  crFinishPreviewItems = [];
+  updateFinishButtons();
+
+  const modalEl = document.getElementById('crFinishModal');
+  if (modalEl && window.bootstrap) {
+    bootstrap.Modal.getOrCreateInstance(modalEl).show();
+  }
+  loadFinishPreview();
+}
+
+async function loadFinishPreview() {
+  try {
+    const r = await fetch(`current-recipe/${crFocus}/finish-preview`);
+    if (!r.ok) throw new Error(await prErrText(r));
+    const data = await r.json();
+    crFinishPreviewItems = Array.isArray(data.items) ? data.items : [];
+  } catch (_) {
+    crFinishPreviewItems = [];
+  }
+  renderFinishPreview();
+}
+
+function renderFinishPreview() {
+  crHide('cr-finish-loading');
+  crShow('cr-finish-body');
+
+  const marked = crFinishPreviewItems.filter(i => i.consumes);
+  const other = crFinishPreviewItems.filter(i => !i.consumes);
+
+  const markedSec = document.getElementById('cr-finish-marked-section');
+  const markedList = document.getElementById('cr-finish-marked-list');
+  const otherSec = document.getElementById('cr-finish-other-section');
+  const otherCount = document.getElementById('cr-finish-other-count');
+  const otherList = document.getElementById('cr-finish-other-list');
+  const noneBox = document.getElementById('cr-finish-none');
+
+  const rowHtml = (item, checked) => {
+    const stockTxt = Number.isInteger(item.amount_in_stock)
+      ? String(item.amount_in_stock)
+      : String(Math.round(item.amount_in_stock * 10) / 10);
+    return `<label class="cr-finish-item">
+      <input type="checkbox" class="form-check-input cr-finish-chk"
+             value="${Number(item.product_id)}"${checked ? ' checked' : ''}
+             data-on-change="updateFinishButtons()">
+      <div class="cr-finish-item-info">
+        <div class="fw-semibold">${PR.esc(item.product_name)}</div>
+        <div class="small text-secondary">In pantry: ${PR.esc(stockTxt)} · matches “${PR.esc(item.ingredient_name)}”</div>
+      </div>
+    </label>`;
+  };
+
+  if (markedSec && markedList) {
+    if (marked.length) {
+      markedList.innerHTML = marked.map(i => rowHtml(i, true)).join('');
+      markedSec.classList.remove('d-none');
+    } else {
+      markedList.innerHTML = '';
+      markedSec.classList.add('d-none');
+    }
+  }
+
+  if (otherSec && otherList && otherCount) {
+    if (other.length) {
+      otherCount.textContent = String(other.length);
+      otherList.innerHTML = other.map(i => rowHtml(i, false)).join('');
+      otherSec.classList.remove('d-none');
+    } else {
+      otherList.innerHTML = '';
+      otherSec.classList.add('d-none');
+    }
+  }
+
+  if (noneBox) {
+    noneBox.classList.toggle('d-none', marked.length > 0 || other.length > 0);
+  }
+  updateFinishButtons();
+}
+
+function getSelectedFinishProductIds() {
+  return Array.from(document.querySelectorAll('.cr-finish-chk:checked'))
+    .map(cb => Number(cb.value))
+    .filter(n => Number.isFinite(n) && n > 0);
+}
+
+function updateFinishButtons() {
+  const checked = getSelectedFinishProductIds();
+  const confirmBtn = document.getElementById('cr-finish-confirm-btn');
+  const skipBtn = document.getElementById('cr-finish-skip-btn');
+  if (confirmBtn) {
+    if (checked.length > 0) {
+      confirmBtn.innerHTML = `<i class="bi bi-check2-circle me-1"></i>Finish &amp; deduct ${checked.length} item${checked.length === 1 ? '' : 's'}`;
+    } else {
+      confirmBtn.innerHTML = '<i class="bi bi-check2-circle me-1"></i>Finish (no pantry changes)';
+    }
+  }
+  if (skipBtn) {
+    skipBtn.classList.toggle('d-none', checked.length === 0);
+  }
+}
+
+async function submitFinish(skipInventory, btn) {
+  if (!crRecipe) return;
+  const confirmBtn = document.getElementById('cr-finish-confirm-btn');
+  const skipBtn = document.getElementById('cr-finish-skip-btn');
+  if (confirmBtn) confirmBtn.disabled = true;
+  if (skipBtn) skipBtn.disabled = true;
+
+  const productIds = skipInventory ? [] : getSelectedFinishProductIds();
+  const title = crRecipe.title || 'Recipe';
+
+  try {
+    const url = crTablet ? 'api/screens/recipe/cooked' : `current-recipe/${crFocus}/cooked`;
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        skip_inventory: skipInventory || productIds.length === 0,
+        product_ids: productIds,
+        skip_leftover_prompt: true,
+      }),
+    });
+    if (!r.ok) throw new Error(await prErrText(r));
+    const data = await r.json();
+
+    clearRecipeChecks(crRecipe);
+    const modalEl = document.getElementById('crFinishModal');
+    if (modalEl && window.bootstrap) {
+      bootstrap.Modal.getOrCreateInstance(modalEl).hide();
+    }
+
+    const consumed = Array.isArray(data.consumed) ? data.consumed : [];
+    const summary = consumed.length
+      ? `Deducted: ${consumed.join(', ')}.`
+      : 'No pantry items were changed.';
+    if (window.PR && PR.notice) {
+      PR.notice(`Finished ${title}. ${summary}`);
+    }
+    await loadCurrentRecipe();
+  } catch (e) {
+    PR.notice('Could not finish recipe: ' + (e.message || e));
+  } finally {
+    if (confirmBtn) confirmBtn.disabled = false;
+    if (skipBtn) skipBtn.disabled = false;
+  }
+}
+
+// ── Smart Empty State & Add Another Recipe Modal ─────────────────────────────
+
+function mealTypeLabel(t) {
+  const map = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', side: 'Side' };
+  return map[String(t || '').toLowerCase()] || 'Planned';
+}
+
+function renderPickRow(item, asCourse) {
+  const slug = item.slug || item.recipe_slug || '';
+  const name = item.name || item.title || 'Untitled';
+  const subParts = [];
+  if (item.entry_type) subParts.push(mealTypeLabel(item.entry_type));
+  if (item.total_time) subParts.push(String(item.total_time));
+  if (item.servings) subParts.push(`${item.servings} servings`);
+  const sub = subParts.join(' · ');
+  const btnLabel = asCourse ? 'Cook alongside' : 'Cook';
+  const btnCls = asCourse ? 'btn-outline-primary' : 'btn-primary';
+  return `<div class="cr-pick-row">
+    <div class="cr-pick-info">
+      <div class="cr-pick-title">${PR.esc(name)}</div>
+      ${sub ? `<div class="cr-pick-sub">${PR.esc(sub)}</div>` : ''}
+    </div>
+    <button type="button" class="btn btn-sm ${btnCls}"
+            data-on-click="startCookingSlug(${PR.escAttrJs(slug)}, ${asCourse ? 'true' : 'false'}, this)">
+      <i class="bi bi-${asCourse ? 'plus-lg' : 'fire'} me-1"></i>${btnLabel}
+    </button>
+  </div>`;
+}
+
+async function fetchTodaysPlannedMeals() {
+  try {
+    const r = await fetch('mealie/mealplan?days=1');
+    if (!r.ok) return [];
+    const data = await r.json();
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    const seen = new Set();
+    const out = [];
+    for (const e of entries) {
+      const slug = (e.recipe_slug || '').trim();
+      if (!slug || seen.has(slug)) continue;
+      seen.add(slug);
+      out.push({
+        slug,
+        name: e.title || slug,
+        entry_type: e.entry_type || '',
+      });
+    }
+    return out;
+  } catch (_) {
+    return [];
+  }
+}
+
+async function searchLibraryRecipes(query) {
+  try {
+    const r = await fetch(`mealie/recipes?search=${encodeURIComponent(query || '')}&per_page=15`);
+    if (!r.ok) return [];
+    const data = await r.json();
+    if (Array.isArray(data)) return data;
+    return Array.isArray(data && data.recipes) ? data.recipes : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+async function loadEmptyStateSuggestions() {
+  const [today, recipes] = await Promise.all([
+    fetchTodaysPlannedMeals(),
+    searchLibraryRecipes(document.getElementById('cr-empty-search')?.value || ''),
+  ]);
+
+  const todayCard = document.getElementById('cr-today-card');
+  const todayList = document.getElementById('cr-today-list');
+  if (todayCard && todayList) {
+    if (today.length) {
+      todayList.innerHTML = today.map(item => renderPickRow(item, false)).join('');
+      todayCard.classList.remove('d-none');
+    } else {
+      todayCard.classList.add('d-none');
+    }
+  }
+  renderRecipePickerResults('cr-empty-results', recipes, false);
+}
+
+function renderRecipePickerResults(containerId, recipes, asCourse) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  const openSlugs = new Set(crAll.map(r => r.id).filter(Boolean));
+  const filtered = asCourse ? recipes.filter(r => !openSlugs.has(r.slug)) : recipes;
+  if (!filtered.length) {
+    el.innerHTML = '<div class="text-secondary small">No matching recipes found.</div>';
     return;
   }
-  const nowEpoch = Date.now() / 1000;
-  box.innerHTML = '<div class="vstack gap-2">' + runningTimers.map(t => {
-    // Tick locally off the shared epoch deadline so the countdown stays smooth
-    // between polls.
-    const remaining = Math.max(0, t.deadline_epoch - nowEpoch);
-    const expired = remaining <= 0;
-    return `<div class="d-flex align-items-center justify-content-between gap-2 border rounded px-2 py-1">
-      <span class="text-truncate">${PR.esc(t.label)}</span>
-      <span class="d-flex align-items-center gap-2">
-        <span class="badge ${expired ? 'text-bg-success' : 'text-bg-warning'} font-monospace"
-              data-deadline="${t.deadline_epoch}">${expired ? 'Done' : fmtClock(remaining)}</span>
-        <button class="btn btn-sm btn-outline-secondary" data-on-click="cancelTimer(${t.id})" title="Cancel timer">
-          <i class="bi bi-x-lg"></i>
-        </button>
-      </span>
-    </div>`;
-  }).join('') + '</div>';
+  el.innerHTML = filtered.map(r => renderPickRow(r, asCourse)).join('');
 }
 
-function tickTimers() {
-  // Local per-second tick using each badge's shared epoch deadline, so we do not
-  // hammer the server every second.
-  const nowEpoch = Date.now() / 1000;
-  document.querySelectorAll('#cr-running-timers [data-deadline]').forEach(el => {
-    const remaining = Number(el.dataset.deadline) - nowEpoch;
-    if (remaining <= 0) {
-      el.textContent = 'Done';
-      el.className = 'badge text-bg-success font-monospace';
+async function openAddRecipeModal() {
+  const modalEl = document.getElementById('crAddRecipeModal');
+  if (modalEl && window.bootstrap) {
+    bootstrap.Modal.getOrCreateInstance(modalEl).show();
+  }
+  const searchEl = document.getElementById('cr-add-search');
+  if (searchEl) searchEl.value = '';
+  const resultsEl = document.getElementById('cr-add-results');
+  if (resultsEl) resultsEl.textContent = 'Loading recipes…';
+
+  const openSlugs = new Set(crAll.map(r => r.id).filter(Boolean));
+  const [today, recipes] = await Promise.all([
+    fetchTodaysPlannedMeals(),
+    searchLibraryRecipes(''),
+  ]);
+  const todayWrap = document.getElementById('cr-add-today-wrap');
+  const todayList = document.getElementById('cr-add-today-list');
+  const availToday = today.filter(item => !openSlugs.has(item.slug));
+  if (todayWrap && todayList) {
+    if (availToday.length) {
+      todayList.innerHTML = availToday.map(item => renderPickRow(item, true)).join('');
+      todayWrap.classList.remove('d-none');
     } else {
-      el.textContent = fmtClock(remaining);
+      todayWrap.classList.add('d-none');
+    }
+  }
+  renderRecipePickerResults('cr-add-results', recipes, true);
+}
+
+async function startCookingSlug(slug, asCourse, btn) {
+  if (!slug) return;
+  const orig = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+  }
+  try {
+    const r = await fetch('current-recipe/from-mealie', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug, as_course: !!asCourse }),
+    });
+    if (!r.ok) throw new Error(await prErrText(r));
+    const data = await r.json();
+    if (data && data.recipe && typeof data.recipe.slot === 'number') {
+      crFocus = data.recipe.slot;
+    }
+    const addModal = document.getElementById('crAddRecipeModal');
+    if (addModal && window.bootstrap) {
+      const inst = bootstrap.Modal.getInstance(addModal);
+      if (inst) inst.hide();
+    }
+    await loadCurrentRecipe();
+  } catch (e) {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = orig;
+    }
+    PR.notice('Could not open recipe: ' + (e.message || e));
+  }
+}
+
+// ── Event wiring ─────────────────────────────────────────────────────────────
+
+document.addEventListener('DOMContentLoaded', () => {
+  // Keyboard toggle on step cards (Space / Enter)
+  const stepsList = document.getElementById('cr-steps');
+  if (stepsList) {
+    stepsList.addEventListener('keydown', ev => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const card = ev.target && ev.target.closest ? ev.target.closest('.cr-step-card') : null;
+      if (!card || ev.target.closest('.cr-inline-timer-btn')) return;
+      ev.preventDefault();
+      toggleStep(Number(card.dataset.stepIdx), ev);
+    });
+  }
+
+  // Custom timer form inside slide-over drawer
+  const customForm = document.getElementById('cr-custom-timer-form');
+  if (customForm) {
+    customForm.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const labelEl = document.getElementById('cr-custom-timer-label');
+      const minEl = document.getElementById('cr-custom-timer-min');
+      const mins = parseFloat(minEl ? minEl.value : '');
+      if (!(mins > 0)) return;
+      await startQuickTimer(labelEl ? labelEl.value.trim() : '', mins);
+      if (labelEl) labelEl.value = '';
+      if (minEl) minEl.value = '';
+    });
+  }
+
+  // Finish modal: focus safe Close (X) button on open
+  const finishModal = document.getElementById('crFinishModal');
+  if (finishModal) {
+    finishModal.addEventListener('shown.bs.modal', () => {
+      const closeBtn = finishModal.querySelector('.btn-close');
+      if (closeBtn) closeBtn.focus();
+    });
+  }
+
+  // Empty state live recipe search
+  const emptySearch = document.getElementById('cr-empty-search');
+  if (emptySearch) {
+    emptySearch.addEventListener('input', () => {
+      clearTimeout(crEmptySearchTimer);
+      crEmptySearchTimer = setTimeout(async () => {
+        const recipes = await searchLibraryRecipes(emptySearch.value.trim());
+        renderRecipePickerResults('cr-empty-results', recipes, false);
+      }, 180);
+    });
+  }
+
+  // Add Recipe modal live search
+  const addSearch = document.getElementById('cr-add-search');
+  if (addSearch) {
+    addSearch.addEventListener('input', () => {
+      clearTimeout(crAddSearchTimer);
+      crAddSearchTimer = setTimeout(async () => {
+        const recipes = await searchLibraryRecipes(addSearch.value.trim());
+        renderRecipePickerResults('cr-add-results', recipes, true);
+      }, 180);
+    });
+  }
+
+  // Refresh timers on tab return
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      refreshTimers();
     }
   });
-  paintTimerButtons();
-}
 
-function startTimerPolling() {
-  if (crTimerPoll) return;
-  refreshTimers();
-  // Re-sync with the server every 10s; tick locally each second in between.
-  // The re-sync goes through PR.poller: a slow answer never stacks a second
-  // request, and the request is dropped when the page is left.
-  const resync = PR.poller(refreshTimers);
-  let ticks = 0;
-  crTimerPoll = setInterval(() => {
-    ticks++;
-    if (ticks % 10 === 0) {
-      resync();
-      loadStep();
-    } else {
-      tickTimers();
-    }
-  }, 1000);
-}
-
-// Cook mode over this page. ?cook=1 opens it (a voice request sends the
-// kitchen display here when someone says "let's cook ...").
-let crCook = null;
-function openCookMode() {
-  const root = document.getElementById('cr-cook');
-  root.removeAttribute('hidden');
-  document.body.classList.add('cr-cooking');
-  if (!crCook) {
-    crCook = PRCook.mount(root, { screen: '', ownTimers: true, exit: closeCookMode });
-  } else {
-    crCook.refresh();
-  }
-  cookModeMoved();
-}
-function closeCookMode() {
-  document.getElementById('cr-cook').setAttribute('hidden', '');
-  document.body.classList.remove('cr-cooking');
-  cookModeMoved();
-  if (new URLSearchParams(location.search).has('cook')) {
-    history.replaceState(null, '', location.pathname);
-  }
   loadCurrentRecipe();
-}
-// The status icons (static/js/status-icons.js) sit in cook mode's bar while
-// it is open and in the page's own bar after, so they move at once.
-function cookModeMoved() {
-  try { window.dispatchEvent(new Event('pr-cook-mode')); } catch (e) { /* they move on their next poll */ }
-}
-
-loadCurrentRecipe();
-if (new URLSearchParams(location.search).get('cook') === '1') openCookMode();
+});

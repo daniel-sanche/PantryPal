@@ -351,6 +351,8 @@ _COLUMN_ADDITIONS: dict[str, list[tuple[str, str]]] = {
     # FoodAssistant-zq7k: ingredient section headings (grouped recipes). NULL on
     # every existing row, which reads as ungrouped, exactly as before.
     "recipe_ingredients": [("section", "VARCHAR")],
+    # Pantry Pal: step section headings (grouped instructions).
+    "recipe_steps": [("section", "VARCHAR")],
     # Pantry Pal: multi-day meal plan spans (NULL reads as 1 day).
     "meal_plan_entries": [("span_days", "INTEGER")],
     # Pantry Pal: repeating shopping trips & per-occurrence overrides.

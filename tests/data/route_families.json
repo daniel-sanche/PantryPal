@@ -57,6 +57,7 @@
  "GET /current-recipe/all": "kitchen",
  "GET /current-recipe/equipment": "kitchen",
  "GET /current-recipe/timer-suggestions": "kitchen",
+ "GET /current-recipe/{slot}/finish-preview": "kitchen",
  "GET /defaults/": "kitchen",
  "GET /defaults/{default_id}": "kitchen",
  "GET /docs": "admin",

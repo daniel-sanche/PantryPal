@@ -48,6 +48,7 @@ class Ingredient:
     unit: str | None = None
     section: str | None = None
     consumes: bool = False
+    optional: bool = False
 
 
 @dataclass
@@ -59,6 +60,7 @@ class ActiveRecipe:
     servings_scale: float = 1.0  # multiplier applied to quantities/servings
     ingredients: list[Ingredient] = field(default_factory=list)
     steps: list[str] = field(default_factory=list)
+    step_sections: list[str | None] = field(default_factory=list)
     notes: str = ""
 
 
@@ -207,18 +209,29 @@ def _normalize_ingredient(raw) -> Ingredient:
 
     if isinstance(raw, str):
         consumes = recipe_match.is_consumed_ingredient(raw)
+        optional = recipe_match.is_optional_ingredient(raw)
+        cleaned = recipe_match.strip_optional_bracket(
+            recipe_match.strip_consumes_marker(raw)
+        ).strip()
         return Ingredient(
-            name=recipe_match.strip_consumes_marker(raw).strip(),
+            name=cleaned,
             consumes=consumes,
+            optional=optional,
         )
     raw_name = str(raw.get("name", "")).strip()
+    section = (str(raw.get("section")).strip() or None) if raw.get("section") else None
     consumes = recipe_match.is_consumed_ingredient(raw_name, raw)
+    optional = recipe_match.is_optional_ingredient(raw_name, section or "", raw)
+    cleaned = recipe_match.strip_optional_bracket(
+        recipe_match.strip_consumes_marker(raw_name)
+    ).strip()
     return Ingredient(
-        name=recipe_match.strip_consumes_marker(raw_name).strip(),
+        name=cleaned,
         quantity=_to_float(raw.get("quantity")),
         unit=(str(raw.get("unit")).strip() or None) if raw.get("unit") else None,
-        section=(str(raw.get("section")).strip() or None) if raw.get("section") else None,
+        section=section,
         consumes=consumes,
+        optional=optional,
     )
 
 
@@ -244,7 +257,18 @@ def _normalize(recipe_dict: dict) -> ActiveRecipe:
     ingredients = [i for i in ingredients if i.name]
 
     raw_steps = d.get("steps") or []
-    steps = [str(s).strip() for s in raw_steps if str(s).strip()]
+    raw_step_sections = d.get("step_sections") or []
+    steps: list[str] = []
+    step_sections: list[str | None] = []
+    for i, s in enumerate(raw_steps):
+        text = str(s).strip()
+        if not text:
+            continue
+        steps.append(text)
+        sec = str(raw_step_sections[i] or "").strip() if i < len(raw_step_sections) else ""
+        step_sections.append(sec or None)
+    if not any(step_sections):
+        step_sections = []
 
     rid = d.get("id")
     return ActiveRecipe(
@@ -255,6 +279,7 @@ def _normalize(recipe_dict: dict) -> ActiveRecipe:
         servings_scale=scale,
         ingredients=ingredients,
         steps=steps,
+        step_sections=step_sections,
         notes=str(d.get("notes", "")).strip(),
     )
 
@@ -318,17 +343,21 @@ def _mealie_ingredient(raw: dict) -> dict:
         str(x or "") for x in (raw.get("display"), raw.get("note"), food.get("name"))
     )
     consumes = recipe_match.is_consumed_ingredient(raw_full, raw)
-    name = recipe_match.strip_consumes_marker(str(food.get("name") or "")).strip()
+    optional = recipe_match.is_optional_ingredient(raw_full, str(raw.get("title") or ""), raw)
+    name = recipe_match.strip_optional_bracket(
+        recipe_match.strip_consumes_marker(str(food.get("name") or ""))
+    ).strip()
     if not name:
-        name = recipe_match.strip_consumes_marker(
-            str(raw.get("note") or raw.get("display") or "")
+        name = recipe_match.strip_optional_bracket(
+            recipe_match.strip_consumes_marker(str(raw.get("note") or raw.get("display") or ""))
         ).strip()
-        return {"name": name, "consumes": consumes}
+        return {"name": name, "consumes": consumes, "optional": optional}
     return {
         "name": name,
         "quantity": raw.get("quantity"),
         "unit": (str(unit.get("name")).strip() or None) if unit.get("name") else None,
         "consumes": consumes,
+        "optional": optional,
     }
 
 
@@ -453,12 +482,19 @@ def from_mealie_detail(detail: dict, slug: str = "") -> dict:
         if current_section:
             ing["section"] = current_section
         ings.append(ing)
-    steps = []
+    steps: list[str] = []
+    step_sections: list[str | None] = []
+    current_step_section = None
     for s in d.get("recipeInstructions") or []:
+        if isinstance(s, dict):
+            stitle = str(s.get("title") or "").strip()
+            if stitle:
+                current_step_section = stitle
         text = (s.get("text") if isinstance(s, dict) else str(s)) or ""
         text = text.strip()
         if text:
             steps.append(text)
+            step_sections.append(current_step_section)
     return {
         "title": str(d.get("name") or "").strip(),
         "source": "mealie",
@@ -466,6 +502,7 @@ def from_mealie_detail(detail: dict, slug: str = "") -> dict:
         "servings": _mealie_serving_base(d),
         "ingredients": ings,
         "steps": steps,
+        "step_sections": step_sections if any(step_sections) else [],
         "notes": str(d.get("description") or "").strip(),
         # Carried through for the print document's quick-facts header
         # (FoodAssistant-gm4c); "performTime" is Mealie's raw field name for

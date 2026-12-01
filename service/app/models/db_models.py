@@ -317,6 +317,7 @@ class RecipeStep(Base):
     recipe_id = Column(Integer, ForeignKey("recipes.id"), nullable=False, index=True)
     position = Column(Integer, nullable=False, default=0)
     text = Column(Text, nullable=False)
+    section = Column(String, nullable=True)
 
 
 class IntakeLog(Base):

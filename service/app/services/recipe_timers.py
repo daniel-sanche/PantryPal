@@ -92,6 +92,56 @@ _OBJECT_END = frozenset({
 _CLAUSE_SPLIT = re.compile(r"[.;:!?]\s+|[.;:!?]$|,\s*then\b|\bthen\b|,\s*and\b|\(|\)", re.I)
 _WORD_RE = re.compile(r"[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'-]*|,")
 _LET = frozenset({"let", "allow", "leave"})
+# Verbs that commonly take "in" before their direct object ("stir in Parmesan",
+# "whisk in heavy cream").
+_PHRASAL_IN_VERBS = frozenset({"stir", "whisk", "mix", "blend", "beat"})
+# Words that introduce a doneness state ("until brown and crispy", "until set")
+# where a following word in _ACTIONS is an adjective, not a new cooking verb.
+_STATE_INTRO = frozenset({"until", "till", "when", "if"})
+_STATE_MODS = frozenset({
+    "golden", "lightly", "deeply", "very", "slightly", "nicely", "well",
+    "completely", "fully", "thoroughly", "just", "almost", "mostly", "nearly",
+    "no", "longer", "not", "and", "or", "is", "are",
+})
+
+
+def _is_doneness_adjective(words: list[str], idx: int) -> bool:
+    """True when ``words[idx]`` sits inside an 'until <adj>' doneness phrase
+    ('until brown and crispy', 'until golden brown', 'until set'), so it is
+    not mistaken for the main cooking verb."""
+    k = idx - 1
+    steps = 0
+    while k >= 0 and steps < 4:
+        w = words[k].lower()
+        if w == ",":
+            return False
+        if w in _STATE_INTRO:
+            return True
+        if w in _STATE_MODS:
+            k -= 1
+            steps += 1
+            continue
+        return False
+    return False
+
+
+def _collect_object(words: list[str], verb_at: int, max_object: int = 2) -> list[str]:
+    """Pull up to ``max_object`` direct-object words right after ``words[verb_at]``."""
+    verb = (_action_word(words[verb_at]) or words[verb_at].lower())
+    out: list[str] = []
+    allow_in = verb in _PHRASAL_IN_VERBS
+    for j, w in enumerate(words[verb_at + 1:]):
+        lw = w.lower()
+        if allow_in and j == 0 and lw == "in":
+            continue
+        if (len(out) >= max_object or lw == "," or lw in _OBJECT_END or lw in _UNIT_SECONDS
+                or lw.endswith("ly") or lw.endswith("ing")
+                or lw in ("it", "them", "everything", "all")):
+            break
+        if lw in _LABEL_STOP or lw == "mixture":
+            continue
+        out.append(lw)
+    return out
 
 
 def _action_word(word: str) -> str | None:
@@ -122,7 +172,7 @@ def _label_at(text: str, at: int, max_object: int = 2, max_chars: int = 40) -> s
     words = _WORD_RE.findall(_clause_head(text, at))
     verb_at = None
     for i in range(len(words) - 1, -1, -1):
-        if _action_word(words[i]):
+        if _action_word(words[i]) and not _is_doneness_adjective(words, i):
             verb_at = i
             break
     if verb_at is None:
@@ -137,20 +187,34 @@ def _label_at(text: str, at: int, max_object: int = 2, max_chars: int = 40) -> s
         if words[k].lower() in _LET and "," not in words[k:verb_at]:
             start = k
             break
+    chosen_verb = _action_word(words[verb_at]) or words[verb_at].lower()
+    obj = _collect_object(words, verb_at, max_object=max_object)
+
+    # When the nearest verb is the bare generic "cook" with no direct object
+    # ("Add garlic and cook...", "Gradually whisk in heavy cream and cook...",
+    # "Add chicken to the skillet and cook..."), pull the food from the
+    # immediately preceding "add <food>" or specific verb in the same clause.
+    if chosen_verb == "cook" and not obj and start == verb_at:
+        for k in range(verb_at - 1, -1, -1):
+            lw = words[k].lower()
+            if lw in ("add", "return", "place", "put"):
+                prior_obj = _collect_object(words[:verb_at], k, max_object=max_object)
+                if prior_obj:
+                    obj = prior_obj
+                    break
+            prior_act = _action_word(words[k])
+            if prior_act and prior_act != "cook" and not _is_doneness_adjective(words, k):
+                prior_obj = _collect_object(words[:verb_at], k, max_object=max_object)
+                if prior_obj:
+                    start = k
+                    verb_at = k
+                    obj = prior_obj
+                    break
+
     kept = [(_action_word(words[start]) or words[start].lower())]
     kept += [w.lower() for w in words[start + 1:verb_at + 1]
              if w != "," and w.lower() not in _LABEL_STOP]
-    taken = 0
-    for w in words[verb_at + 1:]:
-        lw = w.lower()
-        if (taken >= max_object or lw == "," or lw in _OBJECT_END or lw in _UNIT_SECONDS
-                or lw.endswith("ly") or lw.endswith("ing")
-                or lw in ("it", "them", "everything", "all")):
-            break
-        if lw in _LABEL_STOP or lw == "mixture":
-            continue
-        kept.append(lw)
-        taken += 1
+    kept += obj
     label = " ".join(kept).strip()
     label = label[:1].upper() + label[1:]
     if len(label) > max_chars:
@@ -252,7 +316,8 @@ def suggestions_for_recipe(active: dict | None) -> list[dict]:
         for label, seconds, at in _durations(text):
             out.append({"label": label, "seconds": seconds, "step_index": idx})
             where.append(at)
-    _tell_apart(out, where, steps, str(active.get("title") or ""))
+    step_sections = list(active.get("step_sections") or [])
+    _tell_apart(out, where, steps, str(active.get("title") or ""), step_sections)
     return out
 
 
@@ -327,7 +392,15 @@ def _short(label: str, max_chars: int = 40) -> str:
     return label[:max_chars].rsplit(" ", 1)[0].rstrip()
 
 
-def _tell_apart(found: list[dict], where: list[int], steps: list[str], title: str) -> None:
+def _section_words(section: str) -> str:
+    """Short nouns from a step's section heading: 'For the crust' -> 'crust'."""
+    words = [w.lower() for w in re.findall(r"[A-Za-zÀ-ÿ'’-]+", section or "")]
+    kept = [w for w in words if w not in _HEADING_SKIP and not _action_word(w)]
+    return " ".join(kept[:2])
+
+
+def _tell_apart(found: list[dict], where: list[int], steps: list[str], title: str,
+                step_sections: list[str | None] | None = None) -> None:
     """Rename, in place, the timers whose name repeats within the recipe."""
     groups: dict[str, list[int]] = {}
     for i, s in enumerate(found):
@@ -342,9 +415,12 @@ def _tell_apart(found: list[dict], where: list[int], steps: list[str], title: st
 
         options = []
         for i in members:
-            text = steps[found[i]["step_index"]]
+            si = found[i]["step_index"]
+            text = steps[si]
             clause = _clause_around(text, where[i])
-            options.append([_heading_words(text), _manner(clause), _temperature(clause)])
+            sec = step_sections[si] if step_sections and si < len(step_sections) else ""
+            heading = _heading_words(text) or _section_words(sec or "")
+            options.append([heading, _manner(clause), _temperature(clause)])
         chosen: list[str] = []
         # One kind of detail that sets every one apart wins: all from their
         # headings, all covered or uncovered, or all by temperature.

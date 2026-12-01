@@ -133,6 +133,16 @@ class StartSuggestionIn(BaseModel):
     step_index: int | None = None
     label: str | None = None
     seconds: float | None = None
+    slot: int | None = None
+
+
+class CookedIn(BaseModel):
+    """Optional overrides when marking a recipe finished from the Cook Guide.
+    When omitted entirely, legacy behavior applies (consume [consumes] items
+    and create a leftover prompt)."""
+    skip_inventory: bool = False
+    product_ids: list[int] | None = None
+    skip_leftover_prompt: bool = False
 
 
 # --- Active recipe -------------------------------------------------------
@@ -232,10 +242,10 @@ def scale_current_recipe(payload: ScaleIn):
 _LEFTOVER_DEFAULT_DAYS = 4
 
 
-async def _consume_active_recipe(recipe: dict) -> list[str]:
-    """Consume one unit of each Grocy stock item matching an active-recipe
-    ingredient explicitly marked with ``[consumes]`` (``consumes=True``).
-    Best-effort and pure of HTTP failures: returns the names consumed, or []."""
+async def _match_recipe_ingredients_to_stock(recipe: dict) -> tuple[list[dict], bool]:
+    """Match a recipe's ingredients against live Grocy stock for preview or
+    selective consumption. Returns ``(matches, grocy_available)`` with
+    ``[consumes]`` items sorted first and pre-checked by default."""
     from ..services.grocy import GrocyClient
     from ..services.recipe_match import (
         _food_key,
@@ -245,36 +255,40 @@ async def _consume_active_recipe(recipe: dict) -> list[str]:
         is_consumed_ingredient,
     )
 
-    marked = [
-        ing
-        for ing in (recipe.get("ingredients") or [])
-        if is_consumed_ingredient(str(ing.get("name") or ""), ing)
-    ]
-    if not marked:
-        return []
+    ingredients = list(recipe.get("ingredients") or [])
+    if not ingredients:
+        return [], True
 
     try:
         stock = await GrocyClient().get_full_stock()
     except Exception:
-        return []
-    # A product kept in several places has one row per place; the consume is
-    # product-wide, so cap it at the product's total, not one place's share.
+        return [], False
+
     inv = [
         {
-            "product_id": s["product_id"],
+            "product_id": int(s["product_id"]),
             "name": s["name"],
-            "amount": s.get("product_amount", s["amount"]),
+            "amount": float(s.get("product_amount", s.get("amount", 0)) or 0),
             "key": _food_key(s["name"]),
             "tokens": _tokens(s["name"]),
         }
         for s in stock
-        if s.get("product_id") and _tokens(s["name"])
+        if s.get("product_id") and _tokens(s["name"]) and float(s.get("product_amount", s.get("amount", 0)) or 0) > 0
     ]
-    consumed: list[str] = []
+
+    # Process explicitly marked [consumes] ingredients first so a product matched
+    # by both a marked and unmarked line keeps consumes=True.
+    ordered = sorted(
+        ingredients,
+        key=lambda ing: 0 if is_consumed_ingredient(str(ing.get("name") or ""), ing) else 1,
+    )
+    matches: list[dict] = []
     seen: set[int] = set()
-    grocy = GrocyClient()
-    for ing in marked:
+    for ing in ordered:
         name = str(ing.get("name") or "").strip()
+        if not name:
+            continue
+        marked = is_consumed_ingredient(name, ing)
         ing_keys = _ingredient_keys(name)
         toks = _tokens(name)
         if not ing_keys and not toks:
@@ -288,35 +302,108 @@ async def _consume_active_recipe(recipe: dict) -> list[str]:
         if not hit or hit["product_id"] in seen:
             continue
         seen.add(hit["product_id"])
+        matches.append({
+            "product_id": hit["product_id"],
+            "product_name": hit["name"],
+            "amount_in_stock": hit["amount"],
+            "ingredient_name": name,
+            "consumes": marked,
+            "default_checked": marked,
+        })
+    return matches, True
+
+
+async def _consume_active_recipe(recipe: dict, product_ids: list[int] | None = None) -> list[str]:
+    """Consume one unit of matched Grocy stock items for ``recipe``.
+
+    When ``product_ids`` is ``None`` (legacy behavior), consumes only
+    ingredients explicitly marked ``[consumes]``. When ``product_ids`` is a
+    list (possibly empty), consumes ONLY those exact product IDs.
+    """
+    from ..services.grocy import GrocyClient
+
+    if product_ids is not None:
+        wanted = {int(pid) for pid in product_ids}
+        if not wanted:
+            return []
         try:
-            await grocy.consume_stock(hit["product_id"], min(1.0, hit["amount"]))
-            consumed.append(hit["name"])
+            stock = await GrocyClient().get_full_stock()
+        except Exception:
+            return []
+        by_id = {}
+        for s in stock:
+            pid = s.get("product_id")
+            if pid and int(pid) in wanted and int(pid) not in by_id:
+                by_id[int(pid)] = {
+                    "name": s["name"],
+                    "amount": float(s.get("product_amount", s.get("amount", 0)) or 0),
+                }
+        consumed: list[str] = []
+        grocy = GrocyClient()
+        for pid in product_ids:
+            info = by_id.pop(int(pid), None)
+            if not info or info["amount"] <= 0:
+                continue
+            try:
+                await grocy.consume_stock(int(pid), min(1.0, info["amount"]))
+                consumed.append(info["name"])
+            except Exception:
+                pass
+        return consumed
+
+    matches, ok = await _match_recipe_ingredients_to_stock(recipe)
+    if not ok:
+        return []
+    marked = [m for m in matches if m["consumes"]]
+    if not marked:
+        return []
+    consumed = []
+    grocy = GrocyClient()
+    for hit in marked:
+        try:
+            await grocy.consume_stock(hit["product_id"], min(1.0, hit["amount_in_stock"]))
+            consumed.append(hit["product_name"])
         except Exception:
             pass
     return consumed
 
 
-async def _cook_recipe(recipe: dict, slot: int | None, db: Session, clear=None) -> dict:
+async def _cook_recipe(
+    recipe: dict,
+    slot: int | None,
+    db: Session,
+    clear=None,
+    payload: CookedIn | None = None,
+) -> dict:
     """Shared cook flow for a recipe (primary or a course): consume matched
-    inventory, raise a 'save to leftovers?' action item, and clear that slot."""
+    inventory (or only user-selected items), optionally raise a 'save to
+    leftovers?' action item, and clear that slot."""
     title = recipe.get("title") or "the recipe"
     # Bump the made-before count for this recipe before consuming, so any cook
     # path (primary or a course) feeds the same tally (FoodAssistant-bjps). The
     # id is the Mealie slug for a saved recipe; fails soft to no-op.
     await run_in_threadpool(lambda: cook_counts.record_cook(
         db, recipe.get("source"), slug=recipe.get("id"), title=recipe.get("title")))
-    consumed = await _consume_active_recipe(recipe)
+    if payload is not None and payload.skip_inventory:
+        consumed: list[str] = []
+    elif payload is not None and payload.product_ids is not None:
+        consumed = await _consume_active_recipe(recipe, product_ids=payload.product_ids)
+    else:
+        consumed = await _consume_active_recipe(recipe)
     servings = recipe.get("scaled_servings") or recipe.get("servings") or 1
+    skip_prompt = bool(payload and payload.skip_leftover_prompt)
 
-    def _record() -> dict:
-        item = action_items.create(
-            db, action_items.KIND_LEFTOVER_PROMPT,
-            f"Save {title} to leftovers?",
-            body="Cooked just now. Save the extra portions to your inventory so they "
-                 "show up in Expiring Soon.",
-            dedupe_key=None, level="success",
-            payload={"title": title, "servings": servings, "days": _LEFTOVER_DEFAULT_DAYS},
-        )
+    def _record() -> dict | None:
+        item = None
+        if not skip_prompt:
+            item = action_items.create(
+                db, action_items.KIND_LEFTOVER_PROMPT,
+                f"Save {title} to leftovers?",
+                body="Cooked just now. Save the extra portions to your inventory so they "
+                     "show up in Expiring Soon.",
+                dedupe_key=None, level="success",
+                payload={"title": title, "servings": servings, "days": _LEFTOVER_DEFAULT_DAYS},
+            )
         if clear is not None:
             clear()           # a screen's own recipe, not one of the courses
         else:
@@ -333,12 +420,15 @@ async def _cook_recipe(recipe: dict, slot: int | None, db: Session, clear=None) 
 
 
 @recipe_router.post("/cooked")
-async def cook_current_recipe(db: Session = Depends(get_db)):
+async def cook_current_recipe(
+    payload: CookedIn | None = Body(default=None),
+    db: Session = Depends(get_db),
+):
     """Mark the primary recipe cooked (FoodAssistant-yurm)."""
     recipe = current_recipe.get_active()
     if recipe is None:
         return JSONResponse({"detail": "No active recipe"}, status_code=404)
-    return await _cook_recipe(recipe, current_recipe.PRIMARY_SLOT, db)
+    return await _cook_recipe(recipe, current_recipe.PRIMARY_SLOT, db, payload=payload)
 
 
 # --- Multiple concurrent recipes (FoodAssistant-dbgx) --------------------
@@ -387,12 +477,32 @@ def clear_one(slot: int):
     return {"ok": current_recipe.clear_recipe(slot)}
 
 
-@recipe_router.post("/{slot}/cooked")
-async def cook_one(slot: int, db: Session = Depends(get_db)):
+@recipe_router.get("/{slot}/finish-preview")
+async def finish_preview(slot: int):
+    """Preview which pantry items match the recipe in ``slot`` so the Cook Guide
+    can let the user explicitly pick what (if anything) to deduct."""
     recipe = current_recipe.get_recipe(slot)
     if recipe is None:
         return JSONResponse({"detail": "No recipe in that slot"}, status_code=404)
-    return await _cook_recipe(recipe, slot, db)
+    items, grocy_available = await _match_recipe_ingredients_to_stock(recipe)
+    return {
+        "slot": slot,
+        "title": recipe.get("title") or "",
+        "items": items,
+        "grocy_available": grocy_available,
+    }
+
+
+@recipe_router.post("/{slot}/cooked")
+async def cook_one(
+    slot: int,
+    payload: CookedIn | None = Body(default=None),
+    db: Session = Depends(get_db),
+):
+    recipe = current_recipe.get_recipe(slot)
+    if recipe is None:
+        return JSONResponse({"detail": "No recipe in that slot"}, status_code=404)
+    return await _cook_recipe(recipe, slot, db, payload=payload)
 
 
 class LeftoverIn(BaseModel):
@@ -432,12 +542,12 @@ async def save_leftover(payload: LeftoverIn, db: Session = Depends(get_db)):
 
 
 @recipe_router.get("/timer-suggestions")
-def get_timer_suggestions():
-    """Return ordered timer suggestions parsed from the active recipe's steps,
-    each {label, seconds, step_index}. Empty list when no recipe is active. This
-    only OFFERS timers; nothing is created until /current-recipe/timers/start or
-    POST /timers is called."""
-    suggestions = recipe_timers.suggestions_for_recipe(current_recipe.get_active())
+def get_timer_suggestions(slot: int | None = None):
+    """Return ordered timer suggestions parsed from the active recipe's steps
+    (or a specific concurrent course ``slot``), each {label, seconds, step_index}.
+    Empty list when no recipe is active."""
+    recipe = current_recipe.get_active() if slot is None else current_recipe.get_recipe(slot)
+    suggestions = recipe_timers.suggestions_for_recipe(recipe)
     return {"suggestions": suggestions}
 
 
@@ -451,7 +561,8 @@ async def start_suggested_timer(payload: StartSuggestionIn = Body(...)):
     On a satellite the suggestion is still resolved here, against this device's
     own active recipe (recipe state is per-device), but the resulting timer is
     created on the main server, where all timers live."""
-    active = current_recipe.get_active()
+    active = (current_recipe.get_active() if payload.slot is None
+              else current_recipe.get_recipe(payload.slot))
     suggestions = recipe_timers.suggestions_for_recipe(active)
 
     match = None

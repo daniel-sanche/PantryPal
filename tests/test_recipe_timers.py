@@ -339,3 +339,25 @@ def test_start_endpoint_creates_timer_from_suggestion(monkeypatch, tmp_path):
         # And it really lives in the shared registry.
         assert any(t["id"] == timer["id"] for t in timers.list_timers())
     timers.clear_all()
+
+
+@pytest.mark.parametrize("step,expected", [
+    ("Add garlic and cook, stirring frequently, until fragrant, about 1-2 minutes.", "Cook garlic"),
+    ("Gradually whisk in heavy cream and cook, whisking constantly, until incorporated, about 1-2 minutes.", "Whisk heavy cream"),
+    ("Stir in Parmesan until slightly thickened, about 1-2 minutes.", "Stir parmesan"),
+    ("Add bacon and cook until brown and crispy, about 6-8 minutes.", "Cook bacon"),
+    ("Add chicken to the skillet and cook, flipping once, until cooked through, about 2-3 minutes on each side.", "Cook chicken"),
+])
+def test_improved_timer_labels_keep_food_names(step, expected):
+    out = recipe_timers.parse_step_durations(step)
+    assert [l for l, _ in out] == [expected]
+
+
+def test_step_sections_disambiguate_duplicate_timer_labels():
+    active = {
+        "title": "Pie",
+        "steps": ["Bake for 10 minutes.", "Bake for 20 minutes."],
+        "step_sections": ["For the crust", "For the filling"],
+    }
+    sugs = recipe_timers.suggestions_for_recipe(active)
+    assert [s["label"] for s in sugs] == ["Bake crust", "Bake filling"]

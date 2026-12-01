@@ -1143,6 +1143,7 @@ class CreateRecipePayload(BaseModel):
     # a recipe with no sections simply omits it.
     ingredient_sections: list[str] = []
     instructions: list[str] = []
+    instruction_sections: list[str] = []
     categories: list[str] = []
 
 
@@ -1441,12 +1442,19 @@ def _mealie_recipe_preview(detail: dict, slug: str) -> dict:
         if line:
             ings.append(line)
             ing_sections.append(current_section)
-    steps = []
+    steps: list[str] = []
+    step_sections: list[str] = []
+    current_step_section = ""
     for s in d.get("recipeInstructions") or []:
+        if isinstance(s, dict):
+            stitle = str(s.get("title") or "").strip()
+            if stitle:
+                current_step_section = stitle
         text = (s.get("text") if isinstance(s, dict) else str(s)) or ""
         text = text.strip()
         if text:
             steps.append(text)
+            step_sections.append(current_step_section)
     raw_cats = d.get("categories") or d.get("recipeCategory") or []
     cats = []
     for c in raw_cats:
@@ -1491,6 +1499,7 @@ def _mealie_recipe_preview(detail: dict, slug: str) -> dict:
         "ingredients": ings,
         "ingredient_sections": ing_sections,
         "instructions": steps,
+        "instruction_sections": step_sections,
         "source_url": str(d.get("orgURL") or "").strip(),
         "mealie_url": settings.mealie_link_url(),
     }

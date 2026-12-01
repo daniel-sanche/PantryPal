@@ -1,0 +1,550 @@
+/* On the Line — Cook Guide stylesheet (iPad-first, theme-aware) */
+
+.cr-page {
+  max-width: 1260px;
+  margin: 0 auto;
+  padding-bottom: 3rem;
+  --cr-step-size: 1.22rem;
+  --cr-step-lh: 1.65;
+  --cr-ing-size: 1.06rem;
+}
+
+/* Course switcher tabs (only visible when 2+ recipes are active) */
+.cr-courses-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-x: auto;
+  padding-bottom: 0.25rem;
+  -webkit-overflow-scrolling: touch;
+}
+.cr-course-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.45rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid var(--bs-border-color);
+  background: var(--bs-body-bg);
+  color: var(--bs-body-color);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.cr-course-tab:hover {
+  border-color: var(--bs-primary);
+}
+.cr-course-tab.is-active {
+  background: var(--bs-primary);
+  border-color: var(--bs-primary);
+  color: #fff;
+}
+.cr-course-progress {
+  font-size: 0.78rem;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Slim active timers bar — hidden when 0 timers are running */
+.cr-timers-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: 0.75rem;
+  background: var(--bs-tertiary-bg);
+  border: 1px solid var(--bs-border-color);
+}
+.cr-timer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 38px;
+  padding: 0.25rem 0.45rem 0.25rem 0.75rem;
+  border-radius: 999px;
+  background: var(--bs-body-bg);
+  border: 1px solid var(--bs-border-color);
+  font-size: 0.92rem;
+}
+.cr-timer-pill.is-done {
+  border-color: var(--bs-danger);
+  background: rgba(var(--bs-danger-rgb), 0.14);
+  animation: cr-pulse 1.1s ease-in-out infinite alternate;
+}
+@keyframes cr-pulse {
+  from { box-shadow: 0 0 0 0 rgba(var(--bs-danger-rgb), 0.25); }
+  to { box-shadow: 0 0 0 5px rgba(var(--bs-danger-rgb), 0.08); }
+}
+.cr-timer-pill-label {
+  font-weight: 600;
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cr-timer-pill-clock {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.cr-timer-pill-btn {
+  border: 0;
+  background: var(--bs-tertiary-bg);
+  color: var(--bs-body-color);
+  border-radius: 999px;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  min-height: 30px;
+  cursor: pointer;
+}
+.cr-timer-pill-btn:hover {
+  background: var(--bs-secondary-bg);
+}
+.cr-timer-pill-btn.is-dismiss {
+  background: var(--bs-danger);
+  color: #fff;
+}
+
+/* Header toolbar */
+.cr-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.9rem 1.25rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+.cr-title-block {
+  min-width: 220px;
+  flex: 1 1 280px;
+}
+.cr-title {
+  font-size: clamp(1.4rem, 2.5vw, 1.95rem);
+  font-weight: 700;
+  line-height: 1.2;
+  margin: 0;
+}
+.cr-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.85rem;
+  margin-top: 0.35rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.92rem;
+}
+.cr-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.cr-toolbar .btn {
+  min-height: 42px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+/* Two-column Cook Guide panels */
+.cr-panel {
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.9rem;
+  background: var(--bs-body-bg);
+  overflow: hidden;
+}
+.cr-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.85rem 1.1rem;
+  background: var(--bs-tertiary-bg);
+  border-bottom: 1px solid var(--bs-border-color);
+}
+.cr-panel-title {
+  font-size: 1rem;
+  font-weight: 700;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+@media (min-width: 992px) {
+  .cr-left-sticky {
+    position: sticky;
+    top: 1rem;
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .cr-left-sticky > .cr-panel {
+    flex-shrink: 0;
+  }
+}
+
+/* Servings & scale bar */
+.cr-scale-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.65rem 1rem;
+  border-bottom: 1px solid var(--bs-border-color);
+  background: var(--bs-body-bg);
+}
+.cr-scale-pills {
+  display: inline-flex;
+  gap: 0.3rem;
+}
+.cr-scale-pill {
+  min-height: 36px;
+  min-width: 44px;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--bs-border-color);
+  background: transparent;
+  color: var(--bs-body-color);
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cr-scale-pill.is-active {
+  background: var(--bs-primary);
+  border-color: var(--bs-primary);
+  color: #fff;
+}
+.cr-servings-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.cr-servings-stepper .btn {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.cr-servings-input {
+  width: 3.4rem;
+  text-align: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding-left: 0.25rem;
+  padding-right: 0.25rem;
+}
+
+/* Checkable Ingredients */
+.cr-ing-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.35rem 0;
+}
+.cr-ing-section {
+  padding: 0.65rem 1.05rem 0.25rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--bs-secondary-color);
+}
+.cr-ing-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  width: 100%;
+  min-height: 46px;
+  padding: 0.55rem 1rem;
+  border: 0;
+  background: transparent;
+  color: var(--bs-body-color);
+  text-align: left;
+  font-size: var(--cr-ing-size);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 0.12s ease, opacity 0.15s ease;
+}
+.cr-ing-row:hover {
+  background: var(--bs-tertiary-bg);
+}
+.cr-ing-row.is-checked {
+  opacity: 0.5;
+}
+.cr-ing-row.is-checked .cr-ing-text {
+  text-decoration: line-through;
+}
+.cr-check-circle {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border-radius: 50%;
+  border: 2px solid var(--bs-secondary-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+  color: transparent;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.is-checked > .cr-check-circle,
+.cr-step-check.is-checked {
+  background: var(--bs-success);
+  border-color: var(--bs-success);
+  color: #fff;
+}
+.cr-ing-qty {
+  font-weight: 700;
+  margin-right: 0.3rem;
+  white-space: nowrap;
+}
+
+/* Independent Out-of-Order Steps */
+.cr-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+}
+.cr-step-section {
+  padding: 0.4rem 0.25rem 0.1rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--bs-primary);
+  border-bottom: 1px solid var(--bs-border-color);
+}
+.cr-step-section:not(:first-child) {
+  margin-top: 0.5rem;
+}
+.cr-step-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.9rem;
+  padding: 1rem 1.1rem;
+  border-radius: 0.8rem;
+  border: 1px solid var(--bs-border-color);
+  border-left: 4px solid transparent;
+  background: var(--bs-body-bg);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+.cr-step-card:hover {
+  background: var(--bs-tertiary-bg);
+}
+.cr-step-card.is-next {
+  border-left-color: var(--bs-primary);
+  background: rgba(var(--bs-primary-rgb), 0.04);
+}
+.cr-step-card.is-done {
+  opacity: 0.52;
+  background: var(--bs-tertiary-bg);
+  border-left-color: var(--bs-success);
+}
+.cr-step-card.is-done .cr-step-body-text {
+  text-decoration: line-through;
+}
+.cr-step-num {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 2px solid var(--bs-border-color);
+  background: var(--bs-tertiary-bg);
+  color: var(--bs-body-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-top: 2px;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.cr-step-card.is-next .cr-step-num {
+  border-color: var(--bs-primary);
+  color: var(--bs-primary);
+}
+.cr-step-card.is-done .cr-step-num {
+  background: var(--bs-success);
+  border-color: var(--bs-success);
+  color: #fff;
+}
+.cr-step-content {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.cr-step-body-text {
+  font-size: var(--cr-step-size);
+  line-height: var(--cr-step-lh);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.cr-step-timers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.65rem;
+}
+.cr-inline-timer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 36px;
+  padding: 0.3rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--bs-primary);
+  background: rgba(var(--bs-primary-rgb), 0.1);
+  color: var(--bs-primary);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cr-inline-timer-btn:hover {
+  background: var(--bs-primary);
+  color: #fff;
+}
+.cr-inline-timer-btn.is-started {
+  border-color: var(--bs-success);
+  background: rgba(var(--bs-success-rgb), 0.14);
+  color: var(--bs-success);
+}
+
+/* Empty state & recipe picker cards */
+.cr-empty-wrap {
+  max-width: 780px;
+  margin: 0 auto;
+}
+.cr-pick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.7rem;
+  background: var(--bs-body-bg);
+}
+.cr-pick-row + .cr-pick-row {
+  margin-top: 0.5rem;
+}
+.cr-pick-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.cr-pick-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cr-pick-sub {
+  font-size: 0.82rem;
+  color: var(--bs-secondary-color);
+}
+.cr-pick-row .btn {
+  min-height: 40px;
+  white-space: nowrap;
+}
+
+/* Slide-over Timers Drawer */
+.cr-timers-drawer {
+  width: min(420px, 94vw) !important;
+}
+.cr-drawer-timer-card {
+  padding: 0.8rem 0.9rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--bs-border-color);
+  background: var(--bs-tertiary-bg);
+}
+.cr-drawer-timer-card.is-done {
+  border-color: var(--bs-danger);
+  background: rgba(var(--bs-danger-rgb), 0.14);
+}
+.cr-drawer-timer-clock {
+  font-size: 1.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.cr-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.45rem;
+}
+.cr-preset-btn {
+  min-height: 44px;
+  border-radius: 0.6rem;
+  border: 1px solid var(--bs-border-color);
+  background: var(--bs-body-bg);
+  color: var(--bs-body-color);
+  font-weight: 600;
+  cursor: pointer;
+}
+.cr-preset-btn:hover {
+  border-color: var(--bs-primary);
+  color: var(--bs-primary);
+}
+.cr-food-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.45rem;
+}
+.cr-food-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 42px;
+  padding: 0.4rem 0.65rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--bs-border-color);
+  background: var(--bs-body-bg);
+  color: var(--bs-body-color);
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+.cr-food-btn:hover {
+  border-color: var(--bs-primary);
+}
+
+/* Finish Cooking Modal checklist */
+.cr-finish-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--bs-border-color);
+  cursor: pointer;
+}
+.cr-finish-item + .cr-finish-item {
+  margin-top: 0.45rem;
+}
+.cr-finish-item input[type="checkbox"] {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  flex-shrink: 0;
+}
+.cr-finish-item-info {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.cr-finish-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.5rem;
+}
+.cr-finish-footer .btn {
+  min-height: 46px;
+}

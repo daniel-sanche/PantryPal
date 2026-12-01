@@ -4,6 +4,40 @@ This file tracks every customization made in this fork of [Pantry Raider](https:
 
 ---
 
+## 2026-11-30 — Rewritten "On the Line" Cook Guide (`/ui/current-recipe`)
+
+### Summary
+Redesigned `/ui/current-recipe` (**On the Line**) into a calm, iPad-friendly two-column **Cook Guide** with independent out-of-order step checkoffs, checkable ingredients, a non-busy **Active Timers strip + slide-over Timers drawer**, multi-course recipe switching + an in-page **`+ Add recipe`** picker, a smart empty state showing Today's planned meals + recipe search, and a zero-fear **Finish cooking** checklist modal so pantry stock is never deducted by surprise.
+
+### What Changed
+- **Backend Preview & Selective Deduction (`service/app/routers/current_recipe.py`, `service/app/routers/screens.py`, `tests/data/route_families.json`)**:
+  - Added `_match_recipe_ingredients_to_stock()` and `GET /current-recipe/{slot}/finish-preview` (registered under `kitchen` in `route_families.json`) returning live pantry matches split into `[consumes]` items (`default_checked: true`) and optional other matches (`default_checked: false`), excluding zero-stock products.
+  - Extended `POST /current-recipe/cooked`, `POST /current-recipe/{slot}/cooked`, and `POST /api/screens/recipe/cooked` with optional `CookedIn` fields (`skip_inventory`, `product_ids`, `skip_leftover_prompt`) while remaining 100% backwards-compatible when called with no body.
+  - Added optional `slot` support to `GET /current-recipe/timer-suggestions` and `POST /current-recipe/timers/start` so secondary concurrent courses also get inline step timer pills.
+- **Smarter Step Timer Naming (`service/app/services/recipe_timers.py`)**:
+  - Improved automatic duration label extraction to ignore doneness adjectives after `until` (`until brown and crispy`), preserve phrasal objects (`Stir in Parmesan` → `Stir parmesan`, `Whisk in heavy cream` → `Whisk heavy cream`), pull the food noun from preceding `Add <food> ... and cook` clauses (`Cook garlic`, `Cook bacon`, `Cook chicken`), and use `step_sections` headings when disambiguating repeated timer verbs.
+- **Inline `[optional]` Markup Replacing Separate Optional Box (`service/app/templates/recipes.html`, `service/app/static/js/pages/recipes.js`, `service/app/services/recipe_match.py`, `service/app/services/current_recipe.py`, `service/app/static/js/pages/current-recipe.js`)**:
+  - Removed the separate `#ed-optional-ingredients` textarea in the Recipe Editor so optional items stay inside their real ingredient groups using inline `[optional]` markup (matching `[consumes]`), while keeping full backwards-compatibility with existing `Optional:` sections and `(optional)` text.
+  - Added `strip_optional_bracket()` in `recipe_match.py` (so shopping-list adds strip `[optional]`) and `Ingredient.optional` on `ActiveRecipe` so **On the Line** strips `[optional]` and displays a subtle `optional` badge next to the ingredient.
+- **Two-Column Cook Guide & Uncluttered Timers (`service/app/templates/current-recipe.html`, `service/app/static/css/current-recipe.css`, `service/app/static/js/pages/current-recipe.js`)**:
+  - **Ingredients column (left, sticky on iPad/desktop)**: quick scale pills (`½× / 1× / 2×`), servings stepper, section headings (`i.section`), and tappable checkable rows persisted per recipe in `localStorage`.
+  - **Steps column (right)**: large readable cards with independent out-of-order checkoffs (tap any step in any order; first unchecked step gets a subtle accent bar; checked steps soften out of the way), grouped step section headings (`recipe_steps.section` / `step_sections`, mirrored in `recipe_store.py`, `mealie.py`, and the Recipe Editor via `Group:` lines), progress badge (`X / Y done`), and inline `▶ <duration>` timer buttons on steps that mention cooking times.
+  - **Timers without clutter**: zero timer panels on screen when idle (just a header **`Timers`** button with live badge); a slim **Active Timers strip** appears automatically only while 1+ timers are running (`+1m`, `✕`, pulsing `Dismiss` + chime when done); tapping **`Timers`** opens a right-edge **Bootstrap Offcanvas drawer** with full running timer cards, recipe-detected timers, Quick minutes (`1/5/10/15/30/60m`), Custom timer form, and collapsible Common foods presets.
+  - **Toolbar & Multi-Course**: kept the header focused on 4 clear controls (**`Timers`**, **`+ Add recipe`**, quiet **`Close`** that never touches pantry, and **`Finish cooking`**) with a comfortable default large cooking font (`1.22rem` steps / `1.06rem` ingredients), **`+ Add recipe`** modal (Today's planned meals + live search to cook a side dish or second course alongside with automatic course tabs), and a **smart empty state** with Today's planned meals + live recipe search.
+  - **Zero-fear Finish Cooking modal (`#crFinishModal`)**: shows exact matched pantry items with checkboxes (only `[consumes]` items pre-checked; other matches tucked unchecked in a collapsible section) and explicit **`Finish without changing pantry`** vs **`Finish & deduct N item(s)`** actions (skipping Pending leftover prompts).
+
+### Files Added / Modified
+- Added: `service/app/static/css/current-recipe.css`
+- Added: `tests/test_current_recipe_cook_guide.py`
+- Modified: `service/app/routers/current_recipe.py`
+- Modified: `service/app/routers/screens.py`
+- Modified: `service/app/templates/current-recipe.html`
+- Modified: `service/app/static/js/pages/current-recipe.js`
+- Modified: `tests/data/route_families.json`
+- Modified: `tests/test_current_recipe_cooked_confirm.py`
+
+---
+
 ## 2026-11-30 — Google Calendar 2-Way Sync (Service Account Push & Pull)
 
 ### Summary

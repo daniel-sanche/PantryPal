@@ -705,6 +705,9 @@ async def scale_recipe_on_screen(body: RecipeScaleIn, request: Request):
 
 class RecipeCookedIn(BaseModel):
     screen: str = ""
+    skip_inventory: bool = False
+    product_ids: list[int] | None = None
+    skip_leftover_prompt: bool = False
 
 
 @router.post("/recipe/clear")
@@ -751,14 +754,26 @@ async def recipe_cooked(body: RecipeCookedIn, request: Request,
     if not recipe:
         return {"ok": False, "result": "no_recipe", "speech": "No recipe is open."}
     cr = _cr_router()
+    cooked_payload = (
+        cr.CookedIn(
+            skip_inventory=body.skip_inventory,
+            product_ids=body.product_ids,
+            skip_leftover_prompt=body.skip_leftover_prompt,
+        )
+        if (body.skip_inventory or body.product_ids is not None or body.skip_leftover_prompt)
+        else None
+    )
     if source == "kitchen":
-        out = await cr._cook_recipe(recipe, current_recipe.PRIMARY_SLOT, db)
+        out = await cr._cook_recipe(
+            recipe, current_recipe.PRIMARY_SLOT, db, payload=cooked_payload)
         # The kitchen's recipe is put away, and with it where this screen
         # was up to in it.
         await run_in_threadpool(screen_recipes.forget_step, target["id"] if target else "")
     else:
         out = await cr._cook_recipe(
-            recipe, None, db, clear=lambda: screen_recipes.put_away(target["id"], recipe))
+            recipe, None, db,
+            clear=lambda: screen_recipes.put_away(target["id"], recipe),
+            payload=cooked_payload)
     n = len(out.get("consumed") or [])
     out["speech"] = (f"{recipe.get('title') or 'The recipe'} is cooked. "
                      f"{n} item{'' if n == 1 else 's'} used up.")

@@ -891,27 +891,6 @@ function editorSelectedCategories() {
     .filter(Boolean);
 }
 
-function splitOptionalIngredientsForEditor(recipe) {
-  const ings = recipe?.ingredients || [];
-  const secs = recipe?.ingredient_sections || [];
-  const reqIngs = [];
-  const reqSecs = [];
-  const optLines = [];
-  ings.forEach((line, i) => {
-    const sec = String(secs[i] || '').trim();
-    if (sec.toLowerCase() === 'optional') {
-      optLines.push(String(line));
-    } else {
-      reqIngs.push(line);
-      reqSecs.push(sec);
-    }
-  });
-  return {
-    requiredText: ingredientsToText({ ingredients: reqIngs, ingredient_sections: reqSecs }),
-    optionalText: optLines.join('\n'),
-  };
-}
-
 // Fill the editor fields from a recipe object. Shared by openEditor (fresh
 // modal) and optimizeDraft (already-open modal), so an optimize pass drops the
 // tidied draft straight into the same fields the user reviews.
@@ -933,12 +912,42 @@ function fillEditorFields(recipe) {
   setVal('ed-carbs', recipe?.carbs_per_serving);
   setVal('ed-fat', recipe?.fat_per_serving);
   document.getElementById('ed-time').value = recipe?.total_time || '';
-  const split = splitOptionalIngredientsForEditor(recipe);
-  document.getElementById('ed-ingredients').value = split.requiredText;
-  const optEl = document.getElementById('ed-optional-ingredients');
-  if (optEl) optEl.value = split.optionalText;
-  document.getElementById('ed-instructions').value = (recipe?.instructions || []).join('\n');
+  document.getElementById('ed-ingredients').value = ingredientsToText(recipe);
+  document.getElementById('ed-instructions').value = instructionsToText(recipe);
   renderEditorCategories(recipe?.categories || []);
+}
+
+function instructionsToText(recipe) {
+  const steps = recipe?.instructions || [];
+  const sections = recipe?.instruction_sections || [];
+  const out = [];
+  let prev = null;
+  steps.forEach((line, i) => {
+    const sec = String(sections[i] || '').trim();
+    if (sec && sec !== prev) {
+      out.push(sec.replace(/:+$/, '') + ':');
+    }
+    prev = sec || null;
+    out.push(String(line));
+  });
+  return out.join('\n');
+}
+
+function parseInstructionLines(text) {
+  const instructions = [];
+  const instruction_sections = [];
+  let current = '';
+  (text || '').split('\n').forEach(raw => {
+    const line = raw.trim();
+    if (!line) return;
+    if (line.endsWith(':') && line.length <= 60) {
+      current = line.replace(/:+$/, '').trim();
+      return;
+    }
+    instructions.push(line);
+    instruction_sections.push(current);
+  });
+  return { instructions, instruction_sections };
 }
 
 // Read the current editor fields back into a recipe object (draft to save/optimize).
@@ -953,12 +962,7 @@ function editorToRecipe() {
   };
   const srvSizeEl = document.getElementById('ed-serving-size');
   const parsedIngredients = parseIngredientLines(document.getElementById('ed-ingredients').value);
-  const optEl = document.getElementById('ed-optional-ingredients');
-  const optLines = optEl
-    ? optEl.value.split('\n').map(s => s.trim()).filter(Boolean)
-    : [];
-  const allIngredients = parsedIngredients.ingredients.concat(optLines);
-  const allSections = parsedIngredients.ingredient_sections.concat(optLines.map(() => 'Optional'));
+  const parsedInstructions = parseInstructionLines(document.getElementById('ed-instructions').value);
   return {
     name: document.getElementById('ed-name').value.trim(),
     description: document.getElementById('ed-description').value.trim(),
@@ -972,9 +976,10 @@ function editorToRecipe() {
     cook_time: cookEl ? cookEl.value.trim() : '',
     total_time: document.getElementById('ed-time').value.trim(),
     categories: editorSelectedCategories(),
-    ingredients: allIngredients,
-    ingredient_sections: allSections,
-    instructions: document.getElementById('ed-instructions').value.split('\n').map(s => s.trim()).filter(Boolean),
+    ingredients: parsedIngredients.ingredients,
+    ingredient_sections: parsedIngredients.ingredient_sections,
+    instructions: parsedInstructions.instructions,
+    instruction_sections: parsedInstructions.instruction_sections,
   };
 }
 
@@ -1041,7 +1046,7 @@ async function openRecipeEditor(slug, name) {
       total_time: d.total_time, image: d.image,
       categories: d.categories || [],
       ingredients: d.ingredients, ingredient_sections: d.ingredient_sections,
-      instructions: d.instructions,
+      instructions: d.instructions, instruction_sections: d.instruction_sections,
     }, '', slug);
   } catch (e) {
     PR.notice('Could not open this recipe for editing: ' + e.message);

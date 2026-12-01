@@ -141,10 +141,12 @@ def _structured_fields(entry) -> dict:
     out = {"quantity": None, "unit": None, "food": None, "note": None}
     if not isinstance(entry, dict):
         return out
+
     food = entry.get("food")
     food_name = (food.get("name") if isinstance(food, dict) else food) or ""
     if not str(food_name).strip():
         return out
+
     unit = entry.get("unit")
     unit_name = (unit.get("name") if isinstance(unit, dict) else unit) or ""
     qty = entry.get("quantity")
@@ -159,6 +161,7 @@ def _structured_fields(entry) -> dict:
         "note": str(entry.get("note") or "").strip() or None,
     })
     return out
+
 
 
 def _ingredient_wire(row: RecipeIngredient) -> dict:
@@ -196,6 +199,59 @@ def _ingredients_wire(rows) -> list[dict]:
         prev = section
         out.append(entry)
     return out
+
+def _steps_wire(rows) -> list[dict]:
+    """Ordered step rows as Mealie recipeInstructions entries, with section
+    grouping mirroring _ingredients_wire (``title`` set on the first step of
+    each section run, omitted when ungrouped)."""
+    out: list[dict] = []
+    prev: str | None = None
+    for row in rows:
+        entry: dict = {"text": row.text, "ingredientReferences": []}
+        section = (getattr(row, "section", None) or "").strip() or None
+        if section and section != prev:
+            entry["title"] = section
+        prev = section
+        out.append(entry)
+    return out
+
+
+def split_step_sections(parsed: dict) -> tuple[list[str], list[str | None]]:
+    """Normalize a parsed recipe's instructions into aligned (steps, sections),
+    mirroring split_ingredient_sections."""
+    raw = parsed.get("instructions") or []
+    grouped = any(isinstance(g, dict) for g in raw)
+    steps: list[str] = []
+    sections: list[str | None] = []
+    if grouped:
+        for group in raw:
+            if isinstance(group, dict):
+                heading = str(group.get("section") or group.get("title") or "").strip() or None
+                items = group.get("items")
+                if items is None:
+                    items = [group.get("text") or ""]
+                for item in items or []:
+                    text = str(item or "").strip()
+                    if text:
+                        steps.append(text)
+                        sections.append(heading)
+            else:
+                text = str(group or "").strip()
+                if text:
+                    steps.append(text)
+                    sections.append(None)
+        return steps, sections
+    parallel = parsed.get("instruction_sections") or parsed.get("step_sections") or []
+    for i, item in enumerate(raw):
+        text = str(item or "").strip()
+        if not text:
+            continue
+        raw_section = parallel[i] if i < len(parallel) else ""
+        heading = str(raw_section or "").strip() or None
+        steps.append(text)
+        sections.append(heading)
+    return steps, sections
+
 
 
 def split_ingredient_sections(parsed: dict) -> tuple[list[str], list[str | None]]:
@@ -367,6 +423,7 @@ def list_recipes(db: Session, search: str = "", limit: int = 50) -> list[dict]:
     return out
 
 
+
 def _detail_dict(db: Session, r: Recipe) -> dict:
     ings = (db.query(RecipeIngredient)
             .filter(RecipeIngredient.recipe_id == r.id)
@@ -401,8 +458,7 @@ def _detail_dict(db: Session, r: Recipe) -> dict:
         "categories": _loads_list(r.categories),
         "image": f"/recipes/images/{r.id}" if r.image_path else None,
         "recipeIngredient": _ingredients_wire(ings),
-        "recipeInstructions": [{"text": s.text, "ingredientReferences": []}
-                               for s in steps],
+        "recipeInstructions": _steps_wire(steps),
     }
 
 
@@ -444,6 +500,7 @@ def list_with_ingredients(db: Session, limit: int = 200) -> list[dict]:
     return out
 
 
+
 # ── Writes ────────────────────────────────────────────────────────────────────
 
 def create_from_parsed(db: Session, parsed: dict, *, source: str = "manual",
@@ -464,8 +521,7 @@ def create_from_parsed(db: Session, parsed: dict, *, source: str = "manual",
     if not name:
         raise RecipeStoreError("This recipe has no name. A name is required to save it.")
     lines, sections = split_ingredient_sections(parsed)
-    steps = [str(s).strip() for s in (parsed.get("instructions") or [])
-             if str(s or "").strip()]
+    steps, step_sections = split_step_sections(parsed)
     # The parsed shape sometimes carries the original webpage in "source"
     # (recipes_import maps sourceUrl/orgURL there); accept it only when it is
     # actually a URL, never a source label like "themealdb".
@@ -507,7 +563,8 @@ def create_from_parsed(db: Session, parsed: dict, *, source: str = "manual",
         db.add(RecipeIngredient(recipe_id=recipe.id, position=pos, text=line,
                                 section=section, **fields))
     for pos, text in enumerate(steps):
-        db.add(RecipeStep(recipe_id=recipe.id, position=pos, text=text))
+        sec = step_sections[pos] if pos < len(step_sections) else None
+        db.add(RecipeStep(recipe_id=recipe.id, position=pos, text=text, section=sec))
     db.commit()
     db.refresh(recipe)
     return _detail_dict(db, recipe)
@@ -539,8 +596,7 @@ def update_from_parsed(db: Session, slug: str, parsed: dict, *,
     if not name:
         raise RecipeStoreError("This recipe has no name. A name is required to save it.")
     lines, sections = split_ingredient_sections(parsed)
-    steps = [str(s).strip() for s in (parsed.get("instructions") or [])
-             if str(s or "").strip()]
+    steps, step_sections = split_step_sections(parsed)
     r.name = name
     r.description = str(parsed.get("description") or "").strip()
     r.servings = str(parsed.get("servings") or "").strip()
@@ -583,7 +639,8 @@ def update_from_parsed(db: Session, slug: str, parsed: dict, *,
         db.add(RecipeIngredient(recipe_id=r.id, position=pos, text=line,
                                 section=section, **fields))
     for pos, text in enumerate(steps):
-        db.add(RecipeStep(recipe_id=r.id, position=pos, text=text))
+        sec = step_sections[pos] if pos < len(step_sections) else None
+        db.add(RecipeStep(recipe_id=r.id, position=pos, text=text, section=sec))
     _touch(r)
     db.commit()
     db.refresh(r)

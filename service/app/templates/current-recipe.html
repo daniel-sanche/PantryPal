@@ -1,159 +1,344 @@
 {% extends "base.html" %}
-{% block title %}Current Recipe: Pantry Pal{% endblock %}
-
+{% block title %}On the Line: Pantry Pal{% endblock %}
 {% block content %}
-<link rel="stylesheet" href="static/css/cook-mode.css?v={{ app_version }}">
+<link rel="stylesheet" href="static/css/current-recipe.css?v={{ app_version }}">
 
+<div id="cr-page" class="cr-page mt-3"
+     data-mealie-url="{{ mealie_url or '' }}"
+     data-tablet="{{ '1' if tablet else '0' }}">
 
-
-<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mt-3 mb-3">
-  <h1 class="h4 mb-0 pr-page-title"><i class="bi bi-fire me-2"></i>On the Line</h1>
-  <div class="d-flex gap-2">
-    <a class="btn btn-outline-secondary" href="ui/cook" title="Back to suggestions">
-      <i class="bi bi-fire me-1"></i>What Can I Cook?
-    </a>
-    <button class="btn btn-outline-secondary" data-on-click="loadCurrentRecipe()" title="Refresh">
-      <i class="bi bi-arrow-clockwise me-1"></i>Refresh
-    </button>
+  <div id="cr-loading" class="text-center py-5 text-secondary">
+    <div class="spinner-border spinner-border-sm me-2" role="status"></div>Loading cook guide…
   </div>
-</div>
 
-<!-- Empty state: no recipe active -->
-<div id="cr-empty" class="d-none">
-  <div class="card">
-    <div class="card-body text-center py-5">
-      <i class="bi bi-journal-check display-5 text-secondary d-block mb-3"></i>
-      <h5 class="mb-2">No recipe is cooking yet</h5>
-      <p class="text-secondary mb-3">
-        Pick something to make from the <a href="ui/cook">What Can I Cook?</a> page or your
-        <a href="ui/recipes">Recipes</a>, then set it as the current recipe. Once a recipe is
-        active it shows up here with scalable servings, the ingredient list, the steps, and
-        kitchen timers pulled from those steps.
-      </p>
+  {# ── Empty state: Today's planned meals + quick recipe search ─────────── #}
+  <div id="cr-empty" class="cr-empty-wrap d-none">
+    <div class="d-flex align-items-center justify-content-between gap-2 mb-3">
+      <div>
+        <h1 class="h4 mb-1"><i class="bi bi-fire me-2 text-primary"></i>On the Line</h1>
+        <p class="text-secondary small mb-0">Pick a recipe to start your step-by-step cooking guide. Opening a recipe here never changes your pantry.</p>
+      </div>
+      <button type="button" class="btn btn-outline-secondary cr-open-timers-btn"
+              data-on-click="openTimersDrawer()" title="Open kitchen timers">
+        <i class="bi bi-stopwatch"></i>
+        <span>Timers</span>
+        <span class="badge text-bg-primary d-none cr-timers-badge">0</span>
+      </button>
     </div>
-  </div>
-</div>
 
-<!-- Loading -->
-<div id="cr-loading" class="text-secondary py-4">
-  <span class="spinner-border spinner-border-sm me-2"></span>Loading the active recipe…
-</div>
+    {# Slim running timers bar still shows even when no recipe is loaded #}
+    <div id="cr-empty-timers-strip" class="cr-timers-strip mb-3 d-none" aria-label="Running timers"></div>
 
-<!-- Course selector: every recipe in progress (appetizer, main, dessert...),
-     shown only when more than one is cooking (FoodAssistant-dbgx/i8hz). -->
-<div id="cr-courses" class="d-flex flex-wrap gap-2 mb-3 d-none"></div>
+    <div id="cr-today-card" class="card mb-3 d-none">
+      <div class="card-body">
+        <div class="d-flex align-items-center justify-content-between mb-2">
+          <h2 class="h6 mb-0"><i class="bi bi-calendar-check me-2 text-primary"></i>Planned for today</h2>
+          <a href="ui/mealplan" class="small text-decoration-none">Meal plan</a>
+        </div>
+        <div id="cr-today-list"></div>
+      </div>
+    </div>
 
-<!-- Active recipe -->
-<div id="cr-active" class="d-none">
-  <div class="d-flex align-items-start justify-content-between flex-wrap gap-2 mb-2">
-    <div>
-      <h5 class="mb-1" id="cr-title"></h5>
-      <div class="small text-secondary" id="cr-source"></div>
-      <a id="cr-open-mealie" class="small d-none" target="_blank" rel="noopener">
-        <i class="bi bi-box-arrow-up-right me-1"></i>Open in Mealie
+    <div class="card mb-3">
+      <div class="card-body">
+        <h2 class="h6 mb-2"><i class="bi bi-search me-2 text-primary"></i>Find a recipe to cook</h2>
+        <div class="input-group mb-3">
+          <span class="input-group-text"><i class="bi bi-search"></i></span>
+          <input type="search" id="cr-empty-search" class="form-control"
+                 placeholder="Search your recipes…" aria-label="Search your recipes" autocomplete="off">
+        </div>
+        <div id="cr-empty-results" class="small text-secondary">Loading recipes…</div>
+      </div>
+    </div>
+
+    <div class="d-flex flex-wrap gap-2 justify-content-center">
+      <a href="ui/recipes" class="btn btn-outline-secondary btn-sm">
+        <i class="bi bi-book me-1"></i>All Recipes
+      </a>
+      <a href="ui/cook" class="btn btn-outline-secondary btn-sm">
+        <i class="bi bi-magic me-1"></i>What Can I Cook?
+      </a>
+      <a href="ui/mealplan" class="btn btn-outline-secondary btn-sm">
+        <i class="bi bi-calendar-week me-1"></i>Meal Plan
       </a>
     </div>
-    <div class="d-flex align-items-center gap-2 flex-wrap">
-      <label class="small text-secondary mb-0" for="cr-servings">Servings</label>
-      <div class="input-group input-group-sm" style="width: 8.5rem;">
-        <button class="btn btn-outline-secondary" type="button" data-on-click="bumpServings(-1)" title="Fewer servings">
-          <i class="bi bi-dash"></i>
-        </button>
-        <input type="number" min="1" step="1" class="form-control text-center" id="cr-servings">
-        <button class="btn btn-outline-secondary" type="button" data-on-click="bumpServings(1)" title="More servings">
-          <i class="bi bi-plus"></i>
-        </button>
+  </div>
+
+  {# ── Active Cook Guide ────────────────────────────────────────────────── #}
+  <div id="cr-active" class="d-none">
+
+    {# Multi-course tabs — shown only when 2+ recipes are active #}
+    <div id="cr-courses" class="cr-courses-bar mb-3 d-none" role="tablist" aria-label="Active recipes"></div>
+
+    {# Slim running timers strip — shown only while 1+ timers exist #}
+    <div id="cr-timers-strip" class="cr-timers-strip mb-3 d-none" aria-label="Running timers"></div>
+
+    {# Header & tidy toolbar #}
+    <div class="cr-header mb-4">
+      <div class="cr-title-block">
+        <h1 class="cr-title" id="cr-title"></h1>
+        <div class="cr-meta-row">
+          <span id="cr-meta-servings"></span>
+          <span id="cr-meta-progress" class="badge text-bg-secondary d-none"></span>
+          <span id="cr-cooked-badge" class="badge text-bg-secondary d-none"></span>
+          <a id="cr-open-mealie" class="small text-decoration-none d-none"
+             target="_blank" rel="noopener">
+            <i class="bi bi-box-arrow-up-right me-1"></i>Open in Mealie
+          </a>
+        </div>
       </div>
-      <!-- A loaded recipe stays until the user clears or cooks it (yurm).
-           Cooked only opens the confirmation below; stock is used up from
-           there (FoodAssistant-hyr67). -->
-      <button class="btn btn-success btn-sm" data-on-click="askCooked()" title="Mark cooked, consume ingredients, offer leftovers">
-        <i class="bi bi-check2-circle me-1"></i>Cooked
-      </button>
-      {% if printing_enabled %}
-      <button class="btn btn-outline-secondary btn-sm" data-on-click="printRecipe(this)" title="Print this recipe">
-        <i class="bi bi-printer me-1"></i>Print
-      </button>
-      {% endif %}
-      <button class="btn btn-outline-secondary btn-sm" data-on-click="clearCurrentRecipe(this)" title="Clear the current recipe">
-        <i class="bi bi-x-circle me-1"></i>Clear
-      </button>
-    </div>
-  </div>
 
-  <!-- Cook mode: one large step at a time (static/js/cook-mode.js, the same
-       component a tablet's /screen/cook page uses). -->
-  <button class="btn btn-lg cr-start-cooking mb-3" id="cr-start-cooking" data-on-click="openCookMode()">
-    <i class="bi bi-play-fill me-1"></i>Start cooking
-  </button>
-
-  <!-- Every timer the recipe suggests, one tap each. A button shows its own
-       countdown once started, so a second tap never starts a second one. -->
-  <div class="mb-3 d-none" id="cr-quick-timers">
-    <div class="small text-secondary mb-2" id="cr-quick-timers-label">Timers in this recipe</div>
-    <div class="d-flex flex-wrap gap-2" id="cr-timer-suggestions"></div>
-  </div>
-
-  <!-- Confirmation for Cooked: big buttons for a kitchen touchscreen. -->
-  <div id="cr-cooked-confirm" class="card border-success mb-3 d-none" role="alertdialog"
-       aria-labelledby="cr-cooked-confirm-text">
-    <div class="card-body">
-      <p class="fs-5 mb-3" id="cr-cooked-confirm-text">
-        <i class="bi bi-check2-circle text-success me-2"></i>Mark this recipe cooked? This uses up the matching items in your pantry.
-      </p>
-      <div class="d-flex flex-wrap gap-2">
-        <button class="btn btn-success btn-lg flex-fill" id="cr-cooked-yes" data-on-click="confirmCooked(this)">
-          <i class="bi bi-check2-circle me-1"></i>Use them up
+      <div class="cr-toolbar">
+        <button type="button" id="cr-timers-btn" class="btn btn-outline-secondary"
+                data-on-click="openTimersDrawer()" title="Open kitchen timers">
+          <i class="bi bi-stopwatch"></i>
+          <span>Timers</span>
+          <span id="cr-timers-badge" class="badge text-bg-primary d-none cr-timers-badge">0</span>
         </button>
-        <button class="btn btn-outline-secondary btn-lg flex-fill" id="cr-cooked-no" data-on-click="cancelCooked()">
-          Cancel
+
+        <button type="button" id="cr-add-course-btn" class="btn btn-outline-secondary"
+                data-on-click="openAddRecipeModal()" title="Cook another recipe alongside this one">
+          <i class="bi bi-plus-lg"></i>
+          <span class="d-none d-sm-inline">Add recipe</span>
+        </button>
+
+        <button type="button" id="cr-close-btn" class="btn btn-outline-secondary"
+                data-on-click="clearCurrentRecipe(this)"
+                title="Close this recipe without changing your pantry">
+          <i class="bi bi-x-lg"></i>
+          <span>Close</span>
+        </button>
+
+        <button type="button" id="cr-finish-btn" class="btn btn-success"
+                data-on-click="openFinishModal()">
+          <i class="bi bi-check2-circle"></i>
+          <span>Finish cooking</span>
         </button>
       </div>
     </div>
-  </div>
 
-  <div class="row g-3">
-    <div class="col-12 col-lg-5">
-      <h6 class="text-info"><i class="bi bi-basket me-1"></i>Ingredients</h6>
-      <ul class="list-group list-group-flush" id="cr-ingredients"></ul>
+    {# Two-column iPad Cook Guide #}
+    <div class="row g-4 align-items-start">
+      {# Left column: Ingredients + Scale + Notes (sticky together on iPad/desktop) #}
+      <div class="col-12 col-lg-4">
+        <div class="cr-left-sticky d-flex flex-column gap-3">
+          <div class="cr-panel">
+            <div class="cr-panel-header">
+              <h2 class="cr-panel-title">
+                <i class="bi bi-basket2 text-primary"></i>
+                <span>Ingredients</span>
+                <span id="cr-ing-count" class="badge text-bg-secondary"></span>
+              </h2>
+              <button type="button" id="cr-ing-reset" class="btn btn-link btn-sm p-0 text-decoration-none d-none"
+                      data-on-click="resetIngredientChecks()">Reset</button>
+            </div>
+
+            <div class="cr-scale-bar">
+              <div class="cr-scale-pills" role="group" aria-label="Quick recipe scale">
+                <button type="button" class="cr-scale-pill" data-scale="0.5" data-on-click="setScaleFactor(0.5)">½×</button>
+                <button type="button" class="cr-scale-pill" data-scale="1" data-on-click="setScaleFactor(1)">1×</button>
+                <button type="button" class="cr-scale-pill" data-scale="2" data-on-click="setScaleFactor(2)">2×</button>
+              </div>
+              <div class="cr-servings-stepper">
+                <label for="cr-servings" class="visually-hidden">Servings</label>
+                <button type="button" class="btn btn-outline-secondary btn-sm"
+                        data-on-click="stepServings(-1)" aria-label="Fewer servings">−</button>
+                <input id="cr-servings" type="number" min="1" max="99" step="1"
+                       class="form-control form-control-sm cr-servings-input"
+                       aria-label="Servings" data-on-change="setServings(this.value)">
+                <button type="button" class="btn btn-outline-secondary btn-sm"
+                        data-on-click="stepServings(1)" aria-label="More servings">+</button>
+              </div>
+            </div>
+
+            <ul id="cr-ingredients" class="cr-ing-list"></ul>
+          </div>
+
+          <div id="cr-notes-card" class="cr-panel d-none">
+            <div class="cr-panel-header">
+              <h2 class="cr-panel-title"><i class="bi bi-journal-text text-primary"></i>Notes</h2>
+            </div>
+            <div id="cr-notes" class="p-3 small" style="white-space:pre-wrap"></div>
+          </div>
+        </div>
+      </div>
+
+      {# Right column: Large out-of-order checkable Steps #}
+      <div class="col-12 col-lg-8">
+        <div class="cr-panel">
+          <div class="cr-panel-header">
+            <h2 class="cr-panel-title">
+              <i class="bi bi-list-check text-primary"></i>
+              <span>Steps</span>
+              <span id="cr-steps-progress" class="badge text-bg-secondary"></span>
+            </h2>
+            <button type="button" id="cr-steps-reset" class="btn btn-link btn-sm p-0 text-decoration-none d-none"
+                    data-on-click="resetStepChecks()">Reset</button>
+          </div>
+          <div id="cr-steps" class="cr-steps-list"></div>
+        </div>
+      </div>
     </div>
-    <div class="col-12 col-lg-7">
-      <h6 class="text-info"><i class="bi bi-list-ol me-1"></i>Steps</h6>
-      <div class="small text-secondary mb-2 d-none" id="cr-step-hint">Tap a step to mark where you are. Voice moves the same marker.</div>
-      <ol class="ps-3 cr-steps" id="cr-steps"></ol>
-      <div class="small text-secondary mt-2 d-none" id="cr-notes"></div>
-    </div>
   </div>
-
-  <!-- Equipment the recipe likely needs (FoodAssistant-ooq3). -->
-  <div id="cr-equipment-wrap" class="mt-3 d-none">
-    <h6 class="text-info"><i class="bi bi-tools me-1"></i>Equipment you'll likely need</h6>
-    <div id="cr-equipment" class="d-flex flex-wrap gap-1"></div>
-    <div id="cr-equipment-missing" class="small text-warning mt-1 d-none"></div>
-  </div>
-
-  <hr>
-
-  <h6 class="text-warning"><i class="bi bi-stopwatch me-1"></i>Timers</h6>
-  <div id="cr-running-timers"></div>
 </div>
 
-<div id="cr-cook" hidden></div>
+{# ── Slide-over Timers Drawer (Bootstrap Offcanvas) ─────────────────────── #}
+<div class="offcanvas offcanvas-end cr-timers-drawer" tabindex="-1" id="crTimersDrawer"
+     aria-labelledby="crTimersDrawerLabel">
+  <div class="offcanvas-header border-bottom">
+    <h2 class="offcanvas-title h5 mb-0" id="crTimersDrawerLabel">
+      <i class="bi bi-stopwatch me-2 text-primary"></i>Timers
+    </h2>
+    <div class="d-flex align-items-center gap-2">
+      <button type="button" id="cr-drawer-clear-all" class="btn btn-outline-danger btn-sm d-none"
+              data-on-click="clearAllTimers()">Clear all</button>
+      <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+    </div>
+  </div>
+  <div class="offcanvas-body d-flex flex-column gap-4">
+    <div>
+      <div id="cr-drawer-timers-empty" class="text-secondary small">
+        No timers running. Start one below or tap any timer pill in a recipe step.
+      </div>
+      <div id="cr-drawer-timers" class="d-flex flex-column gap-2"></div>
+    </div>
 
-<!-- Print confirmation toast -->
-<div class="position-fixed bottom-0 end-0 p-3" style="z-index:9999">
-  <div id="crToast" class="toast align-items-center text-bg-success border-0" role="alert">
-    <div class="d-flex">
-      <div class="toast-body" id="crToastMsg"></div>
-      <button type="button" class="btn-close btn-close-white me-2 m-auto" aria-label="Close" data-bs-dismiss="toast"></button>
+    <div id="cr-drawer-recipe-timers" class="d-none">
+      <div class="small fw-semibold text-uppercase text-secondary mb-2">From this recipe</div>
+      <div id="cr-drawer-recipe-timers-list" class="d-flex flex-wrap gap-2"></div>
+    </div>
+
+    <div>
+      <div class="small fw-semibold text-uppercase text-secondary mb-2">Quick minutes</div>
+      <div class="cr-preset-grid">
+        <button type="button" class="cr-preset-btn" data-on-click="startQuickTimer('', 1)">1 min</button>
+        <button type="button" class="cr-preset-btn" data-on-click="startQuickTimer('', 5)">5 min</button>
+        <button type="button" class="cr-preset-btn" data-on-click="startQuickTimer('', 10)">10 min</button>
+        <button type="button" class="cr-preset-btn" data-on-click="startQuickTimer('', 15)">15 min</button>
+        <button type="button" class="cr-preset-btn" data-on-click="startQuickTimer('', 30)">30 min</button>
+        <button type="button" class="cr-preset-btn" data-on-click="startQuickTimer('', 60)">60 min</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="small fw-semibold text-uppercase text-secondary mb-2">Custom timer</div>
+      <form id="cr-custom-timer-form" class="d-flex gap-2">
+        <input type="text" id="cr-custom-timer-label" class="form-control"
+               maxlength="40" placeholder="Name (optional)" aria-label="Timer name" autocomplete="off">
+        <input type="number" id="cr-custom-timer-min" class="form-control" style="max-width:5.5rem"
+               min="1" max="1440" step="1" placeholder="Min" aria-label="Minutes" required>
+        <button type="submit" class="btn btn-primary">
+          <i class="bi bi-play-fill"></i>
+        </button>
+      </form>
+    </div>
+
+    <details>
+      <summary class="small fw-semibold text-uppercase text-secondary" style="cursor:pointer">
+        Common foods
+      </summary>
+      <div class="cr-food-grid mt-2">
+        <button type="button" class="cr-food-btn" data-on-click="startQuickTimer('Soft egg', 6)">
+          <span>Soft egg</span><span class="text-secondary">6m</span>
+        </button>
+        <button type="button" class="cr-food-btn" data-on-click="startQuickTimer('Hard egg', 10)">
+          <span>Hard egg</span><span class="text-secondary">10m</span>
+        </button>
+        <button type="button" class="cr-food-btn" data-on-click="startQuickTimer('Pasta', 10)">
+          <span>Pasta</span><span class="text-secondary">10m</span>
+        </button>
+        <button type="button" class="cr-food-btn" data-on-click="startQuickTimer('Rice', 18)">
+          <span>Rice</span><span class="text-secondary">18m</span>
+        </button>
+        <button type="button" class="cr-food-btn" data-on-click="startQuickTimer('Steamed veg', 7)">
+          <span>Steamed veg</span><span class="text-secondary">7m</span>
+        </button>
+        <button type="button" class="cr-food-btn" data-on-click="startQuickTimer('Baked potato', 45)">
+          <span>Baked potato</span><span class="text-secondary">45m</span>
+        </button>
+        <button type="button" class="cr-food-btn" data-on-click="startQuickTimer('Tea steep', 4)">
+          <span>Tea steep</span><span class="text-secondary">4m</span>
+        </button>
+      </div>
+    </details>
+  </div>
+</div>
+
+{# ── Zero-Fear Finish Cooking Modal ─────────────────────────────────────── #}
+<div class="modal fade" id="crFinishModal" tabindex="-1" aria-labelledby="crFinishModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5 mb-0" id="crFinishModalLabel">Finish cooking</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-secondary mb-3" id="cr-finish-subtitle">
+          Choose which pantry items (if any) to mark as used up. Unchecked items will not be touched.
+        </p>
+
+        <div id="cr-finish-loading" class="text-center py-3 text-secondary">
+          <div class="spinner-border spinner-border-sm me-2" role="status"></div>Checking pantry matches…
+        </div>
+
+        <div id="cr-finish-body" class="d-none">
+          <div id="cr-finish-marked-section" class="mb-3 d-none">
+            <div class="small fw-semibold text-uppercase text-secondary mb-2">Marked to deduct</div>
+            <div id="cr-finish-marked-list"></div>
+          </div>
+
+          <div id="cr-finish-other-section" class="mb-3 d-none">
+            <details id="cr-finish-other-details">
+              <summary class="small fw-semibold text-secondary" style="cursor:pointer">
+                Other matching items in your pantry (<span id="cr-finish-other-count">0</span> — unchecked)
+              </summary>
+              <div id="cr-finish-other-list" class="mt-2"></div>
+            </details>
+          </div>
+
+          <div id="cr-finish-none" class="alert alert-secondary small py-2 mb-0 d-none">
+            <i class="bi bi-shield-check me-1"></i>No pantry items will be changed.
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer cr-finish-footer">
+        <button type="button" id="cr-finish-confirm-btn" class="btn btn-success w-100 m-0"
+                data-on-click="submitFinish(false, this)">
+          Finish &amp; update pantry
+        </button>
+        <button type="button" id="cr-finish-skip-btn" class="btn btn-outline-secondary w-100 m-0"
+                data-on-click="submitFinish(true, this)">
+          Finish without changing pantry
+        </button>
+      </div>
     </div>
   </div>
 </div>
 
-{% endblock %}
+{# ── Add Another Recipe / Course Modal ──────────────────────────────────── #}
+<div class="modal fade" id="crAddRecipeModal" tabindex="-1" aria-labelledby="crAddRecipeModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5 mb-0" id="crAddRecipeModalLabel">Cook another recipe alongside</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div id="cr-add-today-wrap" class="mb-3 d-none">
+          <div class="small fw-semibold text-uppercase text-secondary mb-2">Planned for today</div>
+          <div id="cr-add-today-list"></div>
+        </div>
+        <div class="input-group mb-3">
+          <span class="input-group-text"><i class="bi bi-search"></i></span>
+          <input type="search" id="cr-add-search" class="form-control"
+                 placeholder="Search recipes to add…" aria-label="Search recipes to add" autocomplete="off">
+        </div>
+        <div id="cr-add-results" class="small text-secondary">Loading recipes…</div>
+      </div>
+    </div>
+  </div>
+</div>
 
-{% block scripts %}
-<script type="application/json" id="current-recipe-data">{{ ({'mealie_url': mealie_url, 'tablet': tablet}) | tojson }}</script>
-<script src="static/js/cook-mode.js?v={{ app_version }}"></script>
+<script type="application/json" id="current-recipe-data">{{ {"mealie_url": mealie_url or "", "tablet": tablet | default(false)} | tojson }}</script>
 <script src="static/js/pages/current-recipe.js?v={{ app_version }}"></script>
 {% endblock %}

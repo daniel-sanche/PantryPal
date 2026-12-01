@@ -198,3 +198,36 @@ def test_optional_ingredients_end_to_end_create_suggest_and_add_missing(monkeypa
                 assert added_lines == ["Mushroom", "BBQ Sauce"]
     finally:
         os.chdir(cwd)
+
+
+def test_inline_optional_bracket_works_inside_ingredient_groups():
+    from app.services import current_recipe
+    stock = [
+        {"name": "Chicken", "amount": 2, "days_remaining": 5},
+        {"name": "Pasta", "amount": 1, "days_remaining": 90},
+    ]
+    detail = {
+        "name": "Grouped Casserole",
+        "slug": "grouped-casserole",
+        "source": "mealie",
+        "recipeIngredient": [
+            _ing("Chicken", title="For the casserole"),
+            _ing("Pasta"),
+            _ing("Fresh parsley [optional]"),
+        ],
+    }
+    tiers = rm.classify_recipes([detail], stock)
+    assert len(tiers["ready"]) == 1
+    assert tiers["ready"][0]["unmatched_ingredients"] == []
+    assert tiers["ready"][0]["optional_unmatched_ingredients"] == ["Fresh parsley [optional]"]
+
+    part = rm.partition_recipe_ingredients(detail["recipeIngredient"], stock)
+    assert part["needed"] == ["Fresh parsley"]
+
+    normalized = current_recipe.from_mealie_detail(detail, "grouped-casserole")
+    active = current_recipe.set_active(normalized)
+    parsley = active["ingredients"][2]
+    assert parsley["section"] == "For the casserole"
+    assert parsley["optional"] is True
+    assert parsley["name"] == "Fresh parsley"
+    current_recipe.clear_active()
