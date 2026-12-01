@@ -22,7 +22,7 @@ jobs:
           AUTH=$(echo -n "${{ github.actor }}:${{ secrets.REGISTRY_TOKEN }}" | base64 | tr -d '\n')
           echo "{\"auths\":{\"forgejo-server:3000\":{\"auth\":\"$AUTH\"}}}" > ~/.docker/config.json
 
-      - name: Build and Push codex-builder
+      - name: Build and Push PantryPal
         run: |
           # The repository name, lowercased for Docker: forgejo-server:3000/<owner>/<repo>
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
@@ -32,6 +32,6 @@ jobs:
 
           echo "Building image: $IMAGE_NAME:latest and $IMAGE_NAME:$SHORT_HASH"
 
-          docker build --build-arg GIT_COMMIT="$COMMIT_HASH" -t "$IMAGE_NAME:latest" -t "$IMAGE_NAME:$SHORT_HASH" .
+          docker build -f service/Dockerfile --build-arg GIT_COMMIT="$COMMIT_HASH" -t "$IMAGE_NAME:latest" -t "$IMAGE_NAME:$SHORT_HASH" .
           docker push "$IMAGE_NAME:latest"
           docker push "$IMAGE_NAME:$SHORT_HASH"
