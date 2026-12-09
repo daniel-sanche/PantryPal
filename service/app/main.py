@@ -10,7 +10,7 @@ from starlette.datastructures import MutableHeaders
 from .session_cookie import PRSessionMiddleware
 from contextlib import asynccontextmanager
 
-from .config import settings, APP_NAME, APP_VERSION, SettingsLockedError
+from .config import settings, APP_NAME, APP_VERSION, GIT_COMMIT_SHORT, SettingsLockedError
 from .database import engine, ensure_schema, get_db, Base
 from .ingress import ingress_redirect
 from .models import db_models  # noqa: F401 - registers models with Base
@@ -1990,7 +1990,7 @@ async def service_worker():
 # Stable fingerprint so a LAN scan can tell a Pantry Raider instance apart from
 # any other service answering on the same port. Public (no auth) on purpose: it
 # reveals only the app name, version and deployment mode, never config or keys.
-_FINGERPRINT = {"app": "foodassistant", "version": APP_VERSION}
+_FINGERPRINT = {"app": "foodassistant", "version": APP_VERSION, "commit": GIT_COMMIT_SHORT}
 
 
 def _health_detail_allowed(request: Request) -> bool:

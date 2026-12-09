@@ -32,6 +32,67 @@ GITHUB_REPO = "Syracuse3DPrintingOrg/PantryRaider"
 import os as _os
 
 
+def _resolve_git_commit() -> str:
+    """Return the running git commit SHA, or "" when unavailable.
+
+    Reads ``GIT_COMMIT`` (baked into Docker images via ``--build-arg``) first,
+    then falls back to reading ``.git/HEAD`` directly from a local checkout
+    without spawning a subprocess. Never raises.
+    """
+    for env_key in ("GIT_COMMIT", "APP_GIT_COMMIT"):
+        raw = _os.environ.get(env_key, "").strip()
+        if raw and raw.lower() not in ("unknown", "none", "null"):
+            return raw
+
+    try:
+        here = Path(__file__).resolve()
+        for parent in (here.parent, *here.parents):
+            dot_git = parent / ".git"
+            if not dot_git.exists():
+                continue
+            git_dir = dot_git
+            if dot_git.is_file():
+                line = dot_git.read_text(encoding="utf-8", errors="ignore").strip()
+                if line.startswith("gitdir:"):
+                    target = Path(line.split(":", 1)[1].strip())
+                    git_dir = target if target.is_absolute() else (parent / target).resolve()
+                else:
+                    return ""
+            head_file = git_dir / "HEAD"
+            if not head_file.is_file():
+                return ""
+            head = head_file.read_text(encoding="utf-8", errors="ignore").strip()
+            if not head:
+                return ""
+            if head.startswith("ref:"):
+                ref = head.split(":", 1)[1].strip()
+                ref_file = git_dir / ref
+                if ref_file.is_file():
+                    return ref_file.read_text(encoding="utf-8", errors="ignore").strip()
+                packed = git_dir / "packed-refs"
+                if packed.is_file():
+                    for pline in packed.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        pline = pline.strip()
+                        if not pline or pline.startswith("#") or pline.startswith("^"):
+                            continue
+                        parts = pline.split(None, 1)
+                        if len(parts) == 2 and parts[1] == ref:
+                            return parts[0]
+                return ""
+            return head
+    except Exception:
+        return ""
+    return ""
+
+
+GIT_COMMIT = _resolve_git_commit()
+GIT_COMMIT_SHORT = GIT_COMMIT[:7] if GIT_COMMIT else ""
+# Static asset cache-buster (?v=...): includes the commit hash so every deployed
+# commit busts CachedStaticFiles' 1-year immutable browser cache even when
+# APP_VERSION itself has not been bumped.
+ASSET_VERSION = f"{APP_VERSION}-{GIT_COMMIT_SHORT}" if GIT_COMMIT_SHORT else APP_VERSION
+
+
 # What happens when settings.json is damaged and no good copy of it parses
 # (durable.py keeps settings.json.last-good, and older installs have
 # settings.json.bak). Starting on defaults would start with no password, so

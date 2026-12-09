@@ -3,7 +3,17 @@
 
 {% block content %}
 <div class="mt-3 mb-4">
-  <h4><i class="bi bi-info-circle me-2"></i>About &amp; Credits</h4>
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
+    <h4 class="mb-0"><i class="bi bi-info-circle me-2"></i>About &amp; Credits</h4>
+    <div class="d-flex align-items-center gap-2 small text-secondary" id="aboutVersionInfo">
+      <span class="badge text-bg-secondary">v{{ app_semver }}</span>
+      {% if git_commit_short %}
+      <code class="px-2 py-1 rounded border" title="Commit {{ git_commit }}">{{ git_commit_short }}</code>
+      {% else %}
+      <code class="px-2 py-1 rounded border text-secondary">commit unknown</code>
+      {% endif %}
+    </div>
+  </div>
   <p class="text-secondary">Pantry Pal is built on top of a number of excellent open-source projects.
   If this project has been useful to you, please consider donating to the open-source projects listed below.</p>
 </div>

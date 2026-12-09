@@ -20,7 +20,7 @@ function loadPaneScript(file, then) {
   if (!_lazyScripts[file]) {
     _lazyScripts[file] = new Promise(function (resolve, reject) {
       const s = document.createElement('script');
-      s.src = 'static/js/setup/' + file + '?v=' + (window.__APP_VERSION || '');
+      s.src = 'static/js/setup/' + file + '?v=' + (window.__ASSET_VERSION || window.__APP_VERSION || '');
       s.onload = function () {
         try { if (_LAZY_SCRIPT_INIT[file]) _LAZY_SCRIPT_INIT[file](); } catch (e) { }
         resolve();

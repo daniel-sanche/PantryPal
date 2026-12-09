@@ -7,7 +7,11 @@ from datetime import datetime
 from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
-from .config import settings, THEMES, theme_info, ui_scale_factor, resolve_custom_colors, nav_chrome_hidden, timer_chips_hidden, format_local, APP_NAME, APP_VERSION, AI_WRITING_UNAVAILABLE_MSG
+from .config import (
+    settings, THEMES, theme_info, ui_scale_factor, resolve_custom_colors,
+    nav_chrome_hidden, timer_chips_hidden, format_local, APP_NAME, APP_VERSION,
+    ASSET_VERSION, GIT_COMMIT, GIT_COMMIT_SHORT, AI_WRITING_UNAVAILABLE_MSG,
+)
 from .hardware import is_raspberry_pi
 from .ingress import template_globals
 from .navigation import (visible_tabs, auto_hidden_groups, build_nav_tree,
@@ -333,12 +337,16 @@ def theme_context(request: Request) -> dict:
         # script itself; this flag lets a kiosk with an attached keyboard
         # turn the on-screen one off.
         "osk_enabled": settings.osk_enabled,
-        # Cache-buster for static assets so a kiosk browser fetches fresh CSS/JS
-        # after an update instead of serving a stale cached copy. In PR_DEV=1
-        # mode, append a timestamp so live CSS/JS edits bust prior immutable caches.
-        "app_version": (f"{APP_VERSION}-dev-{int(time.time())}"
+        # Cache-buster for static assets so a kiosk/phone browser fetches fresh
+        # CSS/JS after every commit or release instead of serving a stale
+        # immutable cached copy. In PR_DEV=1 mode, append a timestamp so live
+        # edits bust prior immutable caches too.
+        "app_version": (f"{ASSET_VERSION}-dev-{int(time.time())}"
                         if os.environ.get("PR_DEV", "").strip() == "1"
-                        else APP_VERSION),
+                        else ASSET_VERSION),
+        "app_semver": APP_VERSION,
+        "git_commit": GIT_COMMIT,
+        "git_commit_short": GIT_COMMIT_SHORT,
         "app_name": APP_NAME,
         # Read-only DEMO MODE (FoodAssistant-pxp0). Surfaced on every render so
         # base.html can show the demo banner and templates can hide write

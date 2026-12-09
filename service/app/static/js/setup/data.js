@@ -31,6 +31,7 @@ const MEALIE_STATUS_PROBE = SETUP_DATA.mealie_status_probe;
 // Provider-dependent model picker data (used by setup/helpers.js).
 const AI_MODELS = SETUP_DATA.ai_models;
 window.__APP_VERSION = SETUP_DATA.version;
+window.__ASSET_VERSION = SETUP_DATA.asset_version || SETUP_DATA.version;
 // First-time wizard bootstrap values (used by setup/wizard.js).
 const SETUP_CURRENT_MODE = SETUP_DATA.current_mode;
 const WIZ_HAS_GROCY_KEY = SETUP_DATA.wiz_has_grocy_key;

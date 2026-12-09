@@ -17,7 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from ..config import settings, SECRET_SETTING_KEYS, APP_VERSION, GITHUB_REPO
+from ..config import settings, SECRET_SETTING_KEYS, APP_VERSION, GIT_COMMIT, GIT_COMMIT_SHORT, GITHUB_REPO
 from ..database import SNAPSHOT_DIR as DB_SNAPSHOT_DIR
 from ..durable import is_side_copy, last_good_path, write_json
 from ..passwords import verify_secret
@@ -33,8 +33,12 @@ from ..version_compare import (  # noqa: E402
 
 @router.get("/version")
 async def version():
-    """Current running version (no network call)."""
-    return {"version": APP_VERSION}
+    """Current running version and build commit (no network call)."""
+    return {
+        "version": APP_VERSION,
+        "commit": GIT_COMMIT_SHORT,
+        "commit_full": GIT_COMMIT,
+    }
 
 
 class _LoggingReq(BaseModel):

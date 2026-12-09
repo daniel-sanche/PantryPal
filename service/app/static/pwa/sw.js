@@ -10,7 +10,7 @@
  */
 
 // Bump this string to roll the cache; the activate handler drops every older one.
-const CACHE = 'pantryraider-shell-v3';
+const CACHE = 'pantryraider-shell-v4';
 
 // App shell + brand assets that are safe to precache. All are static, public,
 // and version-busted at their call sites, so caching them never serves stale

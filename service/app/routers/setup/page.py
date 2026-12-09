@@ -12,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from ...config import (
-    settings, APP_VERSION, GITHUB_REPO, THEMES, UI_SCALES, DISPLAY_ROTATIONS,
+    settings, APP_VERSION, ASSET_VERSION, GITHUB_REPO, THEMES, UI_SCALES, DISPLAY_ROTATIONS,
     DISPLAY_TYPES, HARDWARE_PRESETS, COMMON_TIMEZONES, format_local, DEPLOYMENT_MODES,
     _DEFAULT_DEPLOYMENT_MODE, AI_MODELS, SATELLITE_READONLY_FIELDS, KITCHEN_APPLIANCES,
     browser_host, device_hostname, resolve_custom_colors, active_custom_name,
@@ -272,6 +272,9 @@ async def setup_page(request: Request):
         "version": (f"{APP_VERSION}-dev-{int(time.time())}"
                     if os.environ.get("PR_DEV", "").strip() == "1"
                     else APP_VERSION),
+        "asset_version": (f"{ASSET_VERSION}-dev-{int(time.time())}"
+                          if os.environ.get("PR_DEV", "").strip() == "1"
+                          else ASSET_VERSION),
         "builtin_categories": builtin_categories_for_editor(),
         "custom_categories": custom_categories(),
         "editor_categories": editor_categories(),

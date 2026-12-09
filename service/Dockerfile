@@ -68,6 +68,11 @@ COPY docker/cups/COPYING /usr/share/ppd/foodassistant/COPYING
 
 RUN mkdir -p /app/data
 
+# Commit hash stamped by CI (e.g. --build-arg GIT_COMMIT=<sha>). Kept after the
+# install and COPY layers so a new commit does not bust earlier layer caches.
+ARG GIT_COMMIT=""
+ENV GIT_COMMIT=${GIT_COMMIT}
+
 # Production default: no --reload, code is baked into the image. The dev
 # docker-compose.yml overrides this command to add --reload alongside a
 # volume mount of ./service/app so `git pull` applies changes live.
