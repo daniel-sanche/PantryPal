@@ -772,6 +772,27 @@ function renderStoreCard(lst, idx, totalStores, isAllMode) {
           const grip = IS_GROCY
             ? `<span class="shop-item-grip" data-drag-item="${PR.esc(idStr)}" title="Drag to reorder or move to another store" aria-label="Drag ${PR.esc(lbl)}"><i class="bi bi-grip-vertical"></i></span>`
             : '';
+          const otherStores = (IS_GROCY && totalStores > 1)
+            ? storeLists.filter(s => String(s.id) !== lid)
+            : [];
+          const moveBtn = otherStores.length
+            ? `<div class="dropdown">
+                 <button type="button" class="btn btn-sm btn-outline-secondary btn-icon"
+                         data-bs-toggle="dropdown" aria-expanded="false"
+                         title="Move to another store" aria-label="Move ${PR.esc(lbl)} to another store">
+                   <i class="bi bi-arrow-left-right"></i>
+                 </button>
+                 <ul class="dropdown-menu dropdown-menu-end">
+                   <li><h6 class="dropdown-header">Move to</h6></li>
+                   ${otherStores.map(s => {
+                     const sidArg = PR.escAttrJs(String(s.id));
+                     return `<li><button type="button" class="dropdown-item" data-on-click="moveItemToStore(${idArg}, ${sidArg})">
+                       <i class="bi bi-shop me-2 text-secondary"></i>${PR.esc(s.name)}
+                     </button></li>`;
+                   }).join('')}
+                 </ul>
+               </div>`
+            : '';
           return `
             <div class="list-group-item shop-item-row" data-item-id="${PR.esc(idStr)}" data-list-id="${PR.esc(lid)}">
               <div class="shop-item-main">
@@ -781,6 +802,7 @@ function renderStoreCard(lst, idx, totalStores, isAllMode) {
                        data-on-enter="this.blur()">
               </div>
               <div class="shop-item-actions">
+                ${moveBtn}
                 <button class="btn btn-sm btn-outline-danger btn-icon"
                         data-on-click="removeItem(${idArg})" title="Remove from the list"
                         aria-label="Remove ${PR.esc(lbl)}">
@@ -1339,6 +1361,62 @@ async function removeItem(id) {
       return;
     }
     shoppingMsg('Could not remove that item. ' + shoppingReason(e));
+    load();
+  }
+}
+
+async function moveItemToStore(id, targetListId) {
+  const sid = String(id);
+  const tid = String(targetListId || '');
+  const item = itemsById[sid];
+  if (!item || !tid || String(item.list_id) === tid) return;
+  const src = storeLists.find(l => String(l.id) === String(item.list_id));
+  const dst = storeLists.find(l => String(l.id) === tid);
+  if (!src || !dst) return;
+
+  if (!serverSnapshot && storeLists.length) {
+    saveServerSnapshot(storeLists, defaultListId);
+  }
+  const lbl = itemLabel(item);
+  const fromIdx = (src.items || []).findIndex(i => String(i.id) === sid);
+  if (fromIdx < 0) return;
+
+  if (shouldQueueOffline(sid)) {
+    enqueueOfflineOp({ op: 'move', id: sid, targetListId: tid });
+    shoppingMsg(`Moved ${lbl} to ${dst.name} (saved locally).`, 'info');
+    return;
+  }
+
+  // Apply optimistically right away so the move feels instant on mobile.
+  const [moved] = src.items.splice(fromIdx, 1);
+  moved.list_id = tid;
+  if (!Array.isArray(dst.items)) dst.items = [];
+  dst.items.push(moved);
+  renderBoard();
+
+  try {
+    const r = await fetchWithTimeout('mealie/shopping/items/' + encodeURIComponent(sid) + '/move', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({list_id: tid}),
+    });
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'move', id: sid, targetListId: tid });
+      shoppingMsg(`Moved ${lbl} to ${dst.name} (saved locally).`, 'info');
+      return;
+    }
+    if (!r.ok) throw new Error(await prErrText(r));
+    shoppingMsg('');
+    load();
+  } catch (e) {
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'move', id: sid, targetListId: tid });
+      shoppingMsg(`Moved ${lbl} to ${dst.name} (saved locally).`, 'info');
+      return;
+    }
+    shoppingMsg('Could not move ' + lbl + '. ' + shoppingReason(e));
     load();
   }
 }
