@@ -377,12 +377,15 @@
   gap: 0.45rem;
 }
 
+.expiry-block {
+  margin-top: 0.65rem;
+}
+
 .expiry-row {
   display: flex;
   align-items: center;
   gap: 0.45rem;
   flex-wrap: wrap;
-  margin-top: 0.65rem;
 }
 
 .expiry-row input[type="date"] {
@@ -391,12 +394,47 @@
   min-height: 40px;
 }
 
-.expiry-chip {
-  min-height: 36px;
-  padding: 0.2rem 0.65rem;
+.expiry-steppers {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+}
+
+.expiry-stepper {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--bs-border-color);
   border-radius: 999px;
-  font-size: 0.82rem;
+  overflow: hidden;
+  background: var(--bs-tertiary-bg, rgba(255, 255, 255, 0.03));
+}
+
+.expiry-step-btn {
+  border: 0;
+  border-radius: 0;
+  min-width: 34px;
+  min-height: 36px;
+  padding: 0 0.55rem;
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.expiry-step-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2rem;
+  padding: 0 0.25rem;
+  font-size: 0.8rem;
   font-weight: 600;
+  color: var(--bs-secondary-color);
+  user-select: none;
 }
 
 .just-scanned-more {
@@ -517,6 +555,6 @@
 }
 
 @media (pointer: coarse) {
-  .expiry-chip { min-height: 40px; }
+  .expiry-step-btn { min-width: 40px; min-height: 40px; }
   .pending-row-actions .btn { min-width: 44px; min-height: 44px; }
 }

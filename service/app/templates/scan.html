@@ -102,16 +102,46 @@
            data-on-change="saveQuickEditField('name', this.value, this)"
            data-on-enter="saveQuickEditField('name', this.value, this)">
 
-    <div class="expiry-row">
-      <input type="date" id="quickEditDate" class="form-control form-control-sm"
-             aria-label="Expiration date"
-             data-on-change="saveQuickEditField('best_by_date', this.value, this)">
-      <button type="button" class="btn btn-outline-secondary expiry-chip" data-on-click="applyExpiryOffset(7)">+1w</button>
-      <button type="button" class="btn btn-outline-secondary expiry-chip" data-on-click="applyExpiryOffset(14)">+2w</button>
-      <button type="button" class="btn btn-outline-secondary expiry-chip" data-on-click="applyExpiryOffset(30)">+1m</button>
-      <button type="button" class="btn btn-outline-secondary expiry-chip" data-on-click="applyExpiryOffset(180)">+6m</button>
-      <button type="button" class="btn btn-link btn-sm text-secondary text-decoration-none px-1"
-              data-on-click="clearQuickEditDate()">Clear</button>
+    <div class="expiry-block">
+      <div class="expiry-row">
+        <input type="date" id="quickEditDate" class="form-control form-control-sm"
+               aria-label="Expiration date"
+               data-on-change="saveQuickEditField('best_by_date', this.value, this)">
+        <button type="button" class="btn btn-link btn-sm text-secondary text-decoration-none px-1"
+                data-on-click="setQuickEditDateToday()">Today</button>
+        <button type="button" class="btn btn-link btn-sm text-secondary text-decoration-none px-1"
+                data-on-click="clearQuickEditDate()">Clear</button>
+      </div>
+      <div class="expiry-steppers" id="expirySteppers" role="group" aria-label="Adjust expiration date">
+        <div class="expiry-stepper">
+          <button type="button" class="btn btn-outline-secondary expiry-step-btn" aria-label="Subtract 1 day"
+                  data-on-click="stepExpiry(-1, 'day')">&minus;</button>
+          <span class="expiry-step-label">1d</span>
+          <button type="button" class="btn btn-outline-secondary expiry-step-btn" aria-label="Add 1 day"
+                  data-on-click="stepExpiry(1, 'day')">+</button>
+        </div>
+        <div class="expiry-stepper">
+          <button type="button" class="btn btn-outline-secondary expiry-step-btn" aria-label="Subtract 1 week"
+                  data-on-click="stepExpiry(-1, 'week')">&minus;</button>
+          <span class="expiry-step-label">1w</span>
+          <button type="button" class="btn btn-outline-secondary expiry-step-btn" aria-label="Add 1 week"
+                  data-on-click="stepExpiry(1, 'week')">+</button>
+        </div>
+        <div class="expiry-stepper">
+          <button type="button" class="btn btn-outline-secondary expiry-step-btn" aria-label="Subtract 1 month"
+                  data-on-click="stepExpiry(-1, 'month')">&minus;</button>
+          <span class="expiry-step-label">1m</span>
+          <button type="button" class="btn btn-outline-secondary expiry-step-btn" aria-label="Add 1 month"
+                  data-on-click="stepExpiry(1, 'month')">+</button>
+        </div>
+        <div class="expiry-stepper">
+          <button type="button" class="btn btn-outline-secondary expiry-step-btn" aria-label="Subtract 1 year"
+                  data-on-click="stepExpiry(-1, 'year')">&minus;</button>
+          <span class="expiry-step-label">1y</span>
+          <button type="button" class="btn btn-outline-secondary expiry-step-btn" aria-label="Add 1 year"
+                  data-on-click="stepExpiry(1, 'year')">+</button>
+        </div>
+      </div>
     </div>
 
     <div id="quickEditMoreFields" class="just-scanned-more d-none">

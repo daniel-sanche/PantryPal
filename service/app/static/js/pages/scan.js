@@ -64,6 +64,10 @@
   var pendingById = new Map();
   var activeEditId = null;
   var localDirty = new Set();
+  var fieldSaveSeq = new Map();
+  var pendingSavePromises = new Set();
+  var _dateSaveTimer = null;
+  var _dateSavePending = null;
   var recentByMode = { consume: [], shopping: [], audit: [] };
   var _enrichTimer = null;
   var _suggestTimer = null;
@@ -140,13 +144,56 @@
     }).catch(function () {});
   }
 
-  function localIsoOffset(days) {
-    var d = new Date();
-    d.setDate(d.getDate() + days);
+  function formatLocalIso(d) {
     var y = d.getFullYear();
     var m = String(d.getMonth() + 1).padStart(2, '0');
     var day = String(d.getDate()).padStart(2, '0');
     return y + '-' + m + '-' + day;
+  }
+
+  function parseIsoDate(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+    if (!m) return null;
+    var y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3]);
+    var dt = new Date(y, mo, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== mo || dt.getDate() !== d) return null;
+    return { y: y, m: mo, d: d };
+  }
+
+  function addMonthsClamped(y, m, day, deltaMonths) {
+    var total = y * 12 + m + deltaMonths;
+    var ny = Math.floor(total / 12);
+    var nm = ((total % 12) + 12) % 12;
+    var maxDay = new Date(ny, nm + 1, 0).getDate();
+    return new Date(ny, nm, Math.min(day, maxDay));
+  }
+
+  function stepIsoDate(baseIso, amount, unit) {
+    var parsed = parseIsoDate(baseIso);
+    var base;
+    if (parsed) {
+      base = parsed;
+    } else {
+      var now = new Date();
+      base = { y: now.getFullYear(), m: now.getMonth(), d: now.getDate() };
+    }
+    var n = Number(amount) || 0;
+    var dt;
+    if (unit === 'month') {
+      dt = addMonthsClamped(base.y, base.m, base.d, n);
+    } else if (unit === 'year') {
+      dt = addMonthsClamped(base.y, base.m, base.d, n * 12);
+    } else {
+      dt = new Date(base.y, base.m, base.d);
+      dt.setDate(dt.getDate() + n * (unit === 'week' ? 7 : 1));
+    }
+    return formatLocalIso(dt);
+  }
+
+  function localIsoOffset(days) {
+    var d = new Date();
+    d.setDate(d.getDate() + days);
+    return formatLocalIso(d);
   }
 
   function formatShortDate(iso) {
@@ -340,6 +387,7 @@
     if (!card || !item || currentMode !== 'inventory') return;
 
     var isNewSelection = activeEditId !== item.id;
+    if (isNewSelection && activeEditId != null) flushPendingDateSave();
     activeEditId = item.id;
     if (isNewSelection) localDirty.clear();
 
@@ -395,7 +443,28 @@
     box.classList.toggle('d-none');
   }
 
+  function flushPendingDateSave() {
+    if (_dateSaveTimer) {
+      clearTimeout(_dateSaveTimer);
+      _dateSaveTimer = null;
+    }
+    if (_dateSavePending) {
+      var pending = _dateSavePending;
+      _dateSavePending = null;
+      return saveQuickEditFieldForId(pending.id, 'best_by_date', pending.iso, pending.el);
+    }
+    return Promise.resolve();
+  }
+
+  function flushAllQuickEditSaves() {
+    var dateFlush = flushPendingDateSave();
+    var inFlight = Array.from(pendingSavePromises);
+    inFlight.push(dateFlush);
+    return Promise.all(inFlight);
+  }
+
   function closeQuickEdit() {
+    flushPendingDateSave();
     activeEditId = null;
     localDirty.clear();
     var card = $('justScannedCard');
@@ -405,6 +474,9 @@
   }
 
   function openPendingForEdit(id) {
+    if (activeEditId != null && activeEditId !== id) {
+      flushPendingDateSave();
+    }
     var item = pendingById.get(id);
     if (!item) return;
     renderQuickEdit(item, { heading: 'Editing' });
@@ -414,43 +486,94 @@
     }
   }
 
-  async function saveQuickEditField(field, value, el) {
-    if (!activeEditId) return;
+  function saveQuickEditField(field, value, el) {
+    if (!activeEditId) return Promise.resolve();
+    if (field === 'best_by_date') {
+      if (_dateSaveTimer) { clearTimeout(_dateSaveTimer); _dateSaveTimer = null; }
+      _dateSavePending = null;
+    }
+    return saveQuickEditFieldForId(activeEditId, field, value, el);
+  }
+
+  async function saveQuickEditFieldForId(id, field, value, el) {
+    if (!id) return;
     if (field === 'quantity' && (!isFinite(value) || value <= 0)) return;
     if (field === 'name' && !String(value || '').trim()) return;
-    localDirty.add(field);
+    var seqKey = id + ':' + field;
+    var seq = (fieldSaveSeq.get(seqKey) || 0) + 1;
+    fieldSaveSeq.set(seqKey, seq);
+    if (activeEditId === id) localDirty.add(field);
+    var p = (async function () {
+      try {
+        var payload = {};
+        payload[field] = field === 'name' ? String(value).trim() : value;
+        var r = await fetch('pending/' + id, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        var updated = await r.json().catch(function () { return {}; });
+        if (!r.ok) throw new Error(updated.detail || r.statusText);
+        // If a newer edit for this field was triggered while this PATCH was in flight,
+        // don't overwrite the newer UI value or clear its dirty flag.
+        if (fieldSaveSeq.get(seqKey) !== seq) return;
+        mergeItemIntoState(updated);
+        if (el && activeEditId === id) {
+          el.classList.add('field-saved');
+          setTimeout(function () { el.classList.remove('field-saved'); }, 750);
+        }
+        if (activeEditId === id) {
+          localDirty.delete(field);
+          if (field === 'storage_type') localDirty.delete('best_by_date');
+          renderQuickEdit(updated, { heading: $('quickEditHeading') ? $('quickEditHeading').textContent : 'Just scanned' });
+        } else {
+          renderPendingList();
+        }
+      } catch (e) {
+        if (fieldSaveSeq.get(seqKey) === seq && activeEditId === id) {
+          localDirty.delete(field);
+        }
+        showToast('Save failed: ' + (e.message || e), true);
+      }
+    })();
+    pendingSavePromises.add(p);
+    p.finally(function () { pendingSavePromises.delete(p); });
+    return p;
+  }
+
+  function scheduleQuickEditDateSave(iso, dateEl) {
+    if (!activeEditId) return;
     var id = activeEditId;
-    try {
-      var payload = {};
-      payload[field] = field === 'name' ? String(value).trim() : value;
-      var r = await fetch('pending/' + id, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      var updated = await r.json().catch(function () { return {}; });
-      if (!r.ok) throw new Error(updated.detail || r.statusText);
-      mergeItemIntoState(updated);
-      if (el) {
-        el.classList.add('field-saved');
-        setTimeout(function () { el.classList.remove('field-saved'); }, 750);
-      }
-      localDirty.delete(field);
-      if (activeEditId === id) {
-        if (field === 'storage_type') localDirty.delete('best_by_date');
-        renderQuickEdit(updated, { heading: $('quickEditHeading') ? $('quickEditHeading').textContent : 'Just scanned' });
-      } else {
-        renderPendingList();
-      }
-    } catch (e) {
-      showToast('Save failed: ' + (e.message || e), true);
+    localDirty.add('best_by_date');
+    var cur = pendingById.get(id);
+    if (cur) {
+      cur.best_by_date = iso || null;
+      renderPendingList();
     }
+    _dateSavePending = { id: id, iso: iso, el: dateEl };
+    if (_dateSaveTimer) clearTimeout(_dateSaveTimer);
+    _dateSaveTimer = setTimeout(function () {
+      flushPendingDateSave();
+    }, 200);
+  }
+
+  function stepExpiry(amount, unit) {
+    var dateEl = $('quickEditDate');
+    if (!dateEl || !activeEditId) return;
+    var nextIso = stepIsoDate(dateEl.value, amount, unit || 'day');
+    dateEl.value = nextIso;
+    scheduleQuickEditDateSave(nextIso, dateEl);
   }
 
   function applyExpiryOffset(days) {
-    var iso = localIsoOffset(days);
+    stepExpiry(days, 'day');
+  }
+
+  function setQuickEditDateToday() {
     var dateEl = $('quickEditDate');
-    if (dateEl) dateEl.value = iso;
+    if (!dateEl || !activeEditId) return;
+    var iso = localIsoOffset(0);
+    dateEl.value = iso;
     saveQuickEditField('best_by_date', iso, dateEl);
   }
 
@@ -600,6 +723,7 @@
   }
 
   async function commitPendingIds(ids) {
+    await flushAllQuickEditSaves();
     var statusEl = $('scanPendingStatus');
     if (statusEl) {
       statusEl.classList.remove('d-none');
@@ -1273,6 +1397,16 @@
       });
     }
 
+    var expiryBar = $('expirySteppers');
+    if (expiryBar) {
+      expiryBar.addEventListener('click', function (e) {
+        if (e.detail > 0) {
+          var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+          if (btn && typeof btn.blur === 'function') btn.blur();
+        }
+      });
+    }
+
     var input = $('scanInput');
     if (input) {
       input.addEventListener('keydown', function (e) {
@@ -1336,7 +1470,9 @@
   window.toggleQuickEditMore = toggleQuickEditMore;
   window.openPendingForEdit = openPendingForEdit;
   window.saveQuickEditField = saveQuickEditField;
+  window.stepExpiry = stepExpiry;
   window.applyExpiryOffset = applyExpiryOffset;
+  window.setQuickEditDateToday = setQuickEditDateToday;
   window.clearQuickEditDate = clearQuickEditDate;
   window.stepQuickEditQty = stepQuickEditQty;
   window.commitQuickEditItem = commitQuickEditItem;

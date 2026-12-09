@@ -60,7 +60,10 @@ def test_scan_page_renders_ready_to_scan_and_top_navbar(client):
         assert f'id="mode-tab-{mode}"' in html
     assert 'id="quickEditName"' in html
     assert 'id="quickEditDate"' in html
-    assert 'applyExpiryOffset(7)' in html
+    for unit in ("day", "week", "month", "year"):
+        assert f"stepExpiry(-1, '{unit}')" in html
+        assert f"stepExpiry(1, '{unit}')" in html
+    assert 'setQuickEditDateToday()' in html
     assert 'commitQuickEditItem()' in html
     assert 'discardQuickEditItem()' in html
     assert 'commitAllScanPending()' in html
