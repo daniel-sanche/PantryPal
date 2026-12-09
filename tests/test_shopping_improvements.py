@@ -43,6 +43,8 @@ def test_shopping_page_renders_autocomplete_record_checked_and_legend(monkeypatc
         assert r.status_code == 200
         html = r.text
         assert 'id="store-tabs"' in html
+        assert 'id="shopping-offline-banner"' in html
+        assert 'retryOfflineSync()' in html
         assert 'id="edit-mode-btn"' in html
         assert 'id="shopping-board"' in html
         assert 'id="add-store-btn"' in html

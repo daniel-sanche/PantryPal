@@ -6,6 +6,16 @@
   padding-bottom: 2.5rem;
 }
 
+.shop-offline-banner {
+  border-radius: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.shop-offline-dot {
+  font-size: 0.72rem;
+  vertical-align: middle;
+}
+
 /* Horizontal store pill bar (matches Recipes / Cook pill tabs) */
 .shop-store-tabs {
   display: flex;

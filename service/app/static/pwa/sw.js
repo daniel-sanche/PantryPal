@@ -10,7 +10,7 @@
  */
 
 // Bump this string to roll the cache; the activate handler drops every older one.
-const CACHE = 'pantryraider-shell-v1';
+const CACHE = 'pantryraider-shell-v2';
 
 // App shell + brand assets that are safe to precache. All are static, public,
 // and version-busted at their call sites, so caching them never serves stale
@@ -63,11 +63,16 @@ async function staleWhileRevalidate(request) {
 // Network-first for page navigations: always try the live server so auth
 // redirects and fresh inventory win. Only fall back to a cached copy (if one
 // exists) when the network is unreachable, so kiosk auto-refresh keeps pulling
-// live pages whenever it can.
-async function networkFirst(request) {
+// live pages whenever it can. The shopping page shell is saved on clean 200
+// responses so shoppers away from home Wi-Fi can still open their cached list.
+async function networkFirst(request, cacheOnOk) {
   const cache = await caches.open(CACHE);
   try {
-    return await fetch(request);
+    const response = await fetch(request);
+    if (cacheOnOk && response && response.status === 200 && response.type === 'basic' && !response.redirected) {
+      cache.put(request, response.clone());
+    }
+    return response;
   } catch (err) {
     const cached = await cache.match(request);
     if (cached) return cached;
@@ -103,8 +108,10 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Page navigations: network-first with an offline fallback.
+  // Cache /ui/shopping shell so offline grocery trips can reopen the page.
   if (request.mode === 'navigate') {
-    event.respondWith(networkFirst(request));
+    const cacheShell = url.pathname === '/ui/shopping' || url.pathname === '/ui/shopping/';
+    event.respondWith(networkFirst(request, cacheShell));
     return;
   }
 

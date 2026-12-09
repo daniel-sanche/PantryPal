@@ -16,6 +16,534 @@ const collapsedStores = new Set(); // store IDs collapsed in '__all__' view
 // Per-list autocomplete state
 const acState = {};           // listId -> { timer, seq, matches, idx }
 
+// ── Offline Cache, Outbox Queue & Auto-Sync ──────────────────────────────────
+// Keeps the last server snapshot + any offline edits in localStorage so the
+// shopping list stays usable away from home Wi-Fi (cellular/offline) and
+// replays changes automatically as soon as the server is reachable again.
+const OFFLINE_CACHE_KEY = 'pr_shopping_cache_v1_' + SHOPPING_BACKEND;
+const OFFLINE_QUEUE_KEY = 'pr_shopping_queue_v1_' + SHOPPING_BACKEND;
+const FETCH_TIMEOUT_MS = 4500;
+const PROBE_TIMEOUT_MS = 2500;
+
+let serverSnapshot = null;    // { savedAt, defaultListId, lists }
+let offlineQueue = [];        // FIFO pending ops: add | toggle | rename | remove | move | clearDone | recordDone
+let isOffline = false;
+let isSyncing = false;
+let syncBannerHideTimer = null;
+let reconnectTimer = null;
+let syncedBannerState = null; // { count, recorded } while showing brief post-sync confirmation
+
+function storageGetJson(key) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) { return null; }
+}
+
+function storageSetJson(key, val) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(val));
+    return true;
+  } catch (_) { return false; }
+}
+
+function cloneLists(lists) {
+  try { return JSON.parse(JSON.stringify(lists || [])); } catch (_) { return []; }
+}
+
+function loadOfflineStateFromStorage() {
+  const snap = storageGetJson(OFFLINE_CACHE_KEY);
+  if (snap && Array.isArray(snap.lists)) {
+    serverSnapshot = {
+      savedAt: Number(snap.savedAt) || 0,
+      defaultListId: String(snap.defaultListId || ''),
+      lists: snap.lists,
+    };
+  }
+  const q = storageGetJson(OFFLINE_QUEUE_KEY);
+  if (Array.isArray(q)) {
+    offlineQueue = q.filter(op => op && typeof op.op === 'string');
+  }
+}
+
+function saveServerSnapshot(lists, defId) {
+  serverSnapshot = {
+    savedAt: Date.now(),
+    defaultListId: String(defId || ''),
+    lists: cloneLists(lists),
+  };
+  storageSetJson(OFFLINE_CACHE_KEY, serverSnapshot);
+}
+
+function saveOfflineQueue() {
+  storageSetJson(OFFLINE_QUEUE_KEY, offlineQueue);
+}
+
+function isLocalId(id) {
+  return String(id || '').startsWith('local-');
+}
+
+function makeLocalId() {
+  return 'local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+}
+
+function formatSavedTime(ts) {
+  if (!ts) return '';
+  try {
+    const d = new Date(ts);
+    const sameDay = d.toDateString() === new Date().toDateString();
+    return sameDay
+      ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+      : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' '
+        + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  } catch (_) { return ''; }
+}
+
+function isNetworkFailure(err, resp) {
+  if (resp) {
+    return resp.status === 502 || resp.status === 503 || resp.status === 504 || resp.status === 0;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (!err) return false;
+  if (err.name === 'AbortError' || err.name === 'TypeError') return true;
+  const msg = String(err.message || err || '');
+  return /failed to fetch|load failed|networkerror|network request failed|timed out|aborted/i.test(msg);
+}
+
+async function fetchWithTimeout(url, opts = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  let timer = null;
+  if (ctl) {
+    timer = setTimeout(() => ctl.abort(), timeoutMs);
+  }
+  try {
+    const finalOpts = Object.assign({ cache: 'no-store' }, opts);
+    if (ctl) finalOpts.signal = ctl.signal;
+    return await fetch(url, finalOpts);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function applyOfflineQueue(baseLists, queue) {
+  const lists = cloneLists(baseLists);
+  const findList = (lid) => {
+    const s = String(lid || '');
+    return lists.find(l => String(l.id) === s) || lists[0] || null;
+  };
+  const findItem = (id) => {
+    const sid = String(id);
+    for (const lst of lists) {
+      const items = lst.items || (lst.items = []);
+      const idx = items.findIndex(i => String(i.id) === sid);
+      if (idx >= 0) return { list: lst, idx, item: items[idx] };
+    }
+    return null;
+  };
+
+  for (const op of (queue || [])) {
+    if (!op || !op.op) continue;
+    if (op.op === 'add') {
+      const lst = findList(op.listId);
+      if (!lst) continue;
+      if (!Array.isArray(lst.items)) lst.items = [];
+      lst.items.push({
+        id: op.tempId,
+        list_id: String(lst.id),
+        note: op.note,
+        display: op.note,
+        quantity: 1,
+        checked: false,
+        in_db: null,
+        _offline: true,
+      });
+    } else if (op.op === 'toggle') {
+      const found = findItem(op.id);
+      if (found) found.item.checked = !!op.checked;
+    } else if (op.op === 'rename') {
+      const found = findItem(op.id);
+      if (found) {
+        found.item.note = op.note;
+        found.item.display = op.note;
+      }
+    } else if (op.op === 'remove') {
+      const found = findItem(op.id);
+      if (found) found.list.items.splice(found.idx, 1);
+    } else if (op.op === 'move') {
+      const found = findItem(op.id);
+      const dst = findList(op.targetListId);
+      if (found && dst) {
+        const [moved] = found.list.items.splice(found.idx, 1);
+        moved.list_id = String(dst.id);
+        if (!Array.isArray(dst.items)) dst.items = [];
+        dst.items.push(moved);
+      }
+    } else if (op.op === 'clearDone' || op.op === 'recordDone') {
+      const targetId = String(op.listId || '');
+      for (const lst of lists) {
+        if (targetId && String(lst.id) !== targetId) continue;
+        lst.items = (lst.items || []).filter(i => !i.checked);
+      }
+    }
+  }
+  return lists;
+}
+
+function enqueueOfflineOp(op) {
+  if (!serverSnapshot && storeLists.length) {
+    saveServerSnapshot(storeLists, defaultListId);
+  }
+  const isBarrier = (o) => o.op === 'clearDone' || o.op === 'recordDone';
+  const sid = op.id != null ? String(op.id) : '';
+
+  if (op.op === 'toggle' && sid) {
+    // Coalesce repeated toggles for the same item since the last clear/record barrier.
+    for (let i = offlineQueue.length - 1; i >= 0; i--) {
+      const prev = offlineQueue[i];
+      if (isBarrier(prev)) break;
+      if (prev.op === 'toggle' && String(prev.id) === sid) {
+        prev.checked = !!op.checked;
+        if (op.mealieItem) prev.mealieItem = op.mealieItem;
+        saveOfflineQueue();
+        applyLocalViewAndRender();
+        return;
+      }
+    }
+  } else if (op.op === 'rename' && sid) {
+    if (isLocalId(sid)) {
+      const addOp = offlineQueue.find(o => o.op === 'add' && String(o.tempId) === sid);
+      if (addOp) {
+        addOp.note = op.note;
+        saveOfflineQueue();
+        applyLocalViewAndRender();
+        return;
+      }
+    }
+    for (let i = offlineQueue.length - 1; i >= 0; i--) {
+      const prev = offlineQueue[i];
+      if (isBarrier(prev)) break;
+      if (prev.op === 'rename' && String(prev.id) === sid) {
+        prev.note = op.note;
+        if (op.mealieItem) prev.mealieItem = op.mealieItem;
+        saveOfflineQueue();
+        applyLocalViewAndRender();
+        return;
+      }
+    }
+  } else if (op.op === 'remove' && sid) {
+    if (isLocalId(sid)) {
+      // Removing an item added offline cancels its add and all subsequent edits to it.
+      offlineQueue = offlineQueue.filter(o =>
+        !(o.op === 'add' && String(o.tempId) === sid) && String(o.id || '') !== sid
+      );
+      saveOfflineQueue();
+      applyLocalViewAndRender();
+      return;
+    }
+    // Drop superseded edits to this item after the last barrier before appending remove.
+    let barrierIdx = -1;
+    for (let i = offlineQueue.length - 1; i >= 0; i--) {
+      if (isBarrier(offlineQueue[i])) { barrierIdx = i; break; }
+    }
+    offlineQueue = offlineQueue.filter((o, idx) =>
+      idx <= barrierIdx || !(String(o.id || '') === sid && (o.op === 'toggle' || o.op === 'rename' || o.op === 'move'))
+    );
+  } else if (op.op === 'move' && sid) {
+    if (isLocalId(sid)) {
+      const addOp = offlineQueue.find(o => o.op === 'add' && String(o.tempId) === sid);
+      if (addOp) {
+        addOp.listId = String(op.targetListId);
+        saveOfflineQueue();
+        applyLocalViewAndRender();
+        return;
+      }
+    }
+    for (let i = offlineQueue.length - 1; i >= 0; i--) {
+      const prev = offlineQueue[i];
+      if (isBarrier(prev)) break;
+      if (prev.op === 'move' && String(prev.id) === sid) {
+        prev.targetListId = String(op.targetListId);
+        saveOfflineQueue();
+        applyLocalViewAndRender();
+        return;
+      }
+    }
+  }
+
+  offlineQueue.push(op);
+  saveOfflineQueue();
+  applyLocalViewAndRender();
+}
+
+function applyLocalViewAndRender() {
+  const baseLists = serverSnapshot ? serverSnapshot.lists : storeLists;
+  storeLists = applyOfflineQueue(baseLists, offlineQueue);
+  if (serverSnapshot && !defaultListId) {
+    defaultListId = serverSnapshot.defaultListId || (storeLists[0] && String(storeLists[0].id)) || '';
+  }
+  renderBoard();
+  renderOfflineBanner();
+  ensureReconnectProbe();
+}
+
+function setOffline(nextOffline) {
+  const wasOffline = isOffline;
+  isOffline = !!nextOffline;
+  if (isOffline) {
+    syncedBannerState = null;
+    if (syncBannerHideTimer) { clearTimeout(syncBannerHideTimer); syncBannerHideTimer = null; }
+  }
+  renderOfflineBanner();
+  ensureReconnectProbe();
+  if (wasOffline && !isOffline && IS_GROCY) {
+    loadSuggestions();
+    loadRunout();
+  }
+}
+
+function renderOfflineBanner() {
+  const el = document.getElementById('shopping-offline-banner');
+  const icon = document.getElementById('shopping-offline-icon');
+  const text = document.getElementById('shopping-offline-text');
+  const btn = document.getElementById('shopping-sync-btn');
+  if (!el || !icon || !text || !btn) return;
+
+  const qCount = offlineQueue.length;
+  if (isSyncing) {
+    el.className = 'shop-offline-banner alert alert-info py-2 px-3';
+    icon.className = 'bi bi-arrow-repeat flex-shrink-0';
+    text.textContent = qCount
+      ? `Reconnected — syncing ${qCount} saved change${qCount === 1 ? '' : 's'}…`
+      : 'Reconnecting to Pantry Pal…';
+    btn.classList.add('d-none');
+    el.classList.remove('d-none');
+    return;
+  }
+
+  if (isOffline || qCount > 0) {
+    el.className = 'shop-offline-banner alert alert-warning py-2 px-3';
+    icon.className = 'bi bi-wifi-off flex-shrink-0';
+    const savedAt = serverSnapshot && serverSnapshot.savedAt ? formatSavedTime(serverSnapshot.savedAt) : '';
+    const savedNote = savedAt ? ` (saved ${savedAt})` : '';
+    if (qCount > 0) {
+      text.innerHTML = `<strong>Offline · ${qCount} change${qCount === 1 ? '' : 's'} saved locally</strong>`
+        + ` — will sync automatically when back on your home network.`;
+    } else {
+      text.innerHTML = `<strong>Offline</strong> — Can't reach your Pantry Pal server${PR.esc(savedNote)}.`
+        + ' Changes you make here are saved on this device and will sync when you reconnect.';
+    }
+    btn.classList.remove('d-none');
+    btn.innerHTML = qCount > 0
+      ? '<i class="bi bi-arrow-repeat me-1"></i>Retry sync'
+      : '<i class="bi bi-arrow-repeat me-1"></i>Reconnect';
+    el.classList.remove('d-none');
+    return;
+  }
+
+  if (syncedBannerState) {
+    el.className = 'shop-offline-banner alert alert-success py-2 px-3';
+    icon.className = 'bi bi-cloud-check flex-shrink-0';
+    const n = syncedBannerState.count;
+    let html = `Synced <strong>${n} change${n === 1 ? '' : 's'}</strong> to Pantry Pal.`;
+    if (syncedBannerState.recorded > 0) {
+      html += ` Recorded ${syncedBannerState.recorded} to Pending. `
+        + '<a href="ui/pending" class="alert-link">Review Pending &rarr;</a>';
+    }
+    text.innerHTML = html;
+    btn.classList.add('d-none');
+    el.classList.remove('d-none');
+    return;
+  }
+
+  el.classList.add('d-none');
+}
+
+function ensureReconnectProbe() {
+  const needsProbe = isOffline || offlineQueue.length > 0;
+  if (needsProbe && !reconnectTimer) {
+    reconnectTimer = setInterval(() => {
+      if (!document.hidden && !isSyncing && (isOffline || offlineQueue.length > 0)) {
+        retryOfflineSync(true);
+      }
+    }, 15000);
+  } else if (!needsProbe && reconnectTimer) {
+    clearInterval(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function rewriteQueuedTempId(tempId, realId) {
+  const oldStr = String(tempId);
+  const newStr = String(realId);
+  for (const op of offlineQueue) {
+    if (op.id != null && String(op.id) === oldStr) op.id = newStr;
+  }
+}
+
+async function replaySingleOp(op) {
+  if (op.op === 'add') {
+    const r = await fetchWithTimeout('mealie/shopping/items', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({list_id: String(op.listId || ''), note: op.note}),
+    });
+    if (isNetworkFailure(null, r)) return { networkError: true };
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return { drop: r.status >= 400 && r.status < 500, error: d.detail || r.statusText };
+    if (d && d.id != null && op.tempId) {
+      rewriteQueuedTempId(op.tempId, d.id);
+    }
+    return { ok: true };
+  }
+  if (op.op === 'toggle') {
+    const payload = IS_GROCY
+      ? {checked: !!op.checked}
+      : Object.assign({}, op.mealieItem || {}, {checked: !!op.checked});
+    const r = await fetchWithTimeout('mealie/shopping/items/' + encodeURIComponent(op.id), {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    if (isNetworkFailure(null, r)) return { networkError: true };
+    if (!r.ok) return { drop: r.status >= 400 && r.status < 500 };
+    return { ok: true };
+  }
+  if (op.op === 'rename') {
+    const payload = IS_GROCY
+      ? {note: op.note}
+      : Object.assign({}, op.mealieItem || {}, {note: op.note});
+    const r = await fetchWithTimeout('mealie/shopping/items/' + encodeURIComponent(op.id), {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    if (isNetworkFailure(null, r)) return { networkError: true };
+    if (!r.ok) return { drop: r.status >= 400 && r.status < 500 };
+    return { ok: true };
+  }
+  if (op.op === 'remove') {
+    const r = await fetchWithTimeout('mealie/shopping/items/' + encodeURIComponent(op.id), {
+      method: 'DELETE',
+    });
+    if (isNetworkFailure(null, r)) return { networkError: true };
+    if (!r.ok) return { drop: r.status >= 400 && r.status < 500 };
+    return { ok: true };
+  }
+  if (op.op === 'move') {
+    const r = await fetchWithTimeout('mealie/shopping/items/' + encodeURIComponent(op.id) + '/move', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({list_id: String(op.targetListId || '')}),
+    });
+    if (isNetworkFailure(null, r)) return { networkError: true };
+    if (!r.ok) return { drop: r.status >= 400 && r.status < 500 };
+    return { ok: true };
+  }
+  if (op.op === 'clearDone') {
+    const r = await fetchWithTimeout('mealie/shopping/clear-done', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({list_id: String(op.listId || '')}),
+    });
+    if (isNetworkFailure(null, r)) return { networkError: true };
+    if (!r.ok) return { drop: r.status >= 400 && r.status < 500 };
+    return { ok: true };
+  }
+  if (op.op === 'recordDone') {
+    const r = await fetchWithTimeout('mealie/shopping/record-done', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({list_id: String(op.listId || '')}),
+    });
+    if (isNetworkFailure(null, r)) return { networkError: true };
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return { drop: r.status >= 400 && r.status < 500 };
+    return { ok: true, recorded: Number(d.recorded || 0) };
+  }
+  return { drop: true };
+}
+
+async function syncOfflineQueue(quiet = false) {
+  if (isSyncing) return false;
+  if (!offlineQueue.length) return true;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setOffline(true);
+    return false;
+  }
+  isSyncing = true;
+  if (!quiet) renderOfflineBanner();
+  let syncedCount = 0;
+  let recordedTotal = 0;
+  let stalled = false;
+
+  try {
+    while (offlineQueue.length > 0) {
+      const op = offlineQueue[0];
+      let res;
+      try {
+        res = await replaySingleOp(op);
+      } catch (err) {
+        if (isNetworkFailure(err, null)) {
+          stalled = true;
+          break;
+        }
+        res = { drop: true };
+      }
+      if (res.networkError) {
+        stalled = true;
+        break;
+      }
+      offlineQueue.shift();
+      saveOfflineQueue();
+      if (res.ok) {
+        syncedCount += 1;
+        if (res.recorded) recordedTotal += res.recorded;
+      }
+    }
+  } finally {
+    isSyncing = false;
+  }
+
+  if (stalled || offlineQueue.length > 0) {
+    setOffline(true);
+    return false;
+  }
+
+  if (syncedCount > 0) {
+    syncedBannerState = { count: syncedCount, recorded: recordedTotal };
+    if (syncBannerHideTimer) clearTimeout(syncBannerHideTimer);
+    syncBannerHideTimer = setTimeout(() => {
+      syncedBannerState = null;
+      renderOfflineBanner();
+    }, recordedTotal > 0 ? 8000 : 4000);
+  }
+  setOffline(false);
+  shoppingMsg('');
+  await load();
+  return true;
+}
+
+async function retryOfflineSync(quiet = false) {
+  if (isSyncing) return;
+  if (offlineQueue.length > 0) {
+    await syncOfflineQueue(quiet);
+    return;
+  }
+  await load(quiet ? PROBE_TIMEOUT_MS : FETCH_TIMEOUT_MS);
+}
+
+window.addEventListener('online', () => {
+  if (isOffline || offlineQueue.length > 0) retryOfflineSync(true);
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && (isOffline || offlineQueue.length > 0)) retryOfflineSync(true);
+});
+window.addEventListener('focus', () => {
+  if (isOffline || offlineQueue.length > 0) retryOfflineSync(true);
+});
+
+loadOfflineStateFromStorage();
+
 const SHOPPING_TROUBLE = 'The shopping list is not answering right now. Try again in a moment.';
 function shoppingLooksRaw(text) {
   return !text || text.length > 200
@@ -457,22 +985,57 @@ function renderBoard() {
   if (autoLegend) autoLegend.classList.toggle('d-none', !hasAutomated);
 }
 
-async function load() {
+async function load(timeoutMs = FETCH_TIMEOUT_MS) {
   const board = document.getElementById('shopping-board');
+  // If offline edits are pending, replay them first so fresh server data
+  // never overwrites changes the user made while away from home.
+  if (offlineQueue.length > 0) {
+    if (serverSnapshot && !storeLists.length) {
+      applyLocalViewAndRender();
+    }
+    const drained = await syncOfflineQueue(true);
+    if (!drained) {
+      if (serverSnapshot) applyLocalViewAndRender();
+      return;
+    }
+    // syncOfflineQueue() already calls load() once the queue is empty.
+    return;
+  }
+
   try {
-    const r = await fetch('mealie/shopping/all');
+    const r = await fetchWithTimeout('mealie/shopping/all', {}, timeoutMs);
+    if (isNetworkFailure(null, r)) {
+      throw Object.assign(new Error('Server unreachable'), { name: 'TypeError' });
+    }
     if (!r.ok) throw new Error(await prErrText(r));
     const data = await r.json();
     if (data.error) {
       const reason = shoppingLooksRaw(String(data.error)) ? SHOPPING_TROUBLE : String(data.error);
       if (reason !== data.error) console.error('Shopping list:', data.error);
+      if (serverSnapshot && serverSnapshot.lists.length) {
+        setOffline(true);
+        applyLocalViewAndRender();
+        return;
+      }
       board.innerHTML = `<div class="col-12"><div class="alert alert-warning"><i class="bi bi-plug me-2"></i>${PR.esc(reason)}</div></div>`;
       return;
     }
-    storeLists = data.lists || [];
-    defaultListId = String(data.default_list_id || (storeLists[0] && storeLists[0].id) || '');
+    const freshLists = data.lists || [];
+    const freshDefault = String(data.default_list_id || (freshLists[0] && freshLists[0].id) || '');
+    saveServerSnapshot(freshLists, freshDefault);
+    defaultListId = freshDefault;
+    storeLists = applyOfflineQueue(freshLists, offlineQueue);
+    setOffline(false);
     renderBoard();
   } catch (e) {
+    if (isNetworkFailure(e, null) && (serverSnapshot || storeLists.length)) {
+      if (!serverSnapshot && storeLists.length) {
+        saveServerSnapshot(storeLists, defaultListId);
+      }
+      setOffline(true);
+      applyLocalViewAndRender();
+      return;
+    }
     board.innerHTML = `<div class="col-12"><div class="alert alert-danger">Could not load the shopping lists. ${PR.esc(shoppingReason(e))}</div></div>`;
   }
 }
@@ -501,17 +1064,28 @@ async function saveStoreModal(ev) {
     err.classList.remove('d-none');
     return;
   }
+  if (isOffline) {
+    err.textContent = 'Managing stores requires a connection to your Pantry Pal server.';
+    err.classList.remove('d-none');
+    return;
+  }
   btn.disabled = true;
   err.classList.add('d-none');
   try {
     const url = storeModalEditingId
       ? 'mealie/shopping/lists/' + encodeURIComponent(storeModalEditingId)
       : 'mealie/shopping/lists';
-    const r = await fetch(url, {
+    const r = await fetchWithTimeout(url, {
       method: storeModalEditingId ? 'PUT' : 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({name}),
     });
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      err.textContent = 'Managing stores requires a connection to your Pantry Pal server.';
+      err.classList.remove('d-none');
+      return;
+    }
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
     if (!storeModalEditingId && d.list && d.list.id) {
@@ -521,7 +1095,12 @@ async function saveStoreModal(ev) {
     shoppingMsg('');
     await load();
   } catch (e) {
-    err.textContent = shoppingReason(e);
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      err.textContent = 'Managing stores requires a connection to your Pantry Pal server.';
+    } else {
+      err.textContent = shoppingReason(e);
+    }
     err.classList.remove('d-none');
   } finally {
     btn.disabled = false;
@@ -529,39 +1108,74 @@ async function saveStoreModal(ev) {
 }
 
 async function deleteStore(listId, name) {
+  if (isOffline) {
+    shoppingMsg('Deleting stores requires a connection to your Pantry Pal server.', 'info');
+    return;
+  }
   const ok = await PR.confirmBox(
     `Delete "${name}" and any items currently on it?`,
     { title: 'Delete store list?', ok: 'Delete', danger: true }
   );
   if (!ok) return;
   try {
-    const r = await fetch('mealie/shopping/lists/' + encodeURIComponent(listId), { method: 'DELETE' });
+    const r = await fetchWithTimeout('mealie/shopping/lists/' + encodeURIComponent(listId), { method: 'DELETE' });
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      shoppingMsg('Deleting stores requires a connection to your Pantry Pal server.', 'info');
+      return;
+    }
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
     shoppingMsg('');
     await load();
   } catch (e) {
-    shoppingMsg('Could not delete ' + name + '. ' + shoppingReason(e));
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      shoppingMsg('Deleting stores requires a connection to your Pantry Pal server.', 'info');
+    } else {
+      shoppingMsg('Could not delete ' + name + '. ' + shoppingReason(e));
+    }
   }
 }
 
 async function persistStoreOrder() {
+  if (isOffline) {
+    shoppingMsg('Reordering stores requires a connection to your Pantry Pal server.', 'info');
+    applyLocalViewAndRender();
+    return;
+  }
   const order = storeLists.map(l => String(l.id));
   try {
-    const r = await fetch('mealie/shopping/lists/order', {
+    const r = await fetchWithTimeout('mealie/shopping/lists/order', {
       method: 'PUT',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({order}),
     });
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      shoppingMsg('Reordering stores requires a connection to your Pantry Pal server.', 'info');
+      applyLocalViewAndRender();
+      return;
+    }
     if (!r.ok) throw new Error(await prErrText(r));
     shoppingMsg('');
   } catch (e) {
-    shoppingMsg('Could not save store order. ' + shoppingReason(e));
-    await load();
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      shoppingMsg('Reordering stores requires a connection to your Pantry Pal server.', 'info');
+      applyLocalViewAndRender();
+    } else {
+      shoppingMsg('Could not save store order. ' + shoppingReason(e));
+      await load();
+    }
   }
 }
 
 async function moveStore(listId, delta) {
+  if (isOffline) {
+    shoppingMsg('Reordering stores requires a connection to your Pantry Pal server.', 'info');
+    return;
+  }
   const idx = storeLists.findIndex(l => String(l.id) === String(listId));
   const next = idx + delta;
   if (idx < 0 || next < 0 || next >= storeLists.length) return;
@@ -574,12 +1188,21 @@ async function moveStore(listId, delta) {
 async function setDefaultStore(listId) {
   const lid = String(listId || '');
   if (!lid || lid === defaultListId) return;
+  if (isOffline) {
+    shoppingMsg('Changing the default store requires a connection to your Pantry Pal server.', 'info');
+    return;
+  }
   try {
-    const r = await fetch('mealie/shopping/lists/default', {
+    const r = await fetchWithTimeout('mealie/shopping/lists/default', {
       method: 'PUT',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({list_id: lid}),
     });
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      shoppingMsg('Changing the default store requires a connection to your Pantry Pal server.', 'info');
+      return;
+    }
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
     defaultListId = String(d.default_list_id || lid);
@@ -588,25 +1211,61 @@ async function setDefaultStore(listId) {
     shoppingMsg('');
     renderBoard();
   } catch (e) {
-    shoppingMsg('Could not set default store. ' + shoppingReason(e));
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      shoppingMsg('Changing the default store requires a connection to your Pantry Pal server.', 'info');
+    } else {
+      shoppingMsg('Could not set default store. ' + shoppingReason(e));
+    }
   }
 }
 
 // ── Item Actions ─────────────────────────────────────────────────────────────
+function shouldQueueOffline(id) {
+  return isOffline || offlineQueue.length > 0 || (id != null && isLocalId(id));
+}
+
 async function toggleItem(id, checked) {
   const item = itemsById[String(id)];
   if (!item) return;
-  const payload = IS_GROCY ? {checked} : {...item, checked};
+  if (!serverSnapshot && storeLists.length) {
+    saveServerSnapshot(storeLists, defaultListId);
+  }
+  const mealieItem = IS_GROCY ? null : Object.assign({}, item);
+  // Apply optimistically right away so checkboxes feel instant and never pop back.
+  item.checked = !!checked;
+  renderBoard();
+
+  if (shouldQueueOffline(id)) {
+    enqueueOfflineOp({ op: 'toggle', id: String(id), checked: !!checked, listId: String(item.list_id || ''), mealieItem });
+    shoppingMsg('');
+    return;
+  }
+
+  const payload = IS_GROCY ? {checked: !!checked} : Object.assign({}, mealieItem, {checked: !!checked});
   try {
-    const r = await fetch('mealie/shopping/items/' + encodeURIComponent(id), {
+    const r = await fetchWithTimeout('mealie/shopping/items/' + encodeURIComponent(id), {
       method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
     });
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'toggle', id: String(id), checked: !!checked, listId: String(item.list_id || ''), mealieItem });
+      shoppingMsg('');
+      return;
+    }
     if (!r.ok) throw new Error(await prErrText(r));
     shoppingMsg('');
+    load();
   } catch (e) {
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'toggle', id: String(id), checked: !!checked, listId: String(item.list_id || ''), mealieItem });
+      shoppingMsg('');
+      return;
+    }
     shoppingMsg('Could not check that off. ' + shoppingReason(e));
+    load();
   }
-  load();
 }
 
 async function renameItem(id, inputEl) {
@@ -619,16 +1278,36 @@ async function renameItem(id, inputEl) {
     return;
   }
   if (nextNote === prevNote) return;
+  const mealieItem = IS_GROCY ? null : Object.assign({}, item);
+
+  if (shouldQueueOffline(id)) {
+    enqueueOfflineOp({ op: 'rename', id: String(id), note: nextNote, mealieItem });
+    shoppingMsg('');
+    return;
+  }
+
   inputEl.disabled = true;
   try {
-    const payload = IS_GROCY ? {note: nextNote} : {...item, note: nextNote};
-    const r = await fetch('mealie/shopping/items/' + encodeURIComponent(id), {
+    const payload = IS_GROCY ? {note: nextNote} : Object.assign({}, mealieItem, {note: nextNote});
+    const r = await fetchWithTimeout('mealie/shopping/items/' + encodeURIComponent(id), {
       method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
     });
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'rename', id: String(id), note: nextNote, mealieItem });
+      shoppingMsg('');
+      return;
+    }
     if (!r.ok) throw new Error(await prErrText(r));
     shoppingMsg('');
     await load();
   } catch (e) {
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'rename', id: String(id), note: nextNote, mealieItem });
+      shoppingMsg('');
+      return;
+    }
     inputEl.disabled = false;
     inputEl.value = prevNote;
     shoppingMsg('Could not rename that item. ' + shoppingReason(e));
@@ -636,29 +1315,75 @@ async function renameItem(id, inputEl) {
 }
 
 async function removeItem(id) {
+  if (shouldQueueOffline(id)) {
+    enqueueOfflineOp({ op: 'remove', id: String(id) });
+    shoppingMsg('');
+    return;
+  }
   try {
-    const r = await fetch('mealie/shopping/items/' + encodeURIComponent(id), {method: 'DELETE'});
+    const r = await fetchWithTimeout('mealie/shopping/items/' + encodeURIComponent(id), {method: 'DELETE'});
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'remove', id: String(id) });
+      shoppingMsg('');
+      return;
+    }
     if (!r.ok) throw new Error(await prErrText(r));
     shoppingMsg('');
+    load();
   } catch (e) {
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'remove', id: String(id) });
+      shoppingMsg('');
+      return;
+    }
     shoppingMsg('Could not remove that item. ' + shoppingReason(e));
+    load();
   }
-  load();
 }
 
 async function addNoteToList(listId, note) {
   const clean = String(note || '').trim();
   if (!clean) return;
   const input = document.getElementById('add-input-' + listId);
+
+  if (shouldQueueOffline(null)) {
+    if (input) input.value = '';
+    enqueueOfflineOp({ op: 'add', tempId: makeLocalId(), listId: String(listId || ''), note: clean });
+    shoppingMsg('');
+    const nextInput = document.getElementById('add-input-' + listId);
+    if (nextInput) nextInput.focus();
+    return;
+  }
+
   try {
-    const r = await fetch('mealie/shopping/items', {
+    const r = await fetchWithTimeout('mealie/shopping/items', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({list_id: String(listId || ''), note: clean}),
     });
+    if (isNetworkFailure(null, r)) {
+      if (input) input.value = '';
+      setOffline(true);
+      enqueueOfflineOp({ op: 'add', tempId: makeLocalId(), listId: String(listId || ''), note: clean });
+      shoppingMsg('');
+      const nextInput = document.getElementById('add-input-' + listId);
+      if (nextInput) nextInput.focus();
+      return;
+    }
     if (!r.ok) throw new Error(await prErrText(r));
     if (input) input.value = '';
     shoppingMsg('');
   } catch (e) {
+    if (isNetworkFailure(e, null)) {
+      if (input) input.value = '';
+      setOffline(true);
+      enqueueOfflineOp({ op: 'add', tempId: makeLocalId(), listId: String(listId || ''), note: clean });
+      shoppingMsg('');
+      const nextInput = document.getElementById('add-input-' + listId);
+      if (nextInput) nextInput.focus();
+      return;
+    }
     shoppingMsg('Could not add ' + clean + '. ' + shoppingReason(e));
   }
   await load();
@@ -676,23 +1401,35 @@ async function addItemToList(ev, listId) {
 }
 
 async function recordDone(listId) {
+  const lid = String(listId || '');
+  if (shouldQueueOffline(null)) {
+    enqueueOfflineOp({ op: 'recordDone', listId: lid });
+    shoppingMsg('Checked items cleared locally — they will be recorded to Pending once you reconnect.', 'info');
+    return;
+  }
   const btn = document.getElementById('rec-btn-' + listId);
   if (btn) {
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Recording…';
   }
   try {
-    const r = await fetch('mealie/shopping/record-done', {
+    const r = await fetchWithTimeout('mealie/shopping/record-done', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({list_id: String(listId || '')}),
+      body: JSON.stringify({list_id: lid}),
     });
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'recordDone', listId: lid });
+      shoppingMsg('Checked items cleared locally — they will be recorded to Pending once you reconnect.', 'info');
+      return;
+    }
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
     const n = Number(d.recorded || 0);
     if (n === 0) {
       shoppingMsg('Check off the items you bought first, then tap Record checked.', 'info');
     } else {
-      const store = storeLists.find(l => String(l.id) === String(listId));
+      const store = storeLists.find(l => String(l.id) === lid);
       const storeLabel = store ? ` from ${store.name}` : '';
       const noun = n === 1 ? '1 item' : `${n} items`;
       shoppingMsg(
@@ -703,23 +1440,48 @@ async function recordDone(listId) {
       );
     }
   } catch (e) {
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'recordDone', listId: lid });
+      shoppingMsg('Checked items cleared locally — they will be recorded to Pending once you reconnect.', 'info');
+      return;
+    }
     shoppingMsg('Could not record checked items. ' + shoppingReason(e));
   }
   await load();
 }
 
 async function clearDone(listId) {
+  const lid = String(listId || '');
+  if (shouldQueueOffline(null)) {
+    enqueueOfflineOp({ op: 'clearDone', listId: lid });
+    shoppingMsg('');
+    return;
+  }
   try {
-    const r = await fetch('mealie/shopping/clear-done', {
+    const r = await fetchWithTimeout('mealie/shopping/clear-done', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({list_id: String(listId || '')}),
+      body: JSON.stringify({list_id: lid}),
     });
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'clearDone', listId: lid });
+      shoppingMsg('');
+      return;
+    }
     if (!r.ok) throw new Error(await prErrText(r));
     shoppingMsg('');
+    load();
   } catch (e) {
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'clearDone', listId: lid });
+      shoppingMsg('');
+      return;
+    }
     shoppingMsg('Could not clear the checked items. ' + shoppingReason(e));
+    load();
   }
-  load();
 }
 
 // ── Per-Store Interactive Autocomplete ───────────────────────────────────────
@@ -776,11 +1538,11 @@ function suggestForList(listId, q) {
   const st = getAc(listId);
   clearTimeout(st.timer);
   q = (q || '').trim();
-  if (!q) { closeAc(listId); return; }
+  if (!q || isOffline) { closeAc(listId); return; }
   const seq = ++st.seq;
   st.timer = setTimeout(async () => {
     try {
-      const r = await fetch('mealie/foods/suggest?limit=10&q=' + encodeURIComponent(q));
+      const r = await fetchWithTimeout('mealie/foods/suggest?limit=10&q=' + encodeURIComponent(q), {}, PROBE_TIMEOUT_MS);
       if (!r.ok || seq !== st.seq) return;
       const d = await r.json();
       if (seq !== st.seq) return;
@@ -825,20 +1587,37 @@ document.addEventListener('click', (e) => {
 });
 
 async function persistItemOrder(listId) {
+  if (isOffline) {
+    shoppingMsg('Reordering items requires a connection to your Pantry Pal server.', 'info');
+    applyLocalViewAndRender();
+    return;
+  }
   const lst = storeLists.find(l => String(l.id) === String(listId));
   if (!lst) return;
   const order = (lst.items || []).map(i => String(i.id));
   try {
-    const r = await fetch('mealie/shopping/items/order', {
+    const r = await fetchWithTimeout('mealie/shopping/items/order', {
       method: 'PUT',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({list_id: String(listId), order}),
     });
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      shoppingMsg('Reordering items requires a connection to your Pantry Pal server.', 'info');
+      applyLocalViewAndRender();
+      return;
+    }
     if (!r.ok) throw new Error(await prErrText(r));
     shoppingMsg('');
   } catch (e) {
-    shoppingMsg('Could not save item order. ' + shoppingReason(e));
-    await load();
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      shoppingMsg('Reordering items requires a connection to your Pantry Pal server.', 'info');
+      applyLocalViewAndRender();
+    } else {
+      shoppingMsg('Could not save item order. ' + shoppingReason(e));
+      await load();
+    }
   }
 }
 
@@ -1038,16 +1817,33 @@ function removeDragGhost() {
           dst.items.push(movedItem);
         }
         renderBoard();
+        if (shouldQueueOffline(state.itemId)) {
+          enqueueOfflineOp({ op: 'move', id: String(state.itemId), targetListId: String(state.targetListId) });
+          shoppingMsg('');
+          return;
+        }
         try {
-          const r = await fetch('mealie/shopping/items/' + encodeURIComponent(state.itemId) + '/move', {
+          const r = await fetchWithTimeout('mealie/shopping/items/' + encodeURIComponent(state.itemId) + '/move', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({list_id: state.targetListId}),
           });
+          if (isNetworkFailure(null, r)) {
+            setOffline(true);
+            enqueueOfflineOp({ op: 'move', id: String(state.itemId), targetListId: String(state.targetListId) });
+            shoppingMsg('');
+            return;
+          }
           if (!r.ok) throw new Error(await prErrText(r));
           if (state.dropRowId) await persistItemOrder(state.targetListId);
           shoppingMsg('');
         } catch (err) {
+          if (isNetworkFailure(err, null)) {
+            setOffline(true);
+            enqueueOfflineOp({ op: 'move', id: String(state.itemId), targetListId: String(state.targetListId) });
+            shoppingMsg('');
+            return;
+          }
           shoppingMsg('Could not move ' + state.label + '. ' + shoppingReason(err));
           await load();
         }
@@ -1177,11 +1973,12 @@ function removeDragGhost() {
 
 // ── Restock Suggestions & Running Low ────────────────────────────────────────
 async function loadSuggestions() {
+  if (isOffline) return;
   const card = document.getElementById('suggestions-card');
   const el = document.getElementById('suggestions');
   if (!card || !el) return;
   try {
-    const r = await fetch('grocy/suggestions');
+    const r = await fetchWithTimeout('grocy/suggestions', {}, PROBE_TIMEOUT_MS);
     if (!r.ok) return;
     const data = await r.json();
     if (!data.items || !data.items.length) return;
@@ -1207,11 +2004,12 @@ function runoutText(days) {
 }
 
 async function loadRunout() {
+  if (isOffline) return;
   const card = document.getElementById('runout-card');
   const el = document.getElementById('runout');
   if (!card || !el) return;
   try {
-    const r = await fetch('grocy/runout');
+    const r = await fetchWithTimeout('grocy/runout', {}, PROBE_TIMEOUT_MS);
     if (!r.ok) return;
     const data = await r.json();
     if (!data.items || !data.items.length) return;
@@ -1233,17 +2031,35 @@ async function loadRunout() {
 async function addSuggestion(name) {
   const sel = document.getElementById('suggestions-store-select');
   const targetListId = (sel && sel.value) || (storeLists[0] && String(storeLists[0].id)) || '';
+  if (shouldQueueOffline(null)) {
+    enqueueOfflineOp({ op: 'add', tempId: makeLocalId(), listId: String(targetListId), note: String(name || '').trim() });
+    shoppingMsg('');
+    return;
+  }
   try {
-    const r = await fetch('mealie/shopping/items', {
+    const r = await fetchWithTimeout('mealie/shopping/items', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({list_id: targetListId, note: name}),
     });
+    if (isNetworkFailure(null, r)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'add', tempId: makeLocalId(), listId: String(targetListId), note: String(name || '').trim() });
+      shoppingMsg('');
+      return;
+    }
     if (!r.ok) throw new Error(await prErrText(r));
     shoppingMsg('');
+    load();
   } catch (e) {
+    if (isNetworkFailure(e, null)) {
+      setOffline(true);
+      enqueueOfflineOp({ op: 'add', tempId: makeLocalId(), listId: String(targetListId), note: String(name || '').trim() });
+      shoppingMsg('');
+      return;
+    }
     shoppingMsg('Could not add ' + name + '. ' + shoppingReason(e));
+    load();
   }
-  load();
 }
 
 if (IS_GROCY) { loadSuggestions(); loadRunout(); }
@@ -1285,6 +2101,10 @@ async function receiptSelected(input) {
   const file = input.files[0];
   input.value = '';
   if (!file) return;
+  if (isOffline) {
+    shoppingMsg('Reading a receipt requires a connection to your Pantry Pal server.', 'info');
+    return;
+  }
   document.getElementById('receipt-card').classList.remove('d-none');
   document.getElementById('receipt-review').classList.add('d-none');
   showReceiptDismiss(false);
@@ -1409,5 +2229,16 @@ function closeReceiptCard() {
 }
 
 if (SHOPPING_DATA.ai) checkReceiptStatus();
+
+// Paint cached snapshot + any queued offline edits immediately so the shopping
+// list is usable right away even away from home Wi-Fi, then sync/refresh live.
+if (serverSnapshot && serverSnapshot.lists.length) {
+  defaultListId = serverSnapshot.defaultListId || (serverSnapshot.lists[0] && String(serverSnapshot.lists[0].id)) || '';
+  storeLists = applyOfflineQueue(serverSnapshot.lists, offlineQueue);
+  renderBoard();
+  if (offlineQueue.length > 0 || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    renderOfflineBanner();
+  }
+}
 
 load();
