@@ -730,6 +730,23 @@ async def grocy_barcode_item(barcode: str, db: Session) -> Optional[tuple[FoodIt
     return await run_in_threadpool(apply_defaults, item, db), match
 
 
+def _product_default_days_by_name(name: str, products: list[dict]) -> Optional[int]:
+    """Return a Grocy product's positive default_best_before_days on exact name match."""
+    low = (name or "").strip().lower()
+    if not low or not products:
+        return None
+    for p in products:
+        if not isinstance(p, dict):
+            continue
+        if (p.get("name") or "").strip().lower() == low:
+            try:
+                days = int(p.get("default_best_before_days") or 0)
+            except (TypeError, ValueError):
+                days = 0
+            return days if days > 0 else None
+    return None
+
+
 async def enrich_pending_item(item_id: int, barcode: str) -> None:
     """Background: resolve ``barcode`` to a product and fill in the pending row.
 
@@ -787,6 +804,15 @@ async def enrich_pending_item(item_id: int, barcode: str) -> None:
             return
         try:
             item = await lookup_barcode(barcode, db)
+            grocy_products: list[dict] = []
+            try:
+                grocy_products = await GrocyClient().get_products()
+            except Exception:
+                grocy_products = []
+            saved_days = _product_default_days_by_name(item.name, grocy_products)
+            if saved_days:
+                item.best_by_date = date.today() + timedelta(days=saved_days)
+                item.best_by_source = "default"
 
             def _fill_from_lookup() -> None:
                 cur = db.query(PendingItem).filter(PendingItem.id == item_id).first()
@@ -818,16 +844,12 @@ async def enrich_pending_item(item_id: int, barcode: str) -> None:
 
             # Optional LLM semantic match against existing Grocy products when
             # AI is configured and the deterministic matcher found no hit.
-            if settings.ai_configured():
-                try:
-                    products = await GrocyClient().get_products()
-                except Exception:
-                    products = []
-                if products and not suggest_existing_products(
-                    item.name, products, brand=item.brand or "", extra_text=item.lookup_hints or ""
+            if settings.ai_configured() and grocy_products:
+                if not suggest_existing_products(
+                    item.name, grocy_products, brand=item.brand or "", extra_text=item.lookup_hints or ""
                 ):
                     llm_hits = await llm_match_existing_products(
-                        item.name, products, brand=item.brand or "", extra_text=item.lookup_hints or ""
+                        item.name, grocy_products, brand=item.brand or "", extra_text=item.lookup_hints or ""
                     )
                     if llm_hits:
                         def _save_llm_hits() -> None:
@@ -1704,15 +1726,33 @@ async def update_pending(item_id: int, body: PendingUpdate, request: Request, db
                     # Grocy product the barcode pointed at, so import it by name.
                     row.grocy_product_id = None
         db.commit()
-        return _row_dict(row), (row.lookup_hints or "")
+        return _row_dict(row), (row.lookup_hints or ""), (row.suggested_source is not None or (bool(row.best_by_date) and row.best_by_source is None))
 
-    out, hints = await run_in_threadpool(_update)
+    out, hints, date_was_manual = await run_in_threadpool(_update)
     if body.name and not out.get("enriching") and not out.get("lookup_failed"):
         try:
             products = await GrocyClient().get_products()
             out["similar_products"] = suggest_existing_products(
                 out.get("name") or "", products, brand=out.get("brand") or "", extra_text=hints
             )
+            # If the user renamed to an existing Grocy product that has a saved
+            # per-item shelf life (and hasn't manually edited the date yet),
+            # apply that product's remembered default expiry right away.
+            if not date_was_manual and "best_by_date" not in body.model_dump(exclude_none=True):
+                prod_days = _product_default_days_by_name(out.get("name") or "", products)
+                if prod_days:
+                    new_iso = (date.today() + timedelta(days=prod_days)).isoformat()
+
+                    def _apply_prod_days() -> None:
+                        cur = db.query(PendingItem).filter(PendingItem.id == item_id).first()
+                        if cur is not None and cur.suggested_source is None:
+                            cur.best_by_date = new_iso
+                            cur.best_by_source = "default"
+                            db.commit()
+
+                    await run_in_threadpool(_apply_prod_days)
+                    out["best_by_date"] = new_iso
+                    out["best_by_source"] = "default"
         except Exception:
             out["similar_products"] = []
     return out
@@ -1811,7 +1851,15 @@ async def commit_pending(body: CommitRequest, request: Request, db: Session = De
             q = q.filter(PendingItem.id.in_(body.ids))
         return [(row.id, row) for row in q.all()]
 
-    def _prepare(row: PendingItem) -> tuple[FoodItem, Optional[int], Optional[int]]:
+    def _prepare(row: PendingItem) -> tuple[FoodItem, Optional[int], Optional[int], Optional[int]]:
+        manual_days: Optional[int] = None
+        if row.best_by_date and row.best_by_source is None:
+            try:
+                delta = (date.fromisoformat(row.best_by_date) - date.today()).days
+                if 1 <= delta <= 3650:
+                    manual_days = delta
+            except (TypeError, ValueError):
+                manual_days = None
         item = FoodItem(
             name=row.name,
             quantity=row.quantity or 1.0,
@@ -1827,7 +1875,7 @@ async def commit_pending(body: CommitRequest, request: Request, db: Session = De
         # Read here with the rest of the row: a commit expires loaded rows,
         # and reloading one belongs in the threadpool, not on the event loop.
         return (apply_defaults(item, db, grocy_product_id=row.grocy_product_id),
-                row.grocy_product_id, row.grocy_location_id)
+                row.grocy_product_id, row.grocy_location_id, manual_days)
 
     def _finish(row: PendingItem) -> bool:
         # Community shelf-life learning (FoodAssistant-ezkh): a committed
@@ -1851,7 +1899,7 @@ async def commit_pending(body: CommitRequest, request: Request, db: Session = De
     captured = 0
     for row_id, row in rows:
         try:
-            item, known_product, known_location = await run_in_threadpool(_prepare, row)
+            item, known_product, known_location, manual_days = await run_in_threadpool(_prepare, row)
             if known_product:
                 # Grocy already knew the scanned barcode: stock that product,
                 # in its units, rather than one found or made by name.
@@ -1859,6 +1907,16 @@ async def commit_pending(body: CommitRequest, request: Request, db: Session = De
                                                     known_location)
             else:
                 result = await grocy.import_item(item)
+            # Remember the most recent manually entered shelf life on the Grocy
+            # product itself so future scans, manual adds, shopping Record Checked,
+            # and meal-plan projections all reuse it automatically.
+            if manual_days is not None and result.get("product_id"):
+                try:
+                    await grocy.set_product_default_best_before_days(
+                        int(result["product_id"]), manual_days
+                    )
+                except Exception:  # noqa: BLE001 - never block a commit
+                    pass
             if await run_in_threadpool(_finish, row):
                 captured += 1
             results.append({"id": row_id, "status": "ok", **result})

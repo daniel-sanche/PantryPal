@@ -209,3 +209,123 @@ def test_pending_api_returns_and_clears_similar_products(monkeypatch, tmp_path):
     finally:
         app.dependency_overrides.pop(get_db, None)
         os.chdir(cwd)
+
+
+def test_per_item_expiry_saved_on_commit_and_reused_on_rename(monkeypatch, tmp_path):
+    from datetime import date, timedelta
+
+    cwd = os.getcwd()
+    os.chdir(SERVICE)
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(settings, "auth_required", False, raising=False)
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from fastapi.testclient import TestClient
+    from app.database import Base, get_db
+    from app.main import app
+    from app.models.db_models import PendingItem
+    from app.services import grocy as grocy_mod
+
+    db_path = tmp_path / "per_item_expiry.db"
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    today = date.today()
+    manual_iso = (today + timedelta(days=21)).isoformat()
+    default_iso = (today + timedelta(days=10)).isoformat()
+
+    with SessionLocal() as db:
+        # Row 1: user manually adjusted expiry to +21 days (best_by_source=None)
+        r_manual = PendingItem(
+            barcode="011111111111",
+            name="Whole Milk",
+            quantity=1.0,
+            unit="gallon",
+            category="Dairy",
+            storage_type="refrigerated",
+            best_by_date=manual_iso,
+            best_by_source=None,
+            lookup_failed=0,
+            enriching=0,
+        )
+        # Row 2: untouched app default (best_by_source="default")
+        r_default = PendingItem(
+            barcode="022222222222",
+            name="Eggs",
+            quantity=1.0,
+            unit="dozen",
+            category="Dairy",
+            storage_type="refrigerated",
+            best_by_date=default_iso,
+            best_by_source="default",
+            lookup_failed=0,
+            enriching=0,
+        )
+        # Row 3: branded scan not manually dated yet -> rename to "Whole Milk" should adopt 21d
+        r_rename = PendingItem(
+            barcode="033333333333",
+            name="Kirkland Organic Whole Milk",
+            quantity=1.0,
+            unit="gallon",
+            category="Dairy",
+            storage_type="refrigerated",
+            best_by_date=default_iso,
+            best_by_source="default",
+            lookup_failed=0,
+            enriching=0,
+        )
+        db.add_all([r_manual, r_default, r_rename])
+        db.commit()
+        id_manual, id_default, id_rename = r_manual.id, r_default.id, r_rename.id
+
+    def _override_db():
+        db = SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    saved_defaults: list[tuple[int, int]] = []
+
+    async def fake_import_item(self, item):
+        pid = 1 if item.name == "Whole Milk" else 2
+        return {"product_id": pid, "name": item.name}
+
+    async def fake_set_default_days(self, product_id: int, days: int):
+        saved_defaults.append((int(product_id), int(days)))
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        client = TestClient(app)
+        with patch.object(type(settings), "is_configured", lambda self: True), \
+             patch.object(grocy_mod.GrocyClient, "import_item", fake_import_item), \
+             patch.object(grocy_mod.GrocyClient, "set_product_default_best_before_days", fake_set_default_days):
+            rc = client.post("/pending/commit", json={"ids": [id_manual, id_default]})
+            assert rc.status_code == 200
+            assert rc.json()["imported"] == 2
+            # Only the manually dated item updates default_best_before_days (to 21).
+            assert saved_defaults == [(1, 21)]
+
+        # Now Grocy's Whole Milk has default_best_before_days=21: renaming a
+        # freshly scanned branded milk to "Whole Milk" adopts +21d immediately.
+        catalog_with_21 = [{"id": 1, "name": "Whole Milk", "default_best_before_days": 21}]
+        with patch.object(type(settings), "is_configured", lambda self: True), \
+             patch.object(grocy_mod.GrocyClient, "get_products", AsyncMock(return_value=catalog_with_21)):
+            rp = client.patch(f"/pending/{id_rename}", json={"name": "Whole Milk"})
+            assert rp.status_code == 200
+            assert rp.json()["best_by_date"] == manual_iso
+            assert rp.json()["best_by_source"] == "default"
+
+            # If the user manually sets a different date, renaming again won't clobber it.
+            custom_iso = (today + timedelta(days=5)).isoformat()
+            rp2 = client.patch(f"/pending/{id_rename}", json={"best_by_date": custom_iso})
+            assert rp2.status_code == 200
+            assert rp2.json()["best_by_date"] == custom_iso
+            rp3 = client.patch(f"/pending/{id_rename}", json={"name": "Whole Milk"})
+            assert rp3.status_code == 200
+            assert rp3.json()["best_by_date"] == custom_iso
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        os.chdir(cwd)

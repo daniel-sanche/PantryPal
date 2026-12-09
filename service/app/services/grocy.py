@@ -1318,6 +1318,16 @@ class GrocyClient:
     async def get_products(self) -> list[dict]:
         return await self._cached_list("/objects/products")
 
+    async def set_product_default_best_before_days(self, product_id: int, days: int) -> None:
+        """Persist a product's learned per-item default shelf life in Grocy."""
+        clamped = max(1, min(3650, int(days)))
+        await self._request(
+            "PUT",
+            f"/objects/products/{int(product_id)}",
+            {"default_best_before_days": clamped},
+        )
+        self._cache.pop("/objects/products", None)
+
     async def get_stock(self) -> list[dict]:
         return await self._get("/stock")
 
