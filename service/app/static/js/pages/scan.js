@@ -50,7 +50,11 @@
     dry: 'Dry',
   };
 
-  var currentMode = 'inventory';
+  var currentMode = (cfg.mode && MODES.indexOf(cfg.mode) !== -1) ? cfg.mode : 'inventory';
+  var _modeWriteInFlight = 0;
+  var _modeWriteSeq = 0;
+  var _modeWritePromise = Promise.resolve();
+  var _ignorePollUntil = 0;
   var REASON_META = {
     consumed: { label: 'Consumed', icon: 'bi-check-circle text-success', btnIcon: 'bi-check2-circle', activeExtra: '', verb: 'Consumed' },
     spoiled:  { label: 'Thrown away', icon: 'bi-trash3 text-danger', btnIcon: 'bi-trash3', activeExtra: ' is-spoiled', verb: 'Threw away' },
@@ -220,19 +224,36 @@
     updateShellSpacing();
   }
 
+  function shouldAcceptPolledMode() {
+    return _modeWriteInFlight === 0 && Date.now() >= _ignorePollUntil;
+  }
+
   async function selectScanMode(mode) {
     applyScanMode(mode);
-    try {
-      var r = await fetch('pending/scanner-mode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: mode }),
-      });
-      if (r.ok) {
-        var state = await r.json();
-        if (state && state.mode && state.mode !== currentMode) applyScanMode(state.mode);
+    var seq = ++_modeWriteSeq;
+    _modeWriteInFlight += 1;
+    var req = (async function () {
+      try {
+        var r = await fetch('pending/scanner-mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: mode }),
+        });
+        if (r.ok && seq === _modeWriteSeq) {
+          var state = await r.json();
+          if (state && state.mode && state.mode !== currentMode) applyScanMode(state.mode);
+        }
+      } catch (e) { /* poll reconciles */ }
+      finally {
+        _modeWriteInFlight = Math.max(0, _modeWriteInFlight - 1);
+        if (_modeWriteInFlight === 0) {
+          // Ignore any kiosk/status poll that was already in flight before this write landed.
+          _ignorePollUntil = Date.now() + 2000;
+        }
       }
-    } catch (e) { /* poll reconciles */ }
+    })();
+    _modeWritePromise = req;
+    return req;
   }
 
   var _modeTick = null;
@@ -244,16 +265,21 @@
   async function fetchMode(signal) {
     try {
       var r = await fetch('pending/scanner-mode', { signal: signal });
-      if (!r.ok) return;
+      if (!r.ok || !shouldAcceptPolledMode()) return;
       var state = await r.json();
+      if (!shouldAcceptPolledMode()) return;
       if (state && state.mode && state.mode !== currentMode) applyScanMode(state.mode);
     } catch (e) { /* ignore */ }
   }
 
-  window.addEventListener('pr-nav-signal', function () { refreshMode(); });
+  window.addEventListener('pr-nav-signal', function () {
+    _ignorePollUntil = 0;
+    refreshMode();
+  });
 
   if (window.PRKioskStatus) {
     window.PRKioskStatus.subscribe(function (s) {
+      if (!shouldAcceptPolledMode()) return;
       if (s && s.scanner_mode && s.scanner_mode.mode && s.scanner_mode.mode !== currentMode) {
         applyScanMode(s.scanner_mode.mode);
       }
@@ -766,6 +792,9 @@
     code = String(code || '').trim();
     if (!code) return;
     flashHero();
+    if (_modeWriteInFlight > 0) {
+      try { await _modeWritePromise; } catch (e) { /* proceed with server mode */ }
+    }
     if (currentMode !== 'inventory') {
       showStatus('<span class="spinner-border spinner-border-sm me-1"></span>Working…', 'info');
     }
@@ -1182,7 +1211,9 @@
   (function () {
     var buf = '';
     var last = 0;
+    var lastSubmitAt = 0;
     var GAP_MS = 300;
+    var TRAILING_ENTER_MS = 250;
     document.addEventListener('keydown', function (e) {
       if (e.ctrlKey || e.altKey || e.metaKey) return;
       var ae = document.activeElement;
@@ -1194,13 +1225,31 @@
         if (!inField && buf.length >= 6) {
           var code = buf;
           buf = '';
+          lastSubmitAt = now;
           submitScan(code);
           e.preventDefault();
+          e.stopPropagation();
+        } else if (!inField && now - lastSubmitAt < TRAILING_ENTER_MS) {
+          // Suppress a trailing LF/Enter on CR+LF scanners so it never activates
+          // whatever mode button or link currently holds focus.
+          e.preventDefault();
+          e.stopPropagation();
         }
         buf = '';
         return;
       }
-      if (e.key.length === 1) buf += e.key;
+      if (!inField && e.key === 'Tab' && buf.length >= 2) {
+        // Prevent a scanner Tab suffix from walking focus across mode buttons.
+        e.preventDefault();
+        return;
+      }
+      if (e.key.length === 1) {
+        if (!inField && e.key === ' ' && buf.length >= 1) {
+          // Prevent a Space mid-burst from clicking a focused button.
+          e.preventDefault();
+        }
+        buf += e.key;
+      }
     });
   })();
 
@@ -1210,6 +1259,18 @@
     if (isKiosk) {
       var camBtn = $('startScanBtn');
       if (camBtn) camBtn.classList.add('d-none');
+    }
+
+    // Pointer clicks on the mode switcher shouldn't leave focus trapped on a mode
+    // button where a stray scanner Enter/Space could switch modes mid-scan.
+    var modeBar = $('modeSelector');
+    if (modeBar) {
+      modeBar.addEventListener('click', function (e) {
+        if (e.detail > 0) {
+          var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+          if (btn && typeof btn.blur === 'function') btn.blur();
+        }
+      });
     }
 
     var input = $('scanInput');

@@ -3,7 +3,8 @@
 {% block content %}
 <link rel="stylesheet" href="static/css/scan.css?v={{ app_version }}">
 
-<div class="scan-shell" id="scan-home-config" data-mode="inventory"
+{% set _init_mode = initial_scanner_mode | default('inventory') %}
+<div class="scan-shell" id="scan-home-config" data-mode="{{ _init_mode }}"
      data-printing="{{ '1' if printing_enabled else '0' }}"
      data-demo="{{ '1' if demo_mode else '0' }}">
 
@@ -27,20 +28,20 @@
 
   <!-- Single Segmented Mode Switcher -->
   <div class="scan-mode-bar" id="modeSelector" role="radiogroup" aria-label="Scanner mode">
-    <button type="button" class="scan-mode-btn active" id="mode-tab-inventory" data-mode="inventory"
-            role="radio" aria-checked="true" data-on-click="selectScanMode('inventory')">
+    <button type="button" class="scan-mode-btn{% if _init_mode == 'inventory' %} active{% endif %}" id="mode-tab-inventory" data-mode="inventory"
+            role="radio" aria-checked="{{ 'true' if _init_mode == 'inventory' else 'false' }}" data-on-click="selectScanMode('inventory')">
       <i class="bi bi-plus-lg" aria-hidden="true"></i><span>Add</span>
     </button>
-    <button type="button" class="scan-mode-btn" id="mode-tab-consume" data-mode="consume"
-            role="radio" aria-checked="false" data-on-click="selectScanMode('consume')">
+    <button type="button" class="scan-mode-btn{% if _init_mode == 'consume' %} active{% endif %}" id="mode-tab-consume" data-mode="consume"
+            role="radio" aria-checked="{{ 'true' if _init_mode == 'consume' else 'false' }}" data-on-click="selectScanMode('consume')">
       <i class="bi bi-dash-lg" aria-hidden="true"></i><span>Remove</span>
     </button>
-    <button type="button" class="scan-mode-btn" id="mode-tab-shopping" data-mode="shopping"
-            role="radio" aria-checked="false" data-on-click="selectScanMode('shopping')">
+    <button type="button" class="scan-mode-btn{% if _init_mode == 'shopping' %} active{% endif %}" id="mode-tab-shopping" data-mode="shopping"
+            role="radio" aria-checked="{{ 'true' if _init_mode == 'shopping' else 'false' }}" data-on-click="selectScanMode('shopping')">
       <i class="bi bi-cart" aria-hidden="true"></i><span>Shop</span>
     </button>
-    <button type="button" class="scan-mode-btn" id="mode-tab-audit" data-mode="audit"
-            role="radio" aria-checked="false" data-on-click="selectScanMode('audit')">
+    <button type="button" class="scan-mode-btn{% if _init_mode == 'audit' %} active{% endif %}" id="mode-tab-audit" data-mode="audit"
+            role="radio" aria-checked="{{ 'true' if _init_mode == 'audit' else 'false' }}" data-on-click="selectScanMode('audit')">
       <i class="bi bi-check2-square" aria-hidden="true"></i><span>Audit</span>
     </button>
   </div>

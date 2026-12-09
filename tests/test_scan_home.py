@@ -66,6 +66,27 @@ def test_scan_page_renders_ready_to_scan_and_top_navbar(client):
     assert 'commitAllScanPending()' in html
 
 
+def test_scan_page_renders_current_server_scanner_mode(client):
+    from app.services import scanner_mode
+    scanner_mode.reset()
+    try:
+        scanner_mode.set_mode("shopping")
+        html = _get_scan(client)
+        assert 'id="scan-home-config" data-mode="shopping"' in html
+        assert re.search(
+            r'class="scan-mode-btn active" id="mode-tab-shopping"[^>]*aria-checked="true"',
+            html,
+            re.DOTALL,
+        )
+        assert re.search(
+            r'class="scan-mode-btn" id="mode-tab-inventory"[^>]*aria-checked="false"',
+            html,
+            re.DOTALL,
+        )
+    finally:
+        scanner_mode.reset()
+
+
 def test_scan_page_loads_camera_before_deferred_scan_js_and_has_no_inline_assets(client):
     html = _get_scan(client)
     assert html.index("static/js/lib/camera-barcode-scanner.js") < html.index("static/js/pages/scan.js")

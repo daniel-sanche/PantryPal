@@ -878,13 +878,14 @@ async def scan_page(request: Request):
     # PantryPal Scan Home: a clean, Barcode-Buddy-inspired scanner screen with
     # mode toggles (Add, Remove, Shopping, Audit) and inline post-scan editing
     # and pending actions without leaving the view.
-    from ..services import stemma
+    from ..services import scanner_mode, stemma
     has_neokey = any((d.get("kind") or "").strip().lower() == "neokey"
                      for d in stemma.configured_devices())
     return templates.TemplateResponse(request, "scan.html", {
         "request": request,
         "active": "scan",
         "has_neokey": has_neokey,
+        "initial_scanner_mode": scanner_mode.get_mode(),
     })
 
 

@@ -99,25 +99,49 @@ function applyMode(mode) {
   if (mode === 'audit') refreshAuditSummary();
 }
 
+let _modeWriteInFlight = 0;
+let _modeWriteSeq = 0;
+let _modeWritePromise = Promise.resolve();
+let _ignorePollUntil = 0;
+
+function shouldAcceptPolledMode() {
+  return _modeWriteInFlight === 0 && Date.now() >= _ignorePollUntil;
+}
+
 // A NeoKey press while already on this page fires a navigate event that does
 // not reload us (same page); ha-events.js turns that into a 'pr-nav-signal' so
 // we resync the mode and bounce the tile right away instead of waiting for the
 // slower shared-loop reconcile.
-window.addEventListener('pr-nav-signal', function () { refreshMode(); });
+window.addEventListener('pr-nav-signal', function () {
+  _ignorePollUntil = 0;
+  refreshMode();
+});
 
 async function selectMode(mode) {
   applyMode(mode);   // switch instantly; the POST confirms
-  try {
-    const r = await fetch('pending/scanner-mode', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ mode }),
-    });
-    if (r.ok) {
-      const state = await r.json();
-      if (state.mode && state.mode !== currentMode) applyMode(state.mode);
+  const seq = ++_modeWriteSeq;
+  _modeWriteInFlight += 1;
+  const req = (async () => {
+    try {
+      const r = await fetch('pending/scanner-mode', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ mode }),
+      });
+      if (r.ok && seq === _modeWriteSeq) {
+        const state = await r.json();
+        if (state.mode && state.mode !== currentMode) applyMode(state.mode);
+      }
+    } catch (e) { /* offline: the poll will reconcile */ }
+    finally {
+      _modeWriteInFlight = Math.max(0, _modeWriteInFlight - 1);
+      if (_modeWriteInFlight === 0) {
+        _ignorePollUntil = Date.now() + 2000;
+      }
     }
-  } catch (e) { /* offline: the poll will reconcile */ }
+  })();
+  _modeWritePromise = req;
+  return req;
 }
 
 // The repeating polls on this page go through PR.poller (lib/dom.js): a slow
@@ -132,8 +156,9 @@ function refreshMode() {
 async function fetchMode(signal) {
   try {
     const r = await fetch('pending/scanner-mode', { signal });
-    if (!r.ok) return;
+    if (!r.ok || !shouldAcceptPolledMode()) return;
     const state = await r.json();
+    if (!shouldAcceptPolledMode()) return;
     if (state.mode && state.mode !== currentMode) applyMode(state.mode);
   } catch (e) { /* ignore */ }
 }
@@ -143,6 +168,7 @@ async function fetchMode(signal) {
 // without the shared loop. Picking a tab still POSTs pending/scanner-mode above.
 if (window.PRKioskStatus) {
   window.PRKioskStatus.subscribe((s) => {
+    if (!shouldAcceptPolledMode()) return;
     if (s && s.scanner_mode && s.scanner_mode.mode && s.scanner_mode.mode !== currentMode) {
       applyMode(s.scanner_mode.mode);
     }
@@ -299,6 +325,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const hint = document.getElementById('kiosk-scan-hint');
     if (hint) hint.classList.remove('d-none');
   }
+  const modeBar = document.getElementById('modeSelector');
+  if (modeBar) {
+    modeBar.addEventListener('click', (e) => {
+      if (e.detail > 0) {
+        const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+        if (btn && typeof btn.blur === 'function') btn.blur();
+      }
+    });
+  }
 });
 
 // ------------------------------------------------------------------- scan --
@@ -309,6 +344,9 @@ document.addEventListener('DOMContentLoaded', () => {
 async function submitScan(code) {
   code = (code || '').trim();
   if (!code) return;
+  if (_modeWriteInFlight > 0) {
+    try { await _modeWritePromise; } catch (e) { /* proceed with server mode */ }
+  }
   const statusId = scanStatusId();
   const statusEl = document.getElementById(statusId);
   if (statusEl) showStatus(statusId, '<span class="spinner-border spinner-border-sm me-1"></span>Working...', 'info');
@@ -653,7 +691,9 @@ async function refreshAuditSummary() {
 (function () {
   var buf = '';
   var last = 0;
+  var lastSubmitAt = 0;
   var GAP_MS = 50;   // real keystrokes are slower than a scanner's output
+  var TRAILING_ENTER_MS = 250;
   document.addEventListener('keydown', function (e) {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     var ae = document.activeElement;
@@ -663,13 +703,29 @@ async function refreshAuditSummary() {
     last = now;
     if (e.key === 'Enter') {
       if (!inField && buf.length >= 6) {
-        submitScan(buf);
+        var code = buf;
+        buf = '';
+        lastSubmitAt = now;
+        submitScan(code);
         e.preventDefault();
+        e.stopPropagation();
+      } else if (!inField && now - lastSubmitAt < TRAILING_ENTER_MS) {
+        e.preventDefault();
+        e.stopPropagation();
       }
       buf = '';
       return;
     }
-    if (e.key.length === 1) buf += e.key;
+    if (!inField && e.key === 'Tab' && buf.length >= 2) {
+      e.preventDefault();
+      return;
+    }
+    if (e.key.length === 1) {
+      if (!inField && e.key === ' ' && buf.length >= 1) {
+        e.preventDefault();
+      }
+      buf += e.key;
+    }
   });
 })();
 
