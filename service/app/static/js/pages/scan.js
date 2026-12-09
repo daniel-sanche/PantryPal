@@ -75,6 +75,11 @@
   var suggestItems = [];
   var suggestIdx = -1;
   var suggestOpen = false;
+  var _qeSuggestTimer = null;
+  var _qeSuggestSeq = 0;
+  var qeSuggestItems = [];
+  var qeSuggestIdx = -1;
+  var qeSuggestOpen = false;
 
   function $(id) { return document.getElementById(id); }
 
@@ -418,6 +423,26 @@
       nameEl.classList.toggle('border-warning', failed);
     }
 
+    var simEl = $('quickEditSimilar');
+    if (simEl) {
+      var sims = (!item.enriching && !failed && Array.isArray(item.similar_products))
+        ? item.similar_products
+        : [];
+      if (sims.length) {
+        simEl.innerHTML = '<span class="quick-edit-similar-label"><i class="bi bi-stars me-1" aria-hidden="true"></i>Use existing:</span>'
+          + sims.map(function (s) {
+            return '<button type="button" class="btn btn-sm btn-outline-info quick-edit-similar-chip" '
+              + 'title="Rename to match existing pantry product &amp; link barcode" '
+              + 'data-on-click="applySuggestedName(' + PR.escAttrJs(s.name) + ')">'
+              + PR.esc(s.name) + '</button>';
+          }).join('');
+        simEl.classList.remove('d-none');
+      } else {
+        simEl.innerHTML = '';
+        simEl.classList.add('d-none');
+      }
+    }
+
     var dateEl = $('quickEditDate');
     if (dateEl && document.activeElement !== dateEl && !localDirty.has('best_by_date')) {
       dateEl.value = item.best_by_date || '';
@@ -464,6 +489,7 @@
   }
 
   function closeQuickEdit() {
+    closeQuickEditSuggestions();
     flushPendingDateSave();
     activeEditId = null;
     localDirty.clear();
@@ -517,6 +543,14 @@
         // If a newer edit for this field was triggered while this PATCH was in flight,
         // don't overwrite the newer UI value or clear its dirty flag.
         if (fieldSaveSeq.get(seqKey) !== seq) return;
+        // Preserve existing rename suggestions when patching a non-name field (date/qty/storage).
+        if (field !== 'name') {
+          var prev = pendingById.get(id);
+          if (prev && Array.isArray(prev.similar_products) && prev.similar_products.length &&
+              (!Array.isArray(updated.similar_products) || !updated.similar_products.length)) {
+            updated.similar_products = prev.similar_products;
+          }
+        }
         mergeItemIntoState(updated);
         if (el && activeEditId === id) {
           el.classList.add('field-saved');
@@ -555,6 +589,103 @@
     _dateSaveTimer = setTimeout(function () {
       flushPendingDateSave();
     }, 200);
+  }
+
+  function closeQuickEditSuggestions() {
+    qeSuggestItems = [];
+    qeSuggestIdx = -1;
+    qeSuggestOpen = false;
+    if (_qeSuggestTimer) {
+      clearTimeout(_qeSuggestTimer);
+      _qeSuggestTimer = null;
+    }
+    var menu = $('quickEditNameMenu');
+    if (menu) {
+      menu.innerHTML = '';
+      menu.classList.add('d-none');
+    }
+    var nameEl = $('quickEditName');
+    if (nameEl) nameEl.setAttribute('aria-expanded', 'false');
+  }
+
+  function renderQuickEditSuggestions() {
+    var menu = $('quickEditNameMenu');
+    var nameEl = $('quickEditName');
+    if (!menu) return;
+    if (!qeSuggestItems.length) {
+      closeQuickEditSuggestions();
+      return;
+    }
+    qeSuggestOpen = true;
+    menu.innerHTML = qeSuggestItems.map(function (it, idx) {
+      var active = idx === qeSuggestIdx ? ' active' : '';
+      var meta = formatSuggestMeta(it);
+      var metaHtml = meta ? '<span class="scan-suggest-meta">' + PR.esc(meta) + '</span>' : '';
+      return '<button type="button" class="list-group-item list-group-item-action scan-suggest-item' + active + '" '
+        + 'role="option" aria-selected="' + (idx === qeSuggestIdx ? 'true' : 'false') + '" '
+        + 'data-qe-suggest-idx="' + idx + '">'
+        + '<span class="scan-suggest-name">' + PR.esc(it.name) + '</span>'
+        + metaHtml
+        + '</button>';
+    }).join('');
+    menu.classList.remove('d-none');
+    if (nameEl) nameEl.setAttribute('aria-expanded', 'true');
+  }
+
+  function pickQuickEditSuggestion(idx) {
+    var picked = qeSuggestItems[idx];
+    if (!picked) return;
+    closeQuickEditSuggestions();
+    applySuggestedName(picked.name);
+  }
+
+  function onQuickEditNameInput(value) {
+    var q = String(value || '').trim();
+    if (_qeSuggestTimer) clearTimeout(_qeSuggestTimer);
+    if (q.length < 2 || !activeEditId) {
+      closeQuickEditSuggestions();
+      return;
+    }
+    var reqSeq = ++_qeSuggestSeq;
+    var reqEditId = activeEditId;
+    _qeSuggestTimer = setTimeout(async function () {
+      try {
+        var url = 'pending/products/suggest?q=' + encodeURIComponent(q) + '&mode=inventory&limit=6';
+        var r = await fetch(url);
+        if (!r.ok || reqSeq !== _qeSuggestSeq || activeEditId !== reqEditId) return;
+        var data = await r.json();
+        var items = (data && data.items) || [];
+        var curEl = $('quickEditName');
+        if (!curEl || curEl.value.trim() !== q) return;
+        // Hide if the only match is already identical to what's typed.
+        var filtered = items.filter(function (it) {
+          return String(it.name || '').trim().toLowerCase() !== q.toLowerCase();
+        });
+        qeSuggestItems = filtered;
+        qeSuggestIdx = -1;
+        renderQuickEditSuggestions();
+      } catch (e) { /* ignore */ }
+    }, 150);
+  }
+
+  function submitQuickEditName() {
+    if (qeSuggestOpen && qeSuggestIdx >= 0 && qeSuggestItems[qeSuggestIdx]) {
+      pickQuickEditSuggestion(qeSuggestIdx);
+      return;
+    }
+    closeQuickEditSuggestions();
+    var nameEl = $('quickEditName');
+    if (nameEl) saveQuickEditField('name', nameEl.value, nameEl);
+  }
+
+  function applySuggestedName(name) {
+    var clean = String(name || '').trim();
+    if (!clean || !activeEditId) return;
+    closeQuickEditSuggestions();
+    var nameEl = $('quickEditName');
+    if (nameEl) nameEl.value = clean;
+    saveQuickEditField('name', clean, nameEl);
+    showToast('Renamed to ' + clean);
   }
 
   function stepExpiry(amount, unit) {
@@ -1440,11 +1571,50 @@
       });
     }
 
+    var qeInput = $('quickEditName');
+    if (qeInput) {
+      qeInput.addEventListener('keydown', function (e) {
+        if (!qeSuggestOpen || !qeSuggestItems.length) return;
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          qeSuggestIdx = (qeSuggestIdx + 1) % qeSuggestItems.length;
+          renderQuickEditSuggestions();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          qeSuggestIdx = qeSuggestIdx <= 0 ? qeSuggestItems.length - 1 : qeSuggestIdx - 1;
+          renderQuickEditSuggestions();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closeQuickEditSuggestions();
+        }
+      });
+    }
+
+    var qeMenu = $('quickEditNameMenu');
+    if (qeMenu) {
+      qeMenu.addEventListener('mousedown', function (e) {
+        e.preventDefault();
+      });
+      qeMenu.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest('[data-qe-suggest-idx]') : null;
+        if (!btn) return;
+        var idx = parseInt(btn.getAttribute('data-qe-suggest-idx'), 10);
+        if (!isNaN(idx)) pickQuickEditSuggestion(idx);
+      });
+    }
+
     document.addEventListener('click', function (e) {
-      if (!suggestOpen) return;
-      var col = input && input.closest ? input.closest('.scan-input-col') : null;
-      if (col && e.target && !col.contains(e.target)) {
-        closeSuggestions();
+      if (suggestOpen) {
+        var col = input && input.closest ? input.closest('.scan-input-col') : null;
+        if (col && e.target && !col.contains(e.target)) {
+          closeSuggestions();
+        }
+      }
+      if (qeSuggestOpen) {
+        var qeWrap = qeInput && qeInput.closest ? qeInput.closest('.quick-edit-name-wrap') : null;
+        if (qeWrap && e.target && !qeWrap.contains(e.target)) {
+          closeQuickEditSuggestions();
+        }
       }
     });
 
@@ -1470,6 +1640,9 @@
   window.toggleQuickEditMore = toggleQuickEditMore;
   window.openPendingForEdit = openPendingForEdit;
   window.saveQuickEditField = saveQuickEditField;
+  window.onQuickEditNameInput = onQuickEditNameInput;
+  window.submitQuickEditName = submitQuickEditName;
+  window.applySuggestedName = applySuggestedName;
   window.stepExpiry = stepExpiry;
   window.applyExpiryOffset = applyExpiryOffset;
   window.setQuickEditDateToday = setQuickEditDateToday;

@@ -337,7 +337,10 @@ _COLUMN_ADDITIONS: dict[str, list[tuple[str, str]]] = {
                       # FoodAssistant-mypf0: what the barcode lookup said.
                       ("lookup_name", "VARCHAR"),
                       ("lookup_brand", "VARCHAR"),
-                      ("lookup_category", "VARCHAR")],
+                      ("lookup_category", "VARCHAR"),
+                      # Pantry Pal: OFF generic_name/tags + optional LLM product matches.
+                      ("lookup_hints", "TEXT"),
+                      ("llm_similar_json", "TEXT")],
     # FoodAssistant-v7gj: cook time alongside the existing prep/total time.
     # PantryPal: optional serving size & per-serving nutrition columns.
     "recipes": [

@@ -381,6 +381,33 @@
   margin-top: 0.65rem;
 }
 
+.quick-edit-name-wrap {
+  position: relative;
+}
+
+.quick-edit-similar {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+}
+
+.quick-edit-similar-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--bs-secondary-color);
+  margin-right: 0.1rem;
+}
+
+.quick-edit-similar-chip {
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0.18rem 0.65rem;
+  min-height: 30px;
+}
+
 .expiry-row {
   display: flex;
   align-items: center;

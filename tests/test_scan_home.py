@@ -59,6 +59,9 @@ def test_scan_page_renders_ready_to_scan_and_top_navbar(client):
     for mode in ("inventory", "consume", "shopping", "audit"):
         assert f'id="mode-tab-{mode}"' in html
     assert 'id="quickEditName"' in html
+    assert 'id="quickEditNameMenu"' in html
+    assert 'onQuickEditNameInput(' in html
+    assert 'id="quickEditSimilar"' in html
     assert 'id="quickEditDate"' in html
     for unit in ("day", "week", "month", "year"):
         assert f"stepExpiry(-1, '{unit}')" in html

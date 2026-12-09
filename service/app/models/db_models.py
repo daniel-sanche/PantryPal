@@ -159,6 +159,10 @@ class PendingItem(Base):
     lookup_name = Column(String, nullable=True)
     lookup_brand = Column(String, nullable=True)
     lookup_category = Column(String, nullable=True)
+    # Extra Open Food Facts generic_name + category tags, plus optional LLM
+    # semantic matches against existing Grocy products (JSON list).
+    lookup_hints = Column(Text, nullable=True)
+    llm_similar_json = Column(Text, nullable=True)
     source = Column(String, default="scanner")     # scanner | ha | esp32 | manual
     created_at = Column(
         String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")

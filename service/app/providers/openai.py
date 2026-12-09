@@ -151,6 +151,16 @@ class OpenAIProvider(SpareKeysMixin, LiveModelMixin, VisionProvider):
             BARCODE_IDENTIFY_PROMPT.format(barcode=barcode), max_tokens=256)
         return parse_json_response(raw)
 
+    async def match_existing_products(self, item: dict, candidates: list[str]) -> list[str] | None:
+        from .base import PRODUCT_MATCH_PROMPT
+        prompt = PRODUCT_MATCH_PROMPT.format(
+            item=json.dumps(item, ensure_ascii=False),
+            candidates=json.dumps(candidates, ensure_ascii=False),
+        )
+        raw = await self._generate(prompt, max_tokens=256)
+        data = parse_json_response(raw)
+        return list(data.get("matches") or []) if isinstance(data, dict) else None
+
     async def extract_recipe(self, image_data: bytes | None = None,
                              mime_type: str | None = None,
                              page_text: str | None = None) -> dict | None:

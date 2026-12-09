@@ -140,6 +140,22 @@ class OllamaProvider(VisionProvider):
         }
         return parse_json_response(await self._post(payload, timeout=60.0))
 
+    async def match_existing_products(self, item: dict, candidates: list[str]) -> list[str] | None:
+        from .base import PRODUCT_MATCH_PROMPT
+        prompt = PRODUCT_MATCH_PROMPT.format(
+            item=json.dumps(item, ensure_ascii=False),
+            candidates=json.dumps(candidates, ensure_ascii=False),
+        )
+        payload = {
+            "model": self.model,
+            "prompt": prompt,
+            "stream": False,
+            "format": "json",
+            "options": {"num_predict": 256, "repeat_penalty": _REPEAT_PENALTY},
+        }
+        data = parse_json_response(await self._post(payload, timeout=30.0))
+        return list(data.get("matches") or []) if isinstance(data, dict) else None
+
     async def extract_recipe(self, image_data: bytes | None = None,
                              mime_type: str | None = None,
                              page_text: str | None = None) -> dict | None:

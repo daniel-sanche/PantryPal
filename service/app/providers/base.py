@@ -707,3 +707,31 @@ class VisionProvider(ABC):
         barcode cannot be mapped to a product reliably, so this path uses a
         prompt that returns null rather than guess (FoodAssistant barcode fix)."""
         return None
+
+    async def match_existing_products(
+        self,
+        item: dict,
+        candidates: list[str],
+    ) -> list[str] | None:
+        """Match a scanned branded product against existing generic pantry names.
+
+        Returns up to 2 exact strings chosen from ``candidates`` (or ``[]`` if
+        none match), or ``None`` when the provider does not support text-only
+        generation.
+        """
+        return None
+
+
+PRODUCT_MATCH_PROMPT = (
+    "A user just scanned a grocery barcode into their pantry app.\n"
+    "Scanned product info: {item}\n\n"
+    "Existing products in their pantry database:\n{candidates}\n\n"
+    "Task: If the scanned item is a branded or specific version of one of the "
+    "existing generic products above (for example, 'Kraft Dinner' -> 'Mac and Cheese', "
+    "'Philadelphia Original' -> 'Cream Cheese', 'Hellmann\\'s Real' -> 'Mayo'), "
+    "return up to 2 matching product names copied VERBATIM from the existing list, "
+    "best match first. Only pick genuine equivalents of the same food — do NOT "
+    "guess loosely related foods (e.g. do not match Milk Chocolate Chips to Milk). "
+    "If nothing in the list is a clear match, return an empty list.\n\n"
+    'Respond ONLY with JSON: {{"matches": ["Exact Name"]}}'
+)

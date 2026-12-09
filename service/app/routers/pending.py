@@ -24,6 +24,11 @@ from ..services.grocy import (
     removal_reason_params, stock_has_product, stock_sniff_candidates,
 )
 from ..services.label_render import prettify_date
+from ..services.product_match import (
+    llm_match_existing_products,
+    merge_suggestions,
+    suggest_existing_products,
+)
 from ..services import (barcode_corrections, best_by_provenance, expiry_learning,
                         nutrition, scan_session, scanner_mode, shopping_source, upstream)
 from ..storage_categories import classify_location
@@ -322,7 +327,8 @@ class CommitRequest(BaseModel):
 
 
 def _row_dict(row: PendingItem, duplicate: bool = False,
-              sniff: Optional[dict] = None) -> dict:
+              sniff: Optional[dict] = None,
+              similar_products: Optional[list[dict]] = None) -> dict:
     return {
         "id": row.id,
         "barcode": row.barcode,
@@ -360,6 +366,10 @@ def _row_dict(row: PendingItem, duplicate: bool = False,
         # Expiring page uses, scoped to that row) only then; a fresh scan with
         # no stock behind it gets null and no chips.
         "sniff": sniff,
+        # Existing Grocy products with a similar generic name (e.g. "Whole Milk"
+        # for a scanned "Kirkland Signature Organic Whole Milk") so the UI can
+        # offer a 1-tap rename chip that links the barcode to the existing item.
+        "similar_products": list(similar_products or []),
         "source": row.source,
         "created_at": row.created_at,
     }
@@ -799,11 +809,35 @@ async def enrich_pending_item(item_id: int, barcode: str) -> None:
                 cur.lookup_name = item.name
                 cur.lookup_brand = item.brand
                 cur.lookup_category = item.category.value
+                cur.lookup_hints = item.lookup_hints
                 cur.lookup_failed = 0
                 cur.enriching = 0
                 db.commit()
 
             await run_in_threadpool(_fill_from_lookup)
+
+            # Optional LLM semantic match against existing Grocy products when
+            # AI is configured and the deterministic matcher found no hit.
+            if settings.ai_configured():
+                try:
+                    products = await GrocyClient().get_products()
+                except Exception:
+                    products = []
+                if products and not suggest_existing_products(
+                    item.name, products, brand=item.brand or "", extra_text=item.lookup_hints or ""
+                ):
+                    llm_hits = await llm_match_existing_products(
+                        item.name, products, brand=item.brand or "", extra_text=item.lookup_hints or ""
+                    )
+                    if llm_hits:
+                        def _save_llm_hits() -> None:
+                            cur = db.query(PendingItem).filter(PendingItem.id == item_id).first()
+                            if cur is None or cur.grocy_product_id:
+                                return
+                            cur.llm_similar_json = json.dumps(llm_hits)
+                            db.commit()
+
+                        await run_in_threadpool(_save_llm_hits)
             return
         except BarcodeStoreLocal:
             def _mark_store_local() -> None:
@@ -1531,6 +1565,7 @@ async def list_pending(request: Request, db: Session = Depends(get_db)):
     # raises: a Grocy outage just drops the hints, the list must still load.
     stock: list[dict] = []
     expiring: list[dict] = []
+    products: list[dict] = []
     if rows:
         grocy = GrocyClient()
         try:
@@ -1546,11 +1581,40 @@ async def list_pending(request: Request, db: Session = Depends(get_db)):
                 expiring = await grocy.get_expiring_by_date(7, stock=stock)
             except Exception:
                 expiring = []
+        if any(not r.enriching and not r.lookup_failed and not r.grocy_product_id for r in rows):
+            try:
+                products = await grocy.get_products()
+            except Exception:
+                products = []
     dupes = await _duplicate_names(rows, stock)
     sniff = stock_sniff_candidates(expiring)
+
+    def _similar_for(r: PendingItem) -> list[dict]:
+        if r.enriching or r.lookup_failed or r.grocy_product_id:
+            return []
+        det = (
+            suggest_existing_products(
+                r.name, products, brand=r.brand or "", extra_text=r.lookup_hints or ""
+            )
+            if products else []
+        )
+        llm_hits: list[dict] = []
+        if r.llm_similar_json:
+            try:
+                parsed = json.loads(r.llm_similar_json)
+                if isinstance(parsed, list):
+                    llm_hits = parsed
+            except (TypeError, ValueError):
+                llm_hits = []
+        return merge_suggestions(det, llm_hits, current_name=r.name or "")
+
     return {"items": [
-        _row_dict(r, (r.name or "").strip().lower() in dupes,
-                  sniff.get((r.name or "").strip().lower()))
+        _row_dict(
+            r,
+            (r.name or "").strip().lower() in dupes,
+            sniff.get((r.name or "").strip().lower()),
+            similar_products=_similar_for(r),
+        )
         for r in rows
     ]}
 
@@ -1632,14 +1696,26 @@ async def update_pending(item_id: int, body: PendingUpdate, request: Request, db
                 row.best_by_source = "default"
         if body.name:
             row.lookup_failed = 0
-            if row.grocy_product_id and data["name"] != old_name:
-                # Renamed on the review screen: the user no longer means the
-                # Grocy product the barcode pointed at, so import it by name.
-                row.grocy_product_id = None
+            if data["name"] != old_name:
+                # Clear cached LLM matches for the previous name so stale chips never linger.
+                row.llm_similar_json = None
+                if row.grocy_product_id:
+                    # Renamed on the review screen: the user no longer means the
+                    # Grocy product the barcode pointed at, so import it by name.
+                    row.grocy_product_id = None
         db.commit()
-        return _row_dict(row)
+        return _row_dict(row), (row.lookup_hints or "")
 
-    return await run_in_threadpool(_update)
+    out, hints = await run_in_threadpool(_update)
+    if body.name and not out.get("enriching") and not out.get("lookup_failed"):
+        try:
+            products = await GrocyClient().get_products()
+            out["similar_products"] = suggest_existing_products(
+                out.get("name") or "", products, brand=out.get("brand") or "", extra_text=hints
+            )
+        except Exception:
+            out["similar_products"] = []
+    return out
 
 
 @router.delete("/{item_id}")

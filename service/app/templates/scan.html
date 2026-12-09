@@ -97,10 +97,19 @@
               data-on-click="closeQuickEdit()"></button>
     </div>
 
-    <input type="text" id="quickEditName" class="form-control form-control-lg"
-           aria-label="Item name" placeholder="Item name"
-           data-on-change="saveQuickEditField('name', this.value, this)"
-           data-on-enter="saveQuickEditField('name', this.value, this)">
+    <div class="quick-edit-name-wrap">
+      <input type="text" id="quickEditName" class="form-control form-control-lg"
+             aria-label="Item name" placeholder="Item name" autocomplete="off"
+             aria-autocomplete="list" aria-controls="quickEditNameMenu" aria-expanded="false"
+             data-on-input="onQuickEditNameInput(this.value)"
+             data-on-change="saveQuickEditField('name', this.value, this)"
+             data-on-enter="submitQuickEditName()">
+      <div id="quickEditNameMenu" class="scan-suggest-menu list-group shadow d-none"
+           role="listbox" aria-label="Existing pantry products"></div>
+    </div>
+
+    <div id="quickEditSimilar" class="quick-edit-similar d-none" role="group"
+         aria-label="Rename to existing product"></div>
 
     <div class="expiry-block">
       <div class="expiry-row">

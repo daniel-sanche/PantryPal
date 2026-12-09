@@ -314,10 +314,32 @@ async def lookup_barcode(barcode: str, db: Session) -> FoodItem:
         raise BarcodeNotFound("Product found but has no name")
 
     brand = (product.get("brands") or "").split(",")[0].strip() or None
-    tags = product.get("categories_tags", []) + product.get("labels_tags", [])
+    cat_tags = product.get("categories_tags", []) or []
+    tags = cat_tags + (product.get("labels_tags", []) or [])
     category = _off_category(tags)
     storage = _off_storage(tags, category)
-    generic = (product.get("generic_name_en") or product.get("generic_name") or "")
+    generic = (product.get("generic_name_en") or product.get("generic_name") or "").strip()
+
+    # Keep concise English category tags alongside generic_name so brand-only
+    # product names (e.g. "Philadelphia Original" -> "Cream cheese") can still
+    # suggest matching generic pantry products.
+    _generic_off_tags = {
+        "plant based foods and beverages", "plant based foods", "beverages",
+        "groceries", "food", "foods", "snacks", "dairies", "meats", "condiments",
+        "fermented foods", "fermented milk products", "frozen foods", "canned foods",
+        "meals", "prepared meals", "breakfasts", "spreads", "sweet spreads",
+        "salted spreads", "sauces", "desserts",
+    }
+    hint_parts: list[str] = []
+    if generic:
+        hint_parts.append(generic)
+    for t in cat_tags:
+        ts = str(t or "").strip()
+        if ts.lower().startswith("en:"):
+            clean_t = ts[3:].replace("-", " ").strip()
+            if clean_t and clean_t.lower() not in _generic_off_tags:
+                hint_parts.append(clean_t)
+    lookup_hints = ", ".join(dict.fromkeys(hint_parts))[:400] or None
 
     item = FoodItem(
         name=name,
@@ -327,6 +349,7 @@ async def lookup_barcode(barcode: str, db: Session) -> FoodItem:
         category=category,
         brand=brand,
         confidence=0.9,
+        lookup_hints=lookup_hints,
     )
 
     enriched = await _llm_enrich(item, product, generic, tags)

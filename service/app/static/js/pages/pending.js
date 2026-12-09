@@ -123,6 +123,16 @@ async function loadPending(signal) {
             </button>
           </div>
         </div>
+        ${(Array.isArray(item.similar_products) && item.similar_products.length) ? `
+        <div class="mt-1 ms-1 d-flex align-items-center gap-1 flex-wrap" id="pending-similar-${item.id}">
+          <span class="small text-secondary me-1"><i class="bi bi-stars me-1"></i>Use existing:</span>
+          ${item.similar_products.map(s => `
+            <button type="button" class="btn btn-sm btn-outline-info py-0 px-2 rounded-pill"
+                    title="Rename to match existing pantry product &amp; link barcode"
+                    data-on-click="applySimilarPendingName(${item.id}, ${PR.escAttrJs(s.name)})">
+              ${PR.esc(s.name)}
+            </button>`).join('')}
+        </div>` : ''}
         ${item.duplicate ? `
         <div class="mt-1 ms-1">
           <span class="badge text-bg-info" title="This product already has stock in your inventory. You can still add it; scanned on a different day it lands as a separate entry so each keeps its own expiration.">
@@ -163,6 +173,16 @@ async function loadPending(signal) {
       </div>
     </div>
   `).join('');
+}
+
+async function applySimilarPendingName(id, name) {
+  const clean = String(name || '').trim();
+  if (!clean) return;
+  const input = document.getElementById(`pending-name-${id}`);
+  if (input) input.value = clean;
+  await patchItem(id, 'name', clean, input);
+  const sim = document.getElementById(`pending-similar-${id}`);
+  if (sim) sim.remove();
 }
 
 async function patchItem(id, field, value, el) {

@@ -47,6 +47,9 @@ class FoodItem(BaseModel):
     # category-rule estimate (services/defaults.py), "llm" is an AI guess
     # (services/barcode.py). Left None until something actually sets a date.
     best_by_source: Optional[str] = None
+    # Extra lookup hints (e.g. Open Food Facts generic_name + category tags)
+    # kept so branded scans can suggest matching existing pantry products.
+    lookup_hints: Optional[str] = None
 
 
 class FoodItemOverride(BaseModel):
