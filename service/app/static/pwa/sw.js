@@ -10,7 +10,7 @@
  */
 
 // Bump this string to roll the cache; the activate handler drops every older one.
-const CACHE = 'pantryraider-shell-v2';
+const CACHE = 'pantryraider-shell-v3';
 
 // App shell + brand assets that are safe to precache. All are static, public,
 // and version-busted at their call sites, so caching them never serves stale
@@ -101,16 +101,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Safe static assets and the manifest: cache for offline + installability.
-  if (url.pathname.startsWith('/static/') || url.pathname === '/manifest.webmanifest') {
+  // Safe static assets, manifest, and native recipe photos: cache for offline use.
+  if (url.pathname.startsWith('/static/') ||
+      url.pathname.startsWith('/recipes/images/') ||
+      url.pathname === '/manifest.webmanifest') {
     event.respondWith(staleWhileRevalidate(request));
     return;
   }
 
   // Page navigations: network-first with an offline fallback.
-  // Cache /ui/shopping shell so offline grocery trips can reopen the page.
+  // Cache shopping & recipe shells so offline grocery trips and cooking keep working.
   if (request.mode === 'navigate') {
-    const cacheShell = url.pathname === '/ui/shopping' || url.pathname === '/ui/shopping/';
+    const p = url.pathname.replace(/\/+$/, '');
+    const cacheShell = p === '/ui/shopping' || p === '/ui/recipes' || p === '/ui/current-recipe';
     event.respondWith(networkFirst(request, cacheShell));
     return;
   }

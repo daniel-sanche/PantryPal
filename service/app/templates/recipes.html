@@ -126,6 +126,20 @@
 </div>
 {% endif %}
 
+<!-- Offline status banner -->
+<div id="recipes-offline-banner" class="alert alert-warning py-2 px-3 d-none" role="status" aria-live="polite">
+  <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+    <div class="d-flex align-items-center gap-2 min-width-0">
+      <i class="bi bi-wifi-off flex-shrink-0" aria-hidden="true"></i>
+      <span class="small" id="recipes-offline-text"></span>
+    </div>
+    <button type="button" class="btn btn-sm btn-outline-secondary flex-shrink-0"
+            data-on-click="retryRecipesOnline()">
+      <i class="bi bi-arrow-repeat me-1"></i>Reconnect
+    </button>
+  </div>
+</div>
+
 <!-- Browse -->
 <div class="row g-3" id="browse-section">
   <div class="col-lg-8 col-xl-6">
@@ -474,7 +488,7 @@
 
 {% block scripts %}
 {% if recipes_enabled %}
-<script type="application/json" id="recipes-data">{{ ({'mealie_url': mealie_url, 'native_backend': recipes_backend == 'native', 'library_name': library_name, 'forager_linked': true if forager_linked else false, 'ai_configured': true if ai_can_write_recipes else false, 'share_attribution_default': share_attribution_default | default(''), 'recipe_categories': recipe_categories | default(['Dinner', 'Breakfast', 'Lunch', 'Snacks', 'Baking']), 'recipe_default_category': recipe_default_category | default('Dinner')}) | tojson }}</script>
+<script type="application/json" id="recipes-data">{{ ({'mealie_url': mealie_url, 'native_backend': recipes_backend == 'native', 'shopping_backend': shopping_backend | default('grocy'), 'library_name': library_name, 'forager_linked': true if forager_linked else false, 'ai_configured': true if ai_can_write_recipes else false, 'share_attribution_default': share_attribution_default | default(''), 'recipe_categories': recipe_categories | default(['Dinner', 'Breakfast', 'Lunch', 'Snacks', 'Baking']), 'recipe_default_category': recipe_default_category | default('Dinner')}) | tojson }}</script>
 <script src="static/js/pages/recipes.js?v={{ app_version }}"></script>
 {% endif %}
 {% endblock %}

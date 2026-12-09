@@ -702,6 +702,7 @@ async def trigger_gcal_sync(db: Session = Depends(get_db)):
 @router.get("/recipes")
 async def search_recipes(search: str = "", per_page: int = Query(50, ge=1, le=200),
                          mine: bool = True, external: bool = False,
+                         include_details: bool = False,
                          db: Session = Depends(get_db)):
     results: list[dict] = []
     if mine and _native():
@@ -711,6 +712,26 @@ async def search_recipes(search: str = "", per_page: int = Query(50, ge=1, le=20
         # the same flows. The badge is computed from the honest origin.
         items = await run_in_threadpool(
             lambda: recipe_store.list_recipes(db, search, limit=per_page))
+        details_by_slug: dict[str, dict] = {}
+        if include_details and items:
+            def _load_details() -> dict[str, dict]:
+                out: dict[str, dict] = {}
+                for row in items:
+                    slug = (row.get("slug") or "").strip()
+                    if not slug:
+                        continue
+                    full = recipe_store.detail(db, slug)
+                    if not full:
+                        continue
+                    pv = _mealie_recipe_preview(full, slug)
+                    pv["image"] = full.get("image")
+                    pv["mealie_url"] = None
+                    pv["source"] = "mealie"
+                    out[slug] = pv
+                if out:
+                    cook_counts.annotate(db, list(out.values()))
+                return out
+            details_by_slug = await run_in_threadpool(_load_details)
         results = [{
             "id": r.get("id"),
             "name": r.get("name"),
@@ -728,6 +749,7 @@ async def search_recipes(search: str = "", per_page: int = Query(50, ge=1, le=20
             "fat_per_serving": r.get("fat_per_serving"),
             "categories": list(r.get("categories") or []),
             "rating": None,
+            **({"detail": details_by_slug[r["slug"]]} if include_details and r.get("slug") in details_by_slug else {}),
         } for r in items]
     elif mine:
         try:

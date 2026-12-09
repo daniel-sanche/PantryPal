@@ -30,6 +30,77 @@ let crAddSearchTimer = null;
 const crChimedIds = new Set();
 
 const CHECKS_PREFIX = 'cr_checks_v1:';
+const CR_CACHE_KEY = 'pr_current_recipe_cache_v1';
+const CR_FETCH_TIMEOUT_MS = 4500;
+let crOffline = false;
+
+function crIsNetworkFailure(err, resp) {
+  if (resp) return resp.status === 502 || resp.status === 503 || resp.status === 504 || resp.status === 0;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (!err) return false;
+  if (err.name === 'AbortError' || err.name === 'TypeError') return true;
+  return /failed to fetch|load failed|networkerror|network request failed|timed out|aborted/i.test(String(err.message || err || ''));
+}
+
+async function crFetchTimeout(url, opts = {}, timeoutMs = CR_FETCH_TIMEOUT_MS) {
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  let timer = null;
+  if (ctl) timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const finalOpts = Object.assign({ cache: 'no-store' }, opts);
+    if (ctl) finalOpts.signal = ctl.signal;
+    return await fetch(url, finalOpts);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function loadCachedCurrentRecipe() {
+  try {
+    const raw = localStorage.getItem(CR_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.recipes)) return null;
+    return parsed;
+  } catch (_) { return null; }
+}
+
+function saveCachedCurrentRecipe(recipes, focus, step) {
+  try {
+    localStorage.setItem(CR_CACHE_KEY, JSON.stringify({
+      savedAt: Date.now(),
+      recipes: Array.isArray(recipes) ? recipes : [],
+      focus: Number(focus) || 0,
+      tablet: !!crTablet,
+      step: typeof step === 'number' ? step : null,
+      offlineOpened: false,
+    }));
+  } catch (_) {}
+}
+
+function setCrOffline(offline, cachedObj) {
+  crOffline = !!offline;
+  const el = document.getElementById('cr-offline-banner');
+  const txt = document.getElementById('cr-offline-text');
+  if (!el || !txt) return;
+  if (!crOffline) {
+    el.classList.add('d-none');
+    return;
+  }
+  const hasCached = cachedObj && Array.isArray(cachedObj.recipes) && cachedObj.recipes.length > 0;
+  txt.innerHTML = hasCached
+    ? '<strong>Offline</strong> — Showing saved recipe. Ingredient and step checkboxes still save on this device; live timers and Finish Cooking need your home network.'
+    : '<strong>Offline</strong> — Can\'t reach your Pantry Pal server right now.';
+  el.classList.remove('d-none');
+}
+
+function retryCurrentRecipeOnline() {
+  loadCurrentRecipe();
+}
+
+window.addEventListener('online', () => { if (crOffline) retryCurrentRecipeOnline(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && crOffline) retryCurrentRecipeOnline(); });
+window.addEventListener('focus', () => { if (crOffline) retryCurrentRecipeOnline(); });
 
 // ── Utilities ────────────────────────────────────────────────────────────────
 
@@ -160,19 +231,24 @@ function show(id) { crShow(id); }
 function hide(id) { crHide(id); }
 
 async function loadTabletRecipe() {
-  const resp = await fetch('api/screens/recipe?full=1&extras=1');
+  const resp = await crFetchTimeout('api/screens/recipe?full=1&extras=1');
   if (resp.status === 404 || resp.status === 401 || resp.status === 403) {
     crTablet = false;
     return false;
+  }
+  if (crIsNetworkFailure(null, resp)) {
+    throw Object.assign(new Error('Server unreachable'), { name: 'TypeError' });
   }
   if (!resp.ok) throw new Error(resp.statusText || 'Could not load tablet recipe');
   const data = await resp.json();
   const rec = data && data.recipe ? data.recipe : null;
   crSuggestions = Array.isArray(data && data.suggestions) ? data.suggestions : [];
   crStep = typeof (data && data.step) === 'number' ? data.step : null;
+  setCrOffline(false);
   if (!rec) {
     crAll = [];
     crRecipe = null;
+    saveCachedCurrentRecipe([], 0, null);
     hide('cr-loading');
     hide('cr-active');
     show('cr-empty');
@@ -181,6 +257,7 @@ async function loadTabletRecipe() {
     crAll = [rec];
     crFocus = 0;
     crRecipe = rec;
+    saveCachedCurrentRecipe(crAll, crFocus, crStep);
     hide('cr-loading');
     hide('cr-empty');
     show('cr-active');
@@ -192,17 +269,50 @@ async function loadTabletRecipe() {
   return true;
 }
 
+function renderFromOfflineCache(cached) {
+  crAll = (cached && Array.isArray(cached.recipes)) ? cached.recipes : [];
+  crStep = cached && typeof cached.step === 'number' ? cached.step : null;
+  crSuggestions = [];
+  hide('cr-loading');
+  if (!crAll.length) {
+    crRecipe = null;
+    hide('cr-active');
+    show('cr-empty');
+    return;
+  }
+  const wantFocus = cached && cached.focus != null ? cached.focus : crFocus;
+  const found = crAll.find(item => item.slot === wantFocus);
+  crRecipe = found || crAll[0];
+  crFocus = crRecipe.slot;
+  hide('cr-empty');
+  show('cr-active');
+  renderCourseStrip();
+  renderRecipe();
+  if (typeof renderDrawerRecipeTimers === 'function') renderDrawerRecipeTimers();
+}
+
 async function loadCurrentRecipe() {
+  // Paint any cached active recipe immediately so opening On the Line away
+  // from home never hangs on a spinner, then refresh live.
+  const cachedInitial = loadCachedCurrentRecipe();
+  if (cachedInitial && cachedInitial.recipes.length && !crRecipe) {
+    renderFromOfflineCache(cachedInitial);
+  }
   try {
     if (crTablet) {
       const handled = await loadTabletRecipe();
       if (handled) return;
     }
-    const r = await fetch('current-recipe/all');
+    const r = await crFetchTimeout('current-recipe/all');
+    if (crIsNetworkFailure(null, r)) {
+      throw Object.assign(new Error('Server unreachable'), { name: 'TypeError' });
+    }
     if (!r.ok) throw new Error(r.statusText || 'Failed to load recipes');
     const data = await r.json();
     crAll = Array.isArray(data.recipes) ? data.recipes : [];
     crStep = null;
+    setCrOffline(false);
+    saveCachedCurrentRecipe(crAll, crFocus, null);
     hide('cr-loading');
     if (!crAll.length) {
       crRecipe = null;
@@ -225,6 +335,12 @@ async function loadCurrentRecipe() {
     if (typeof renderDrawerRecipeTimers === 'function') renderDrawerRecipeTimers();
     startTimerPolling();
   } catch (e) {
+    const cached = loadCachedCurrentRecipe();
+    if (crIsNetworkFailure(e, null)) {
+      setCrOffline(true, cached);
+      renderFromOfflineCache(cached);
+      return;
+    }
     hide('cr-loading');
     show('cr-empty');
     if (window.PR && PR.notice) {
@@ -601,8 +717,9 @@ function startTimerPolling() {
 }
 
 async function refreshTimers() {
+  if (crOffline) return;
   try {
-    const r = await fetch('timers');
+    const r = await crFetchTimeout('timers', {}, 2500);
     if (!r.ok) return;
     const data = await r.json();
     crTimers = Array.isArray(data.timers) ? data.timers : [];
@@ -865,6 +982,10 @@ async function clearCurrentRecipe(btn) {
 
 function openFinishModal() {
   if (!crRecipe) return;
+  if (crOffline) {
+    PR.notice('Finish Cooking updates your pantry on the server — reconnect to your home network first.');
+    return;
+  }
   const titleEl = document.getElementById('crFinishModalLabel');
   if (titleEl) titleEl.textContent = `Finish "${crRecipe.title || 'recipe'}"`;
 

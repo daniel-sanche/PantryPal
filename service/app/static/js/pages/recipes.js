@@ -13,11 +13,250 @@ const RECIPE_CATEGORIES = Array.isArray(RECIPES_DATA.recipe_categories)
   ? RECIPES_DATA.recipe_categories
   : ['Dinner', 'Breakfast', 'Lunch', 'Snacks', 'Baking'];
 const RECIPE_DEFAULT_CATEGORY = RECIPES_DATA.recipe_default_category || 'Dinner';
+const SHOPPING_BACKEND = RECIPES_DATA.shopping_backend || 'grocy';
 
 let activeCategoryTab = RECIPE_DEFAULT_CATEGORY;
 let userPickedCategoryTab = false;
 let lastLoadedItems = [];
 let lastLoadedSearch = '';
+
+// ── Offline Recipe Library Cache ─────────────────────────────────────────────
+const RECIPES_LIST_CACHE_KEY = 'pr_recipes_list_v1';
+const RECIPES_DETAILS_CACHE_KEY = 'pr_recipes_details_v1';
+const SHOPPING_QUEUE_KEY = 'pr_shopping_queue_v1_' + SHOPPING_BACKEND;
+const SHOPPING_CACHE_KEY = 'pr_shopping_cache_v1_' + SHOPPING_BACKEND;
+const CURRENT_RECIPE_CACHE_KEY = 'pr_current_recipe_cache_v1';
+const RECIPE_FETCH_TIMEOUT_MS = 4500;
+
+let recipesOffline = false;
+let cachedRecipesList = null;    // { savedAt, items }
+let cachedRecipeDetails = {};    // slug -> detail preview object
+
+function rStorageGet(key) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) { return null; }
+}
+
+function rStorageSet(key, val) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(val));
+    return true;
+  } catch (_) { return false; }
+}
+
+function loadRecipeOfflineCaches() {
+  const listObj = rStorageGet(RECIPES_LIST_CACHE_KEY);
+  if (listObj && Array.isArray(listObj.items)) {
+    cachedRecipesList = { savedAt: Number(listObj.savedAt) || 0, items: listObj.items };
+  }
+  const detObj = rStorageGet(RECIPES_DETAILS_CACHE_KEY);
+  if (detObj && typeof detObj === 'object' && !Array.isArray(detObj)) {
+    cachedRecipeDetails = detObj;
+  }
+}
+
+function saveRecipeListCache(items) {
+  const clean = (items || []).filter(r => r && r.source === 'mealie').map(r => {
+    const copy = Object.assign({}, r);
+    delete copy.detail;
+    return copy;
+  });
+  cachedRecipesList = { savedAt: Date.now(), items: clean };
+  rStorageSet(RECIPES_LIST_CACHE_KEY, cachedRecipesList);
+}
+
+function cacheRecipeDetail(slug, detail) {
+  if (!slug || !detail) return;
+  cachedRecipeDetails[String(slug)] = detail;
+  rStorageSet(RECIPES_DETAILS_CACHE_KEY, cachedRecipeDetails);
+}
+
+function cacheRecipeDetailsBatch(map) {
+  if (!map || typeof map !== 'object') return;
+  Object.keys(map).forEach(slug => {
+    if (map[slug]) cachedRecipeDetails[slug] = map[slug];
+  });
+  rStorageSet(RECIPES_DETAILS_CACHE_KEY, cachedRecipeDetails);
+}
+
+function isRecipeNetworkFailure(err, resp) {
+  if (resp) return resp.status === 502 || resp.status === 503 || resp.status === 504 || resp.status === 0;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (!err) return false;
+  if (err.name === 'AbortError' || err.name === 'TypeError') return true;
+  return /failed to fetch|load failed|networkerror|network request failed|timed out|aborted/i.test(String(err.message || err || ''));
+}
+
+async function fetchRecipeTimeout(url, opts = {}, timeoutMs = RECIPE_FETCH_TIMEOUT_MS) {
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  let timer = null;
+  if (ctl) timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const finalOpts = Object.assign({ cache: 'no-store' }, opts);
+    if (ctl) finalOpts.signal = ctl.signal;
+    return await fetch(url, finalOpts);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function formatRecipeSavedTime(ts) {
+  if (!ts) return '';
+  try {
+    const d = new Date(ts);
+    const sameDay = d.toDateString() === new Date().toDateString();
+    return sameDay
+      ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+      : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  } catch (_) { return ''; }
+}
+
+function setRecipesOffline(offline) {
+  recipesOffline = !!offline;
+  const el = document.getElementById('recipes-offline-banner');
+  const txt = document.getElementById('recipes-offline-text');
+  if (!el || !txt) return;
+  if (!recipesOffline) {
+    el.classList.add('d-none');
+    return;
+  }
+  const n = cachedRecipesList ? cachedRecipesList.items.length : 0;
+  const when = cachedRecipesList && cachedRecipesList.savedAt ? formatRecipeSavedTime(cachedRecipesList.savedAt) : '';
+  const whenNote = when ? ` (saved ${when})` : '';
+  txt.innerHTML = `<strong>Offline</strong> — Showing ${n} saved recipe${n === 1 ? '' : 's'}${PR.esc(whenNote)}. `
+    + 'You can search, read, cook, and queue ingredients for your shopping list; editing/importing needs your home network.';
+  el.classList.remove('d-none');
+}
+
+function filterCachedRecipes(search) {
+  const all = (cachedRecipesList && cachedRecipesList.items) || [];
+  const q = String(search || '').trim().toLowerCase();
+  if (!q) return all;
+  return all.filter(r => {
+    const hay = [
+      r.name || '',
+      r.description || '',
+      ...(Array.isArray(r.categories) ? r.categories : []),
+    ].join(' ').toLowerCase();
+    if (hay.includes(q)) return true;
+    const det = r.slug ? cachedRecipeDetails[r.slug] : null;
+    if (det && Array.isArray(det.ingredients)) {
+      if (det.ingredients.join(' ').toLowerCase().includes(q)) return true;
+    }
+    return false;
+  });
+}
+
+function openCachedRecipeInCookGuide(slug, fallbackName) {
+  const det = cachedRecipeDetails[String(slug || '')];
+  if (!det) {
+    PR.notice('This recipe has not been cached offline yet. Connect to your home network to open it.');
+    return;
+  }
+  const servMatch = String(det.servings || '').match(/(\d+(?:\.\d+)?)/);
+  const servNum = servMatch ? Math.max(1, Number(servMatch[1])) : 1;
+  const sections = Array.isArray(det.ingredient_sections) ? det.ingredient_sections : [];
+  const ings = (Array.isArray(det.ingredients) ? det.ingredients : []).map((line, i) => ({
+    name: String(line || ''),
+    section: String(sections[i] || ''),
+    scaled_quantity: null,
+    unit: '',
+    optional: /\[optional\]/i.test(String(line || '')),
+  }));
+  const activeRec = {
+    slot: 0,
+    id: String(slug),
+    source: 'mealie',
+    title: det.name || fallbackName || 'Recipe',
+    servings: servNum,
+    scaled_servings: servNum,
+    servings_scale: 1,
+    notes: det.description || '',
+    ingredients: ings,
+    steps: Array.isArray(det.instructions) ? det.instructions : [],
+  };
+  rStorageSet(CURRENT_RECIPE_CACHE_KEY, {
+    savedAt: Date.now(),
+    recipes: [activeRec],
+    focus: 0,
+    tablet: false,
+    step: null,
+    offlineOpened: true,
+  });
+  window.location.href = 'ui/current-recipe';
+}
+
+function queueIngredientForOfflineShopping(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return false;
+  const snap = rStorageGet(SHOPPING_CACHE_KEY);
+  const defaultListId = (snap && snap.defaultListId)
+    || (snap && Array.isArray(snap.lists) && snap.lists[0] && String(snap.lists[0].id))
+    || '';
+  const q = rStorageGet(SHOPPING_QUEUE_KEY);
+  const nextQ = Array.isArray(q) ? q : [];
+  nextQ.push({
+    op: 'add',
+    tempId: 'local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
+    listId: String(defaultListId),
+    note: clean,
+  });
+  return rStorageSet(SHOPPING_QUEUE_KEY, nextQ);
+}
+
+async function addPreviewIngredientToShopping(text, btn) {
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  if (btn) btn.disabled = true;
+  const markAdded = (offline) => {
+    if (btn) {
+      btn.className = 'btn btn-sm btn-success py-0 px-1 flex-shrink-0';
+      btn.innerHTML = '<i class="bi bi-check-lg"></i>';
+      btn.title = offline ? 'Queued for shopping list (syncs when online)' : 'Added to shopping list';
+    }
+    showToast(offline ? `Queued "${clean}" for shopping list (syncs when online).` : `Added "${clean}" to shopping list.`);
+  };
+  if (recipesOffline) {
+    if (queueIngredientForOfflineShopping(clean)) markAdded(true);
+    else if (btn) btn.disabled = false;
+    return;
+  }
+  try {
+    const r = await fetchRecipeTimeout('mealie/shopping/items', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({list_id: '', note: clean}),
+    });
+    if (isRecipeNetworkFailure(null, r)) {
+      setRecipesOffline(true);
+      if (queueIngredientForOfflineShopping(clean)) markAdded(true);
+      return;
+    }
+    if (!r.ok) throw new Error(await prErrText(r));
+    markAdded(false);
+  } catch (e) {
+    if (isRecipeNetworkFailure(e, null)) {
+      setRecipesOffline(true);
+      if (queueIngredientForOfflineShopping(clean)) markAdded(true);
+      return;
+    }
+    if (btn) btn.disabled = false;
+    showToast('Could not add to shopping list: ' + e.message, true);
+  }
+}
+
+function retryRecipesOnline() {
+  const q = document.getElementById('recipe-filter') ? document.getElementById('recipe-filter').value.trim() : '';
+  loadRecipes(q);
+}
+
+window.addEventListener('online', () => { if (recipesOffline) retryRecipesOnline(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && recipesOffline) retryRecipesOnline(); });
+window.addEventListener('focus', () => { if (recipesOffline) retryRecipesOnline(); });
+
+loadRecipeOfflineCaches();
 
 // One-click migration: copy the whole Mealie library into Pantry Pal's own
 // store (FoodAssistant-zwwe). Read-only toward Mealie and safe to re-run.
@@ -202,17 +441,31 @@ function recipeRow(r) {
 // page (FoodAssistant-1g4l). The backend fetches the full recipe and normalizes
 // it, so we only need the slug here.
 async function setCurrentFromMealie(slug, btn) {
+  if (recipesOffline) {
+    openCachedRecipeInCookGuide(slug);
+    return;
+  }
   const orig = btn ? btn.innerHTML : '';
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>'; }
   try {
-    const r = await fetch('current-recipe/from-mealie', {
+    const r = await fetchRecipeTimeout('current-recipe/from-mealie', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({slug}),
     });
+    if (isRecipeNetworkFailure(null, r)) {
+      setRecipesOffline(true);
+      openCachedRecipeInCookGuide(slug);
+      return;
+    }
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
     window.location.href = 'ui/current-recipe';
   } catch (e) {
+    if (isRecipeNetworkFailure(e, null)) {
+      setRecipesOffline(true);
+      openCachedRecipeInCookGuide(slug);
+      return;
+    }
     if (btn) { btn.disabled = false; btn.innerHTML = orig; }
     PR.notice('Could not set the current recipe: ' + e.message);
   }
@@ -226,7 +479,7 @@ async function setCurrentFromMealie(slug, btn) {
 // recipe has them (zq7k). ingredient_sections is the parallel list of the heading
 // each line sits under; a recipe with no headings renders as one flat list,
 // exactly as before.
-function ingredientListHtml(ingredients, sections) {
+function ingredientListHtml(ingredients, sections, allowShopAdd = false) {
   ingredients = ingredients || [];
   if (!ingredients.length) return '<li class="text-secondary">None listed</li>';
   sections = sections || [];
@@ -238,12 +491,56 @@ function ingredientListHtml(ingredients, sections) {
       html += `<li class="list-unstyled fw-semibold mt-2">${PR.esc(section)}</li>`;
     }
     current = section;
-    html += `<li>${PR.esc(line)}</li>`;
+    if (allowShopAdd) {
+      const lineArg = PR.escAttrJs(String(line || ''));
+      html += `<li class="d-flex align-items-center justify-content-between gap-2 py-1">`
+        + `<span>${PR.esc(line)}</span>`
+        + `<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1 flex-shrink-0" `
+        + `title="Add to shopping list" aria-label="Add ${PR.esc(line)} to shopping list" `
+        + `data-on-click="addPreviewIngredientToShopping(${lineArg}, this)">`
+        + `<i class="bi bi-cart-plus"></i></button></li>`;
+    } else {
+      html += `<li>${PR.esc(line)}</li>`;
+    }
   });
   return html;
 }
 
 let mealiePreview = null;   // {slug} of the saved recipe in the modal
+
+function renderMealiePreviewDetail(d, fallbackName) {
+  const show = (id, on) => document.getElementById(id).classList.toggle('d-none', !on);
+  document.getElementById('pv-name').textContent = d.name || fallbackName || 'Recipe';
+  const img = document.getElementById('pv-image');
+  const imgSrc = safeImageUrl(d.image);
+  img.classList.toggle('d-none', !imgSrc);
+  img.alt = (d.name || fallbackName || 'Recipe') + ' photo';
+  if (imgSrc) { img.src = imgSrc; img.onerror = () => img.classList.add('d-none'); }
+  const nutParts = [
+    d.calories_per_serving != null && `${Number(d.calories_per_serving)} cal`,
+    d.protein_per_serving != null && `${Number(d.protein_per_serving)}g protein`,
+    d.carbs_per_serving != null && `${Number(d.carbs_per_serving)}g carbs`,
+    d.fat_per_serving != null && `${Number(d.fat_per_serving)}g fat`,
+  ].filter(Boolean);
+  const nutLine = nutParts.length ? `Per ${d.serving_size || '1 plate'}: ${nutParts.join(' · ')}` : '';
+  const madeDates = Array.isArray(d.cook_dates) ? d.cook_dates : [];
+  const madeCount = Number(d.cook_count || 0);
+  const madeLine = madeCount > 0
+    ? `Made ${madeCount}×${madeDates.length ? ' (' + madeDates.slice(0, 5).map(fmtCookDate).join(', ') + ')' : ''}`
+    : '';
+  document.getElementById('pv-meta').textContent =
+    [d.servings, nutLine,
+     d.prep_time && `Prep ${d.prep_time}`, d.cook_time && `Cook ${d.cook_time}`,
+     d.total_time && `Total ${d.total_time}`, madeLine].filter(Boolean).join(' · ');
+  document.getElementById('pv-description').textContent = d.description || '';
+  document.getElementById('pv-ingredients').innerHTML =
+    ingredientListHtml(d.ingredients, d.ingredient_sections, true);
+  document.getElementById('pv-instructions').innerHTML =
+    (d.instructions || []).map(s => `<li>${PR.esc(s)}</li>`).join('') || '<li class="text-secondary">None listed</li>';
+  document.getElementById('pv-source-link').classList.add('d-none');
+  show('pv-loading', false); show('pv-body', true);
+  document.getElementById('pv-cook').disabled = false;
+}
 
 async function openMealiePreview(slug, name) {
   mealiePreview = {slug};
@@ -252,64 +549,63 @@ async function openMealiePreview(slug, name) {
   document.getElementById('pv-name').textContent = name || 'Recipe';
   // Read-only: already saved, so no Save button.
   document.getElementById('pv-save').classList.add('d-none');
-  // Offer "Parse ingredients" for a saved recipe when AI is set up, so a recipe
-  // imported as plain text can be tidied in place.
+  // Offer "Parse ingredients" for a saved recipe when AI is set up and online.
   const parseBtn = document.getElementById('pv-parse');
-  parseBtn.classList.toggle('d-none', !AI_CONFIGURED);
+  parseBtn.classList.toggle('d-none', !AI_CONFIGURED || recipesOffline);
   parseBtn.disabled = false;
-  parseBtn.className = 'btn btn-outline-primary' + (AI_CONFIGURED ? '' : ' d-none');
+  parseBtn.className = 'btn btn-outline-primary' + ((AI_CONFIGURED && !recipesOffline) ? '' : ' d-none');
   parseBtn.innerHTML = '<i class="bi bi-magic me-1"></i>Parse ingredients';
   const openBtn = document.getElementById('pv-open-mealie');
   // Native library: the recipe lives here, so there is no Mealie to open.
-  openBtn.classList.toggle('d-none', NATIVE_BACKEND || !MEALIE_URL);
+  openBtn.classList.toggle('d-none', NATIVE_BACKEND || !MEALIE_URL || recipesOffline);
   if (!NATIVE_BACKEND && MEALIE_URL) openBtn.href = `${MEALIE_URL}/g/home/r/${slug}`;
-  // Editing in place is a native-store feature; a Mealie recipe is edited in Mealie.
-  document.getElementById('pv-edit').classList.toggle('d-none', !NATIVE_BACKEND);
+  // Editing in place is a native-store feature and requires server connectivity.
+  document.getElementById('pv-edit').classList.toggle('d-none', !NATIVE_BACKEND || recipesOffline);
   const cookBtn = document.getElementById('pv-cook');
   cookBtn.classList.remove('d-none');
   cookBtn.disabled = true;
   cookBtn.innerHTML = '<i class="bi bi-fire me-1"></i>Cook';
   cookBtn.onclick = () => cookFromMealiePreview(cookBtn);
   new bootstrap.Modal(document.getElementById('previewModal')).show();
-  try {
-    const params = new URLSearchParams({slug});
-    const r = await fetch(`mealie/recipes/detail?${params}`);
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
-    document.getElementById('pv-name').textContent = d.name || name || 'Recipe';
-    const img = document.getElementById('pv-image');
-    const imgSrc = safeImageUrl(d.image);
-    img.classList.toggle('d-none', !imgSrc);
-    img.alt = (d.name || name || 'Recipe') + ' photo';
-    if (imgSrc) { img.src = imgSrc; img.onerror = () => img.classList.add('d-none'); }
-    const nutParts = [
-      d.calories_per_serving != null && `${Number(d.calories_per_serving)} cal`,
-      d.protein_per_serving != null && `${Number(d.protein_per_serving)}g protein`,
-      d.carbs_per_serving != null && `${Number(d.carbs_per_serving)}g carbs`,
-      d.fat_per_serving != null && `${Number(d.fat_per_serving)}g fat`,
-    ].filter(Boolean);
-    const nutLine = nutParts.length ? `Per ${d.serving_size || '1 plate'}: ${nutParts.join(' · ')}` : '';
-    const madeDates = Array.isArray(d.cook_dates) ? d.cook_dates : [];
-    const madeCount = Number(d.cook_count || 0);
-    const madeLine = madeCount > 0
-      ? `Made ${madeCount}×${madeDates.length ? ' (' + madeDates.slice(0, 5).map(fmtCookDate).join(', ') + ')' : ''}`
-      : '';
-    document.getElementById('pv-meta').textContent =
-      [d.servings, nutLine,
-       d.prep_time && `Prep ${d.prep_time}`, d.cook_time && `Cook ${d.cook_time}`,
-       d.total_time && `Total ${d.total_time}`, madeLine].filter(Boolean).join(' · ');
-    document.getElementById('pv-description').textContent = d.description || '';
-    document.getElementById('pv-ingredients').innerHTML =
-      ingredientListHtml(d.ingredients, d.ingredient_sections);
-    document.getElementById('pv-instructions').innerHTML =
-      (d.instructions || []).map(s => `<li>${PR.esc(s)}</li>`).join('') || '<li class="text-secondary">None listed</li>';
-    document.getElementById('pv-source-link').classList.add('d-none');
-    show('pv-loading', false); show('pv-body', true);
-    cookBtn.disabled = false;
-  } catch (e) {
+
+  const cached = cachedRecipeDetails[String(slug)];
+  if (recipesOffline) {
+    if (cached) {
+      renderMealiePreviewDetail(cached, name);
+      return;
+    }
     show('pv-loading', false);
     const err = document.getElementById('pv-error');
-    err.textContent = 'Could not load recipe: ' + e.message;
+    err.textContent = 'Offline — this recipe has not been cached on this device yet.';
+    err.classList.remove('d-none');
+    return;
+  }
+
+  try {
+    const params = new URLSearchParams({slug});
+    const r = await fetchRecipeTimeout(`mealie/recipes/detail?${params}`);
+    if (isRecipeNetworkFailure(null, r)) {
+      throw Object.assign(new Error('Server unreachable'), { name: 'TypeError' });
+    }
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+    cacheRecipeDetail(slug, d);
+    renderMealiePreviewDetail(d, name);
+  } catch (e) {
+    if (isRecipeNetworkFailure(e, null)) {
+      setRecipesOffline(true);
+      document.getElementById('pv-edit').classList.add('d-none');
+      parseBtn.classList.add('d-none');
+      if (cached) {
+        renderMealiePreviewDetail(cached, name);
+        return;
+      }
+    }
+    show('pv-loading', false);
+    const err = document.getElementById('pv-error');
+    err.textContent = isRecipeNetworkFailure(e, null)
+      ? 'Offline — this recipe has not been cached on this device yet.'
+      : 'Could not load recipe: ' + e.message;
     err.classList.remove('d-none');
   }
 }
@@ -475,14 +771,38 @@ async function loadRecipes(search = '') {
     el.innerHTML = '<div class="text-secondary small p-2">Select at least one recipe source above.</div>';
     return;
   }
+  const wantFullBundle = Boolean(NATIVE_BACKEND && mine && !external && !String(search || '').trim());
   try {
     const params = new URLSearchParams({per_page: 200, search, mine, external});
-    const r = await fetch(`mealie/recipes?${params}`);
+    if (wantFullBundle) params.set('include_details', '1');
+    const r = await fetchRecipeTimeout(`mealie/recipes?${params}`);
+    if (isRecipeNetworkFailure(null, r)) {
+      throw Object.assign(new Error('Server unreachable'), { name: 'TypeError' });
+    }
     if (!r.ok) throw new Error(await prErrText(r));
-    lastLoadedItems = await r.json();
+    const rows = await r.json();
+    if (wantFullBundle && Array.isArray(rows)) {
+      const detailMap = {};
+      rows.forEach(item => {
+        if (item && item.slug && item.detail) detailMap[item.slug] = item.detail;
+      });
+      cacheRecipeDetailsBatch(detailMap);
+      saveRecipeListCache(rows);
+    } else if (mine && !external && !String(search || '').trim() && Array.isArray(rows)) {
+      saveRecipeListCache(rows);
+    }
+    setRecipesOffline(false);
+    lastLoadedItems = rows;
     lastLoadedSearch = search;
     renderCategoryTabsAndList();
   } catch (e) {
+    if (isRecipeNetworkFailure(e, null) && cachedRecipesList && mine) {
+      setRecipesOffline(true);
+      lastLoadedItems = filterCachedRecipes(search);
+      lastLoadedSearch = search;
+      renderCategoryTabsAndList();
+      return;
+    }
     el.innerHTML = `<div class="alert alert-danger">Could not load recipes: ${PR.esc(e.message)}</div>`;
   }
 }
@@ -1611,6 +1931,17 @@ async function importShared(token, btn) {
     btn.disabled = false;
     btn.innerHTML = orig;
     showToast('Could not import this recipe: ' + e.message, true);
+  }
+}
+
+// Paint cached recipes immediately on load so browsing works instantaneously
+// even when away from home Wi-Fi, then refresh live in the background.
+if (cachedRecipesList && cachedRecipesList.items.length) {
+  lastLoadedItems = cachedRecipesList.items;
+  lastLoadedSearch = '';
+  renderCategoryTabsAndList();
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setRecipesOffline(true);
   }
 }
 

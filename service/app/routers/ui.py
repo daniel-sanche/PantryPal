@@ -941,7 +941,7 @@ async def pending_page(request: Request):
 @router.get("/recipes", response_class=HTMLResponse)
 async def recipes_page(request: Request):
     from ..recipe_categories import configured_recipe_categories, default_recipe_category
-    from ..services import recipe_catalogs, recipe_source
+    from ..services import recipe_catalogs, recipe_source, shopping_source
     backend = recipe_source.active_backend()
     return templates.TemplateResponse(request, "recipes.html", {
         "request": request,
@@ -953,6 +953,7 @@ async def recipes_page(request: Request):
         # Mealie migration while a Mealie is still connected.
         "recipes_backend": backend,
         "recipes_enabled": backend == "native" or settings.mealie_configured(),
+        "shopping_backend": shopping_source.active_backend(),
         "library_name": "Mealie" if backend == "mealie" else "My Recipes",
         "recipe_categories": configured_recipe_categories(),
         "recipe_default_category": default_recipe_category(),
