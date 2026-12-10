@@ -958,6 +958,16 @@
         }).join('');
         reasonRowHtml = '<div class="scan-recent-reason-row" role="group" aria-label="Removal reason">' + pills + '</div>';
       }
+      var shoppingSimHtml = '';
+      if (currentMode === 'shopping' && entry.shoppingItemId) {
+        shoppingSimHtml = shoppingSimilarHtml(
+          entry.shoppingItemId,
+          entry.shoppingListId || '',
+          entry.similarProducts || [],
+          entry.rawName || '',
+          !!entry.busy
+        );
+      }
       var leftCls = entry.undone ? 'scan-recent-undone' : '';
       return '<li class="list-group-item bg-transparent">'
         + '<div class="d-flex align-items-center justify-content-between gap-2">'
@@ -968,6 +978,7 @@
         + '</span>'
         + '</div>'
         + reasonRowHtml
+        + shoppingSimHtml
         + '</li>';
     }).join('');
     updateShellSpacing();
@@ -1120,8 +1131,7 @@
         );
         break;
       case 'shopping_added':
-        showStatus('Added <strong>' + PR.esc(result.name || code) + '</strong> to shopping list', 'success');
-        addRecent('shopping', 'bi-cart-plus text-primary', '<strong>' + PR.esc(result.name || code) + '</strong>');
+        handleShoppingAdded(code, result);
         break;
       case 'shopping_failed':
         showStatus('Could not add <strong>' + PR.esc(result.name || code) + '</strong>: ' + PR.esc(result.error || ''), 'warning');
@@ -1145,6 +1155,103 @@
         break;
       default:
         handleInventoryScan(result);
+    }
+  }
+
+  function shoppingSimilarHtml(itemId, listId, sims, rawName, busy) {
+    if (!itemId) return '';
+    var hasSims = Array.isArray(sims) && sims.length > 0;
+    var hasRaw = !!(rawName && String(rawName).trim());
+    if (!hasSims && !hasRaw) return '';
+    var disabled = busy ? 'disabled ' : '';
+    var out = '<div class="quick-edit-similar">';
+    if (hasSims) {
+      out += '<span class="quick-edit-similar-label"><i class="bi bi-stars me-1" aria-hidden="true"></i>Use existing:</span>';
+      out += sims.map(function (s) {
+        return '<button type="button" class="btn btn-sm btn-outline-info quick-edit-similar-chip" '
+          + disabled
+          + 'title="Rename shopping item to match existing pantry product" '
+          + 'data-on-click="renameRecentShoppingItem('
+          + PR.escAttrJs(String(itemId)) + ', ' + PR.escAttrJs(s.name) + ', ' + PR.escAttrJs(String(listId || '')) + ')">'
+          + PR.esc(s.name) + '</button>';
+      }).join('');
+    }
+    if (hasRaw) {
+      out += '<button type="button" class="btn btn-sm btn-outline-secondary quick-edit-similar-chip" '
+        + disabled
+        + 'title="Keep original branded name" '
+        + 'data-on-click="renameRecentShoppingItem('
+        + PR.escAttrJs(String(itemId)) + ', ' + PR.escAttrJs(rawName) + ', ' + PR.escAttrJs(String(listId || '')) + ')">'
+        + 'Keep &ldquo;' + PR.esc(rawName) + '&rdquo;</button>';
+    }
+    out += '</div>';
+    return out;
+  }
+
+  function handleShoppingAdded(code, result) {
+    var addedName = result.name || code;
+    var itemId = result.item_id != null ? String(result.item_id) : '';
+    var listId = result.list_id != null ? String(result.list_id) : '';
+    var sims = Array.isArray(result.similar_products) ? result.similar_products : [];
+    var rawName = result.raw_name ? String(result.raw_name) : '';
+
+    var msgHtml = 'Added <strong>' + PR.esc(addedName) + '</strong> to shopping list';
+    if (rawName && rawName.toLowerCase() !== String(addedName).toLowerCase()) {
+      msgHtml += ' <span class="small opacity-75">(brand stripped)</span>';
+    }
+    if (itemId && (sims.length || rawName)) {
+      msgHtml += shoppingSimilarHtml(itemId, listId, sims, rawName, false);
+    }
+    showStatus(msgHtml, 'success');
+    addRecent('shopping', 'bi-cart-plus text-primary', '<strong>' + PR.esc(addedName) + '</strong>', {
+      shoppingItemId: itemId,
+      shoppingListId: listId,
+      name: addedName,
+      rawName: rawName,
+      similarProducts: sims,
+    });
+  }
+
+  async function renameRecentShoppingItem(itemId, newName, listId) {
+    itemId = String(itemId || '').trim();
+    newName = String(newName || '').trim();
+    listId = String(listId || '').trim();
+    if (!itemId || !newName) return;
+
+    var list = recentByMode.shopping || [];
+    var entry = list.find(function (e) { return e.shoppingItemId === itemId; });
+    if (entry) {
+      if (entry.busy) return;
+      entry.busy = true;
+      renderRecentActivity();
+    }
+    try {
+      var payload = { id: itemId, note: newName, rename: true };
+      if (listId) payload.shoppingListId = listId;
+      var r = await fetch('mealie/shopping/items/' + encodeURIComponent(itemId), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok) {
+        var err = await r.json().catch(function () { return {}; });
+        throw new Error(err.detail || r.statusText);
+      }
+      if (entry) {
+        entry.name = newName;
+        entry.text = '<strong>' + PR.esc(newName) + '</strong>';
+        entry.similarProducts = [];
+        entry.rawName = '';
+        entry.busy = false;
+      }
+      renderRecentActivity();
+      showStatus('Renamed shopping item to <strong>' + PR.esc(newName) + '</strong>', 'success');
+    } catch (e) {
+      if (entry) {
+        entry.busy = false;
+        renderRecentActivity();
+      }
+      showStatus('Could not rename shopping item: ' + PR.esc(String(e.message || e)), 'warning');
     }
   }
 
@@ -1630,6 +1737,7 @@
   window.selectScanMode = selectScanMode;
   window.changeRecentRemoveReason = changeRecentRemoveReason;
   window.undoRemoveTransaction = undoRemoveTransaction;
+  window.renameRecentShoppingItem = renameRecentShoppingItem;
   window.onScanInput = onScanInput;
   window.submitScanInput = submitScanInput;
   window.triggerScanCamera = triggerScanCamera;

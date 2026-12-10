@@ -23,6 +23,30 @@ NAME_GROCY = "grocy"
 NAME_MEALIE = "mealie"
 
 
+class QuickAddResult(str):
+    """List name returned by ``quick_add`` plus optional created item metadata.
+
+    Subclasses ``str`` so every existing caller and test that expects a plain
+    list-name string keeps working unchanged, while callers like the Scan page
+    can read ``.item_id`` / ``.list_id`` to offer one-tap post-scan renames.
+    """
+
+    item_id: str | None
+    list_id: str | None
+
+    def __new__(
+        cls,
+        list_name: str,
+        *,
+        item_id: str | int | None = None,
+        list_id: str | int | None = None,
+    ):
+        obj = super().__new__(cls, list_name)
+        obj.item_id = str(item_id) if item_id is not None and str(item_id).strip() else None
+        obj.list_id = str(list_id) if list_id is not None and str(list_id).strip() else None
+        return obj
+
+
 def stocked_item_covers(item_name: str, row_text: str) -> bool:
     """True when stocking ``item_name`` should tick the list row ``row_text``.
 
@@ -58,10 +82,14 @@ class GrocyShoppingBackend(ShoppingBackend):
         from ..services.grocy import GrocyClient
         g = GrocyClient()
         lid = await g.ensure_shopping_list()
-        await shopping_source.grocy_add_item(str(lid), item, quantity)
+        res = await shopping_source.grocy_add_item(str(lid), item, quantity)
         lists = await g.get_shopping_lists()
         name = next((l.get("name") for l in lists if int(l["id"]) == lid), None)
-        return name or "Shopping list"
+        return QuickAddResult(
+            name or "Shopping list",
+            item_id=res.get("id") if isinstance(res, dict) else None,
+            list_id=str(lid),
+        )
 
     async def autocheck(self, item_name: str) -> None:
         from ..services.recipe_match import _tokens
@@ -98,8 +126,12 @@ class MealieShoppingBackend(ShoppingBackend):
         lists = await m.get_shopping_lists()
         if not lists:
             raise ValueError("There is no shopping list yet.")
-        await m.add_shopping_item(lists[0]["id"], item, quantity)
-        return lists[0].get("name") or "Shopping List"
+        res = await m.add_shopping_item(lists[0]["id"], item, quantity)
+        return QuickAddResult(
+            lists[0].get("name") or "Shopping List",
+            item_id=res.get("id") if isinstance(res, dict) else None,
+            list_id=str(lists[0]["id"]),
+        )
 
     async def autocheck(self, item_name: str) -> None:
         from ..services.mealie import MealieClient

@@ -186,6 +186,53 @@ def normalize_tokens(text: str, *, expand_implied: bool = False) -> list[str]:
     return out
 
 
+def simplify_product_name(name: str, brand: str = "") -> str:
+    """Remove an explicit leading/matching brand from ``name`` when safe.
+
+    Open Food Facts display names often prepend the brand (e.g.
+    "Kirkland Signature Organic Whole Milk" with brand "Kirkland Signature").
+    Stripping the brand produces a cleaner shopping-list entry while keeping
+    brand-only titles intact when removal would leave only generic modifiers
+    (e.g. "Philadelphia Original" -> "Original" or "Dr Pepper Zero" -> "Zero").
+    """
+    clean_name = (name or "").strip()
+    clean_brand = (brand or "").strip()
+    if not clean_name or not clean_brand:
+        return clean_name
+
+    low_name = clean_name.lower()
+    if low_name.startswith("unknown (") or low_name.startswith("store barcode ("):
+        return clean_name
+
+    # Build a case-insensitive pattern matching the brand (allowing optional
+    # possessive "'s" / "’s" and flexible whitespace/punctuation between words).
+    brand_words = [re.escape(w) for w in re.split(r"[\s,]+", clean_brand.replace("\u2019", "'")) if w]
+    if not brand_words:
+        return clean_name
+    brand_pat = r"[\s,]+".join(brand_words)
+    pat = re.compile(
+        rf"^\s*{brand_pat}(?:['\u2019]s)?(?:\s*[-–:,]\s*|\s+)(.+?)\s*$",
+        re.IGNORECASE,
+    )
+    m = pat.match(clean_name)
+    if not m:
+        return clean_name
+
+    remainder = m.group(1).strip(" \t-–:,")
+    if not remainder:
+        return clean_name
+
+    # Only accept the stripped name when at least one substantive (non-modifier)
+    # food token survives, so "Philadelphia Original" and "Dr Pepper Zero" stay intact.
+    rem_tokens = normalize_tokens(remainder, expand_implied=False)
+    if not any(t not in _MODIFIER_ONLY for t in rem_tokens):
+        return clean_name
+
+    if remainder[0].islower() and clean_name[0].isupper():
+        remainder = remainder[0].upper() + remainder[1:]
+    return remainder
+
+
 def _contains_subsequence(haystack: list[str], needle: list[str]) -> bool:
     if not needle or len(needle) > len(haystack):
         return False

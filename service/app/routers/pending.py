@@ -27,6 +27,7 @@ from ..services.label_render import prettify_date
 from ..services.product_match import (
     llm_match_existing_products,
     merge_suggestions,
+    simplify_product_name,
     suggest_existing_products,
 )
 from ..services import (barcode_corrections, best_by_provenance, expiry_learning,
@@ -620,14 +621,65 @@ async def scan_barcode(body: ScanRequest, request: Request, db: Session = Depend
             )
     if mode == "shopping":
         name = f"Unknown ({barcode})"
+        raw_name: Optional[str] = None
+        similar: list[dict] = []
+        known = None
         try:
-            item = await lookup_barcode(barcode, db)
-            name = item.name
-        except (BarcodeNotFound, BarcodeServiceError):
-            pass
+            known = await grocy_barcode_item(barcode, db)
+        except Exception:  # noqa: BLE001 - fall back to Open Food Facts
+            known = None
+        if known is not None:
+            name = known[0].name
+        else:
+            try:
+                item = await lookup_barcode(barcode, db)
+                orig_name = item.name
+                brand = item.brand or ""
+                hints = item.lookup_hints or ""
+                grocy_products: list[dict] = []
+                try:
+                    grocy_products = await GrocyClient().get_products()
+                except Exception:  # noqa: BLE001
+                    grocy_products = []
+
+                similar = suggest_existing_products(
+                    orig_name, grocy_products, brand=brand, extra_text=hints, limit=3,
+                )
+                if not similar and settings.ai_configured() and grocy_products:
+                    similar = await llm_match_existing_products(
+                        orig_name, grocy_products, brand=brand, extra_text=hints, limit=2,
+                    )
+
+                simplified = simplify_product_name(orig_name, brand=brand)
+                name = simplified
+                if simplified.lower() != orig_name.lower():
+                    raw_name = orig_name
+
+                # If stripping the brand produced an exact Grocy product name,
+                # adopt its canonical casing and drop redundant suggestions.
+                low_name = name.lower()
+                for p in grocy_products:
+                    pname = str(p.get("name") or "").strip()
+                    if pname and pname.lower() == low_name:
+                        name = pname
+                        similar = [s for s in similar if (s.get("name") or "").lower() != low_name]
+                        break
+            except (BarcodeNotFound, BarcodeServiceError):
+                pass
         try:
-            await shopping_source.quick_add(name)
-            return {"status": "shopping_added", "name": name, "mode": mode}
+            added = await shopping_source.quick_add(name)
+            resp: dict = {"status": "shopping_added", "name": name, "mode": mode}
+            item_id = getattr(added, "item_id", None)
+            list_id = getattr(added, "list_id", None)
+            if item_id:
+                resp["item_id"] = item_id
+            if list_id:
+                resp["list_id"] = list_id
+            if similar:
+                resp["similar_products"] = similar
+            if raw_name and raw_name.lower() != name.lower():
+                resp["raw_name"] = raw_name
+            return resp
         except Exception as e:  # noqa: BLE001
             return JSONResponse(
                 {"status": "shopping_failed", "name": name, "mode": mode, "error": str(e)},
@@ -1149,7 +1201,36 @@ async def suggest_scan_products(
 
     starts.sort(key=lambda r: r["name"].lower())
     contains.sort(key=lambda r: r["name"].lower())
-    return {"items": (starts + contains)[:limit]}
+    results = starts + contains
+    # Also surface synonym/brand-stripped existing-product matches (e.g. typing
+    # "mayo" -> "Mayonnaise", "kirkland milk" -> "Whole Milk") when direct
+    # substring hits leave room in the dropdown.
+    if len(results) < limit and products:
+        by_id = {_int_id(p.get("id")): p for p in products if _int_id(p.get("id")) is not None}
+        for hit in suggest_existing_products(query, products, limit=limit):
+            hname = str(hit.get("name") or "").strip()
+            hlow = hname.lower()
+            if not hname or hlow in seen_names:
+                continue
+            pid = _int_id(hit.get("product_id"))
+            amt = stock_amounts.get(pid, 0.0) if pid is not None else 0.0
+            in_stock = amt > 1e-6
+            if norm_mode == "consume" and not in_stock:
+                continue
+            seen_names.add(hlow)
+            p_raw = by_id.get(pid) or {}
+            qu_id = _int_id(p_raw.get("qu_id_stock"))
+            results.append({
+                "product_id": pid,
+                "name": hname,
+                "amount": amt,
+                "unit": units_sing.get(qu_id, "") if qu_id else "",
+                "unit_plural": units_plur.get(qu_id, "") if qu_id else "",
+                "in_stock": in_stock,
+            })
+            if len(results) >= limit:
+                break
+    return {"items": results[:limit]}
 
 
 @router.post("/manual")
@@ -1198,9 +1279,24 @@ async def manual_scan_action(
         return {"mode": mode, **result}
 
     if mode == "shopping":
+        similar: list[dict] = []
         try:
-            await shopping_source.quick_add(name, qty)
-            return {"status": "shopping_added", "name": name, "mode": mode}
+            grocy_products = await grocy.get_products()
+            similar = suggest_existing_products(name, grocy_products, limit=3)
+        except Exception:  # noqa: BLE001
+            similar = []
+        try:
+            added = await shopping_source.quick_add(name, qty)
+            resp: dict = {"status": "shopping_added", "name": name, "mode": mode}
+            item_id = getattr(added, "item_id", None)
+            list_id = getattr(added, "list_id", None)
+            if item_id:
+                resp["item_id"] = item_id
+            if list_id:
+                resp["list_id"] = list_id
+            if similar:
+                resp["similar_products"] = similar
+            return resp
         except Exception as e:  # noqa: BLE001
             return JSONResponse(
                 {"status": "shopping_failed", "name": name, "mode": mode,

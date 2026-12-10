@@ -329,3 +329,151 @@ def test_per_item_expiry_saved_on_commit_and_reused_on_rename(monkeypatch, tmp_p
     finally:
         app.dependency_overrides.pop(get_db, None)
         os.chdir(cwd)
+
+
+def test_simplify_product_name():
+    from app.services.product_match import simplify_product_name
+
+    assert simplify_product_name("Kirkland Signature Organic Whole Milk", "Kirkland Signature") == "Organic Whole Milk"
+    assert simplify_product_name("Hellmann's Real Mayonnaise", "Hellmann's") == "Real Mayonnaise"
+    assert simplify_product_name("Heinz - Tomato Ketchup", "Heinz") == "Tomato Ketchup"
+    # Guard: never strip when only generic modifiers remain.
+    assert simplify_product_name("Philadelphia Original", "Philadelphia") == "Philadelphia Original"
+    assert simplify_product_name("Dr Pepper Zero", "Dr Pepper") == "Dr Pepper Zero"
+    assert simplify_product_name("Whole Milk", "") == "Whole Milk"
+
+
+def test_shopping_scan_manual_and_suggest_matching(monkeypatch, tmp_path):
+    """Shopping mode on /ui/scan uses Grocy barcode lookup, brand stripping,
+    existing-product matching chips, and synonym autocomplete."""
+    import os
+    from unittest.mock import AsyncMock, patch
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.config import settings
+    from app.database import Base, get_db
+    from app.integrations.shopping import QuickAddResult
+    from app.main import app
+    from app.models.food import FoodItem
+    from app.routers import pending as pending_router
+    from app.services import grocy as grocy_mod
+
+    cwd = os.getcwd()
+    os.chdir(SERVICE)
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine)
+
+    def _override_db():
+        db = SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(settings, "auth_password", "", raising=False)
+    monkeypatch.setattr(settings, "auth_required", False, raising=False)
+    monkeypatch.setattr(settings, "grocy_base_url", "http://g", raising=False)
+    monkeypatch.setattr(settings, "grocy_api_key", "k", raising=False)
+    monkeypatch.setattr(settings, "shopping_backend", "grocy", raising=False)
+
+    catalog = [
+        {"id": 1, "name": "Whole Milk"},
+        {"id": 2, "name": "Mayonnaise"},
+        {"id": 3, "name": "Cream Cheese"},
+        {"id": 4, "name": "Ketchup"},
+    ]
+
+    added_calls: list[tuple[str, float]] = []
+
+    async def fake_quick_add(item: str, quantity: float = 1.0):
+        added_calls.append((item, quantity))
+        return QuickAddResult("Groceries", item_id=str(100 + len(added_calls)), list_id="1")
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        client = TestClient(app)
+        with patch.object(type(settings), "is_configured", lambda self: True), \
+             patch.object(pending_router.scanner_mode, "get_mode", return_value="shopping"), \
+             patch.object(grocy_mod.GrocyClient, "get_products", AsyncMock(return_value=catalog)), \
+             patch.object(grocy_mod.GrocyClient, "get_stock", AsyncMock(return_value=[])), \
+             patch.object(grocy_mod.GrocyClient, "_cached_list", AsyncMock(return_value=[])), \
+             patch.object(pending_router.shopping_source, "quick_add", fake_quick_add):
+
+            # 1. Known Grocy barcode wins immediately without hitting Open Food Facts.
+            known_item = (FoodItem(name="Whole Milk"), {"product_id": 1, "amount": 1.0})
+            with patch.object(pending_router, "grocy_barcode_item", AsyncMock(return_value=known_item)), \
+                 patch.object(pending_router, "lookup_barcode", AsyncMock(side_effect=AssertionError("should not call OFF"))):
+                r_known = client.post("/pending/scan", json={"barcode": "0096619123456", "mode": "shopping"})
+            assert r_known.status_code == 200
+            body = r_known.json()
+            assert body["status"] == "shopping_added"
+            assert body["name"] == "Whole Milk"
+            assert body["item_id"] == "101"
+            assert "similar_products" not in body
+
+            # 2. Unlinked branded OFF barcode strips brand & returns existing-product match.
+            off_milk = FoodItem(
+                name="Kirkland Signature Organic Whole Milk",
+                brand="Kirkland Signature",
+                lookup_hints="Whole milk",
+            )
+            with patch.object(pending_router, "grocy_barcode_item", AsyncMock(return_value=None)), \
+                 patch.object(pending_router, "lookup_barcode", AsyncMock(return_value=off_milk)):
+                r_brand = client.post("/pending/scan", json={"barcode": "0096619999999", "mode": "shopping"})
+            assert r_brand.status_code == 200
+            b2 = r_brand.json()
+            assert b2["status"] == "shopping_added"
+            assert b2["name"] == "Organic Whole Milk"
+            assert b2["raw_name"] == "Kirkland Signature Organic Whole Milk"
+            assert b2["item_id"] == "102"
+            assert [s["name"] for s in b2["similar_products"]] == ["Whole Milk"]
+
+            # 3. Brand-only OFF title stays intact (guard) and suggests Cream Cheese via hints.
+            off_philly = FoodItem(
+                name="Philadelphia Original",
+                brand="Philadelphia",
+                lookup_hints="Cream cheese",
+            )
+            with patch.object(pending_router, "grocy_barcode_item", AsyncMock(return_value=None)), \
+                 patch.object(pending_router, "lookup_barcode", AsyncMock(return_value=off_philly)):
+                r_philly = client.post("/pending/scan", json={"barcode": "0021000612239", "mode": "shopping"})
+            assert r_philly.status_code == 200
+            b3 = r_philly.json()
+            assert b3["name"] == "Philadelphia Original"
+            assert "raw_name" not in b3
+            assert [s["name"] for s in b3["similar_products"]] == ["Cream Cheese"]
+
+            # 4. Manual shopping submit returns item_id + existing-product match chips.
+            r_man = client.post("/pending/manual", json={"name": "Heinz Tomato Ketchup", "mode": "shopping"})
+            assert r_man.status_code == 200
+            b4 = r_man.json()
+            assert b4["status"] == "shopping_added"
+            assert b4["name"] == "Heinz Tomato Ketchup"
+            assert b4["item_id"] == "104"
+            assert [s["name"] for s in b4["similar_products"]] == ["Ketchup"]
+
+            # 5. Shopping autocomplete surfaces synonym & brand-stripped hits.
+            r_s1 = client.get("/pending/products/suggest", params={"q": "mayo", "mode": "shopping"})
+            assert r_s1.status_code == 200
+            assert "Mayonnaise" in [it["name"] for it in r_s1.json()["items"]]
+
+            r_s2 = client.get("/pending/products/suggest", params={"q": "kirkland whole milk", "mode": "shopping"})
+            assert r_s2.status_code == 200
+            assert "Whole Milk" in [it["name"] for it in r_s2.json()["items"]]
+
+            r_s3 = client.get("/pending/products/suggest", params={"q": "heinz ketchup", "mode": "shopping"})
+            assert r_s3.status_code == 200
+            assert "Ketchup" in [it["name"] for it in r_s3.json()["items"]]
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        os.chdir(cwd)
