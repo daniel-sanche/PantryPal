@@ -942,6 +942,16 @@
             + 'data-on-click="undoRemoveTransaction(' + PR.escAttrJs(entry.transactionId) + ', this)">'
             + '<i class="bi bi-arrow-counterclockwise me-1"></i>Undo</button>';
         }
+      } else if (currentMode === 'shopping' && entry.shoppingItemId) {
+        if (entry.undone) {
+          rightControl = '<span class="badge text-bg-secondary">Removed</span>';
+        } else {
+          rightControl = '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" '
+            + (entry.busy ? 'disabled ' : '')
+            + 'title="Remove from shopping list" '
+            + 'data-on-click="undoRecentShoppingItem(' + PR.escAttrJs(entry.shoppingItemId) + ', this)">'
+            + '<i class="bi bi-arrow-counterclockwise me-1"></i>Undo</button>';
+        }
       }
       var reasonRowHtml = '';
       if (currentMode === 'consume' && !entry.undone && entry.transactionId && entry.productId != null) {
@@ -959,7 +969,7 @@
         reasonRowHtml = '<div class="scan-recent-reason-row" role="group" aria-label="Removal reason">' + pills + '</div>';
       }
       var shoppingSimHtml = '';
-      if (currentMode === 'shopping' && entry.shoppingItemId) {
+      if (currentMode === 'shopping' && !entry.undone && entry.shoppingItemId) {
         shoppingSimHtml = shoppingSimilarHtml(
           entry.shoppingItemId,
           entry.shoppingListId || '',
@@ -1199,6 +1209,11 @@
     if (rawName && rawName.toLowerCase() !== String(addedName).toLowerCase()) {
       msgHtml += ' <span class="small opacity-75">(brand stripped)</span>';
     }
+    if (itemId) {
+      msgHtml += ' <button type="button" class="btn btn-sm btn-outline-light ms-2 py-0 px-2" '
+        + 'data-on-click="undoRecentShoppingItem(' + PR.escAttrJs(itemId) + ', this)">'
+        + '<i class="bi bi-arrow-counterclockwise me-1"></i>Undo</button>';
+    }
     if (itemId && (sims.length || rawName)) {
       msgHtml += shoppingSimilarHtml(itemId, listId, sims, rawName, false);
     }
@@ -1212,6 +1227,46 @@
     });
   }
 
+  async function undoRecentShoppingItem(itemId, btn) {
+    itemId = String(itemId || '').trim();
+    if (!itemId) return;
+
+    var list = recentByMode.shopping || [];
+    var entry = list.find(function (e) { return e.shoppingItemId === itemId; });
+    if (entry && (entry.undone || entry.busy)) return;
+    if (btn) btn.disabled = true;
+    if (entry) {
+      entry.busy = true;
+      renderRecentActivity();
+    }
+    try {
+      var r = await fetch('mealie/shopping/items/' + encodeURIComponent(itemId), {
+        method: 'DELETE',
+      });
+      if (!r.ok) {
+        var err = await r.json().catch(function () { return {}; });
+        throw new Error(err.detail || r.statusText);
+      }
+      var itemName = entry ? (entry.name || '') : '';
+      if (entry) {
+        entry.undone = true;
+        entry.busy = false;
+        entry.similarProducts = [];
+        entry.rawName = '';
+      }
+      renderRecentActivity();
+      showStatus('Removed <strong>' + PR.esc(itemName || 'item') + '</strong> from shopping list.', 'info');
+      showToast('Removed from shopping list' + (itemName ? ': ' + itemName : ''));
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      if (entry) {
+        entry.busy = false;
+        renderRecentActivity();
+      }
+      showStatus('Could not remove shopping item: ' + PR.esc(String(e.message || e)), 'warning');
+    }
+  }
+
   async function renameRecentShoppingItem(itemId, newName, listId) {
     itemId = String(itemId || '').trim();
     newName = String(newName || '').trim();
@@ -1221,7 +1276,7 @@
     var list = recentByMode.shopping || [];
     var entry = list.find(function (e) { return e.shoppingItemId === itemId; });
     if (entry) {
-      if (entry.busy) return;
+      if (entry.undone || entry.busy) return;
       entry.busy = true;
       renderRecentActivity();
     }
@@ -1245,7 +1300,11 @@
         entry.busy = false;
       }
       renderRecentActivity();
-      showStatus('Renamed shopping item to <strong>' + PR.esc(newName) + '</strong>', 'success');
+      var renamedHtml = 'Renamed shopping item to <strong>' + PR.esc(newName) + '</strong>'
+        + ' <button type="button" class="btn btn-sm btn-outline-light ms-2 py-0 px-2" '
+        + 'data-on-click="undoRecentShoppingItem(' + PR.escAttrJs(itemId) + ', this)">'
+        + '<i class="bi bi-arrow-counterclockwise me-1"></i>Undo</button>';
+      showStatus(renamedHtml, 'success');
     } catch (e) {
       if (entry) {
         entry.busy = false;
@@ -1738,6 +1797,7 @@
   window.changeRecentRemoveReason = changeRecentRemoveReason;
   window.undoRemoveTransaction = undoRemoveTransaction;
   window.renameRecentShoppingItem = renameRecentShoppingItem;
+  window.undoRecentShoppingItem = undoRecentShoppingItem;
   window.onScanInput = onScanInput;
   window.submitScanInput = submitScanInput;
   window.triggerScanCamera = triggerScanCamera;
