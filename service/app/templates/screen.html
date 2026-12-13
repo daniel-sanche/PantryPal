@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-quiet-mode="{{ 'true' if quiet_mode else 'false' }}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
@@ -104,6 +104,7 @@
   <div class="sc-toasts" id="sc-toasts"></div>
   <div class="sc-offline" id="sc-offline" hidden>Reconnecting to Pantry Pal.</div>
 
+  <script src="static/js/lib/dom.js?v={{ app_version }}"></script>
   {% if page == 'cook' %}<script src="static/js/cook-mode.js?v={{ app_version }}"></script>{% endif %}
   <script src="static/js/screen/screen.js?v={{ app_version }}"></script>
   {% if status_icons %}

@@ -249,9 +249,19 @@ clearAllBtn.addEventListener("click", async function () {
 });
 
 if (testSoundBtn) {
+  var _testSoundOrigHtml = testSoundBtn.innerHTML;
+  var _testSoundReset = null;
   testSoundBtn.addEventListener("click", function () {
     if (window.PR && window.PR.timerAudio) {
-      window.PR.timerAudio.chime();
+      var played = window.PR.timerAudio.chime();
+      var quietOn = window.PR.timerAudio.isQuiet && window.PR.timerAudio.isQuiet();
+      testSoundBtn.innerHTML = quietOn
+        ? '<i class="bi bi-volume-mute me-1"></i>Quiet mode is on'
+        : (played ? '<i class="bi bi-volume-up-fill me-1"></i>Chime played' : '<i class="bi bi-volume-mute me-1"></i>Tap again');
+      if (_testSoundReset) clearTimeout(_testSoundReset);
+      _testSoundReset = setTimeout(function () {
+        testSoundBtn.innerHTML = _testSoundOrigHtml;
+      }, 1800);
     }
   });
 }

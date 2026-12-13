@@ -160,10 +160,16 @@
     row.appendChild(info);
     var acts = el('div', 'sc-timer-acts');
     if (ringing) {
-      acts.appendChild(button('Dismiss', '', function () { act('POST', 'timers/' + t.id + '/dismiss'); }));
+      acts.appendChild(button('Dismiss', '', function () {
+        if (window.PR && window.PR.timerAudio) window.PR.timerAudio.dismiss(t.id);
+        act('POST', 'timers/' + t.id + '/dismiss');
+      }));
     } else {
       acts.appendChild(button('+1 min', '', function () { act('POST', 'timers/' + t.id + '/extend', { seconds: 60 }); }));
-      acts.appendChild(button('Cancel', 'sc-btn-danger', function () { act('DELETE', 'timers/' + t.id); }));
+      acts.appendChild(button('Cancel', 'sc-btn-danger', function () {
+        if (window.PR && window.PR.timerAudio) window.PR.timerAudio.dismiss(t.id);
+        act('DELETE', 'timers/' + t.id);
+      }));
     }
     row.appendChild(acts);
     return row;
@@ -218,6 +224,11 @@
       if (noteBox) { noteBox.textContent = notes.join(' '); show(noteBox, notes.length > 0); }
       ringingNow = ringing;
       show($('sc-ring'), ringing.length > 0);
+      if (window.PR && window.PR.timerAudio) {
+        var ringIds = [];
+        for (i = 0; i < ringing.length; i++) ringIds.push(String(ringing[i].id));
+        window.PR.timerAudio.syncExpired(ringIds, 'screen');
+      }
     }
     paintTimerButtons();
   }
@@ -291,10 +302,14 @@
     });
   });
   var ringBtn = $('sc-ring-dismiss');
-  if (ringBtn) ringBtn.addEventListener('click', function () { act('POST', 'timers/dismiss', {}); });
+  if (ringBtn) ringBtn.addEventListener('click', function () {
+    if (window.PR && window.PR.timerAudio) window.PR.timerAudio.stop();
+    act('POST', 'timers/dismiss', {});
+  });
   // +1 min: the timer that rang, once more for a minute.
   var moreBtn = $('sc-ring-more');
   if (moreBtn) moreBtn.addEventListener('click', function () {
+    if (window.PR && window.PR.timerAudio) window.PR.timerAudio.stop();
     var rows = ringingNow.slice(0);
     for (var r = 0; r < rows.length; r++) {
       (function (t) {
@@ -308,6 +323,7 @@
   for (var si = 0; si < starts.length; si++) {
     (function (b) {
       b.addEventListener('click', function () {
+        if (window.PR && window.PR.timerAudio) window.PR.timerAudio.unlock();
         var secs = parseInt(b.getAttribute('data-start'), 10);
         act('POST', 'timers', { label: b.textContent + ' timer', seconds: secs, origin: SCREEN });
       });

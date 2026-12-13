@@ -51,31 +51,45 @@ def test_quiet_flag_on_base_pages_and_toggle_on_settings(client, monkeypatch):
 
 
 def test_timer_audio_wired_across_all_surfaces_and_respects_quiet_mode():
-    """PR.timerAudio unlocks on gesture, chimes on expiry, deduplicates across
-    surfaces, stops on dismiss, and stays silent in Quiet mode."""
+    """PR.timerAudio unlocks on gesture, routes via iPad-safe HTML <audio> blob
+    WAV + audioSession playback mode (with Web Audio fallback including WebKit
+    'interrupted' state), deduplicates across surfaces, stops on dismiss, and
+    stays silent in Quiet mode."""
     import json
     import subprocess
 
     static_js = SERVICE / "app" / "static" / "js"
-    for rel in ("timers-page.js", "timer-chips.js", "timer-bar.js", "pages/current-recipe.js"):
+    for rel in (
+        "timers-page.js",
+        "timer-chips.js",
+        "timer-bar.js",
+        "pages/current-recipe.js",
+        "screen/screen.js",
+    ):
         src = (static_js / rel).read_text(encoding="utf-8")
         assert "timerAudio" in src, f"{rel} does not wire PR.timerAudio"
 
     timers_tpl = (SERVICE / "app" / "templates" / "timers.html").read_text(encoding="utf-8")
     assert 'id="timerTestSound"' in timers_tpl
+    screen_tpl = (SERVICE / "app" / "templates" / "screen.html").read_text(encoding="utf-8")
+    assert "static/js/lib/dom.js?v=" in screen_tpl
+    assert "data-quiet-mode=" in screen_tpl
 
     script = r"""
-const path = require('path');
 let quietAttr = 'false';
 let oscStarts = 0;
 let bufferStarts = 0;
 let resumeCalls = 0;
 let ctxCreations = 0;
+let htmlPlays = 0;
+let htmlMutedPlays = 0;
+let htmlAudiblePlays = 0;
+let blobUrls = [];
 
 class FakeAudioContext {
   constructor() {
     ctxCreations++;
-    this.state = 'suspended';
+    this.state = 'interrupted';
     this.currentTime = 1.0;
     this.destination = {};
   }
@@ -108,7 +122,34 @@ class FakeAudioContext {
   }
 }
 
-global.window = { AudioContext: FakeAudioContext };
+class FakeAudio {
+  constructor(url) {
+    this.src = url;
+    this.muted = false;
+    this.volume = 1;
+    this.currentTime = 0;
+  }
+  setAttribute() {}
+  pause() {}
+  play() {
+    htmlPlays++;
+    if (this.muted) htmlMutedPlays++;
+    else htmlAudiblePlays++;
+    return Promise.resolve();
+  }
+}
+
+global.URL = {
+  createObjectURL(blob) {
+    blobUrls.push(blob.type);
+    return 'blob:fake-chime-wav';
+  },
+};
+Object.defineProperty(global, 'navigator', {
+  value: { audioSession: { type: 'auto' } },
+  configurable: true,
+});
+global.window = { AudioContext: FakeAudioContext, Audio: FakeAudio };
 global.document = {
   documentElement: {
     getAttribute(k) { return k === 'data-quiet-mode' ? quietAttr : null; },
@@ -119,28 +160,35 @@ global.document = {
 
 const PR = require(process.argv[1]);
 PR.timerAudio.unlock();
-const afterUnlock = { ctxCreations, resumeCalls, bufferStarts };
+const afterUnlock = {
+  sessionType: navigator.audioSession.type,
+  blobUrls: blobUrls.slice(),
+  htmlMutedPlays,
+  htmlAudiblePlays,
+  resumeCalls,
+  bufferStarts,
+};
 
-// First expiry rings immediately (3 notes) and reuses the single unlocked context.
+// First expiry plays audible HTML <audio> WAV chime on iPad media channel.
 PR.timerAudio.syncExpired(['t1'], 'page');
-const afterExpire = { ctxCreations, oscStarts };
+const afterExpire = { htmlAudiblePlays };
 
 // Another surface reporting empty does not silence 'page'.
 PR.timerAudio.syncExpired([], 'bar');
 PR.timerAudio.dismiss('t1');
 
 // Stale poll for dismissed 't1' must not re-ring.
-const beforeStale = oscStarts;
+const beforeStale = htmlAudiblePlays;
 PR.timerAudio.syncExpired(['t1'], 'chips');
-const afterStale = oscStarts;
+const afterStale = htmlAudiblePlays;
 
-// Quiet mode suppresses automatic expiry chimes, but explicit chime() (Test sound) still works.
+// Quiet mode suppresses automatic expiry chimes, but explicit chime() (Test sound) still plays.
 quietAttr = 'true';
-const beforeQuiet = oscStarts;
-PR.timerAudio.syncExpired(['t2'], 'page');
-const afterQuietExpire = oscStarts;
+const beforeQuiet = htmlAudiblePlays;
+PR.timerAudio.syncExpired(['t2'], 'screen');
+const afterQuietExpire = htmlAudiblePlays;
 PR.timerAudio.chime();
-const afterManualTest = oscStarts;
+const afterManualTest = htmlAudiblePlays;
 PR.timerAudio.stop();
 
 console.log(JSON.stringify({
@@ -154,8 +202,15 @@ console.log(JSON.stringify({
         check=True, capture_output=True, text=True, timeout=10,
     )
     out = json.loads(res.stdout)
-    assert out["afterUnlock"] == {"ctxCreations": 1, "resumeCalls": 1, "bufferStarts": 1}
-    assert out["afterExpire"] == {"ctxCreations": 1, "oscStarts": 3}
+    assert out["afterUnlock"] == {
+        "sessionType": "playback",
+        "blobUrls": ["audio/wav"],
+        "htmlMutedPlays": 1,
+        "htmlAudiblePlays": 0,
+        "resumeCalls": 1,
+        "bufferStarts": 1,
+    }
+    assert out["afterExpire"] == {"htmlAudiblePlays": 1}
     assert out["afterStale"] == out["beforeStale"]
     assert out["afterQuietExpire"] == out["beforeQuiet"]
-    assert out["afterManualTest"] == out["beforeQuiet"] + 3
+    assert out["afterManualTest"] == out["beforeQuiet"] + 1

@@ -535,14 +535,25 @@
 
   // Shared kitchen-timer audio engine.
   //
-  // Browsers suspend any AudioContext constructed outside a user gesture, so
-  // creating a fresh AudioContext inside a timer poll/tick produces silence.
-  // Keeping one shared AudioContext unlocked on the first user interaction
-  // and coordinating repeating chime bursts across all timer views (Timers
-  // page, floating chips, kiosk bar, On the Line) ensures finished timers
-  // always ring audibly until dismissed (unless Quiet mode is enabled).
+  // Two iOS/iPadOS Safari traps make naive Web Audio timers silent:
+  //   1. Any AudioContext created outside a user gesture starts suspended (and
+  //      transitions to 'interrupted' after screen sleep/app switch).
+  //   2. On iPadOS/iOS, Web Audio routes to the "ambient/ringer" channel, which
+  //      is muted whenever the iPad's Silent Mode bell switch is on — even at
+  //      100% volume! HTML <audio> (playing a CSP-safe blob: WAV) routes to the
+  //      media playback channel and ignores Silent Mode, and navigator.audioSession
+  //      ('playback' on iPadOS 17+) moves Web Audio there too.
+  //
+  // We synthesize a crisp 3-tone PCM WAV into a blob: URL once, unlock a single
+  // HTMLAudioElement + AudioContext on touchend/click/keydown, and coordinate
+  // repeating chimes across every timer view (Timers, floating chips, kiosk bar,
+  // On the Line, and /screen) until dismissed (respecting Quiet mode).
   var timerAudio = (function () {
     var ctx = null;
+    var audioEl = null;
+    var wavUrl = null;
+    var htmlUnlocked = false;
+    var playSeq = 0;
     var bySource = {};         // source -> { id: 1 }
     var activeIds = {};        // id -> first-seen-expired timestamp (ms)
     var dismissedIds = {};     // id -> dismissed timestamp (ms), prevents re-ringing from stale polls
@@ -559,6 +570,105 @@
           document.documentElement &&
           document.documentElement.getAttribute('data-quiet-mode') === 'true';
       } catch (e) { return false; }
+    }
+
+    function setPlaybackSession() {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.audioSession &&
+            navigator.audioSession.type !== 'playback') {
+          navigator.audioSession.type = 'playback';
+        }
+      } catch (e) { /* unsupported browser */ }
+    }
+
+    function buildChimeWavBlobUrl() {
+      if (wavUrl) return wavUrl;
+      if (typeof Uint8Array === 'undefined' || typeof Blob === 'undefined' ||
+          typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        return null;
+      }
+      try {
+        var sampleRate = 22050;
+        var duration = 0.72;
+        var numSamples = Math.floor(sampleRate * duration);
+        var bytesPerSample = 2;
+        var dataSize = numSamples * bytesPerSample;
+        var bytes = new Uint8Array(44 + dataSize);
+
+        function writeStr(off, s) {
+          for (var i = 0; i < s.length; i++) bytes[off + i] = s.charCodeAt(i);
+        }
+        function writeU32(off, v) {
+          bytes[off] = v & 0xff;
+          bytes[off + 1] = (v >>> 8) & 0xff;
+          bytes[off + 2] = (v >>> 16) & 0xff;
+          bytes[off + 3] = (v >>> 24) & 0xff;
+        }
+        function writeU16(off, v) {
+          bytes[off] = v & 0xff;
+          bytes[off + 1] = (v >>> 8) & 0xff;
+        }
+
+        writeStr(0, 'RIFF');
+        writeU32(4, 36 + dataSize);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        writeU32(16, 16);
+        writeU16(20, 1);
+        writeU16(22, 1);
+        writeU32(24, sampleRate);
+        writeU32(28, sampleRate * bytesPerSample);
+        writeU16(32, bytesPerSample);
+        writeU16(34, 16);
+        writeStr(36, 'data');
+        writeU32(40, dataSize);
+
+        // Three crisp ascending chimes (A5 -> D6 -> E6) with a bright 2nd
+        // harmonic so small iPad/tablet speakers project clearly.
+        var freqs = [880, 1174.66, 1318.51];
+        var noteStep = 0.22;
+        var noteDur = 0.20;
+        var twoPi = Math.PI * 2;
+        for (var n = 0; n < numSamples; n++) {
+          var t = n / sampleRate;
+          var sample = 0;
+          for (var k = 0; k < freqs.length; k++) {
+            var dt = t - k * noteStep;
+            if (dt >= 0 && dt < noteDur) {
+              var env = dt < 0.012 ? (dt / 0.012) : Math.exp(-9 * (dt - 0.012));
+              var f = freqs[k];
+              sample += env * (0.72 * Math.sin(twoPi * f * dt) + 0.28 * Math.sin(twoPi * f * 2 * dt));
+            }
+          }
+          if (sample > 1) sample = 1;
+          else if (sample < -1) sample = -1;
+          var s16 = sample < 0 ? Math.round(sample * 32768) : Math.round(sample * 32767);
+          var off = 44 + n * 2;
+          bytes[off] = s16 & 0xff;
+          bytes[off + 1] = (s16 >>> 8) & 0xff;
+        }
+        wavUrl = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+        return wavUrl;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function getAudioEl() {
+      if (audioEl) return audioEl;
+      if (typeof window === 'undefined' || typeof window.Audio !== 'function') return null;
+      var url = buildChimeWavBlobUrl();
+      if (!url) return null;
+      try {
+        var el = new window.Audio(url);
+        el.preload = 'auto';
+        try { el.playsInline = true; } catch (e) { }
+        try { el.setAttribute('playsinline', ''); } catch (e) { }
+        audioEl = el;
+        return audioEl;
+      } catch (e) {
+        return null;
+      }
     }
 
     function getCtx() {
@@ -580,9 +690,7 @@
       return false;
     }
 
-    function scheduleNotes(c) {
-      // Three crisp ascending chimes (A5 -> D6 -> E6) loud enough to hear
-      // across a kitchen without clipping.
+    function scheduleWebAudioNotes(c) {
       var freqs = [880, 1174.66, 1318.51];
       var base = c.currentTime + 0.01;
       for (var i = 0; i < freqs.length; i++) {
@@ -606,37 +714,105 @@
       lastChimeAt = Date.now();
     }
 
-    function playBurst(force) {
-      if (!force && isQuiet()) return false;
+    function playWebAudio() {
       var c = getCtx();
       if (!c) return false;
       try {
-        if (c.state === 'suspended' && typeof c.resume === 'function') {
+        if (c.state !== 'running' && typeof c.resume === 'function') {
           pendingRing = true;
           var p = c.resume();
           if (p && typeof p.then === 'function') {
             p.then(function () {
               if (c.state === 'running') {
                 pendingRing = false;
-                scheduleNotes(c);
+                scheduleWebAudioNotes(c);
               }
             }).catch(function () { });
           }
           return false;
         }
         pendingRing = false;
-        scheduleNotes(c);
+        scheduleWebAudioNotes(c);
         return true;
       } catch (e) {
         return false;
       }
     }
 
+    function playBurst(force) {
+      if (!force && isQuiet()) return false;
+      setPlaybackSession();
+      playSeq += 1;
+
+      // Primary path: HTMLAudioElement with blob: WAV — routes to iPad/iOS
+      // media playback channel so timers ring even when Silent Mode is on.
+      var el = getAudioEl();
+      if (el && typeof el.play === 'function') {
+        try {
+          el.muted = false;
+          el.volume = 1.0;
+          try { el.currentTime = 0; } catch (e) { }
+          var p = el.play();
+          lastChimeAt = Date.now();
+          if (p && typeof p.then === 'function') {
+            p.then(function () {
+              htmlUnlocked = true;
+              pendingRing = false;
+            }).catch(function () {
+              // Blocked before first gesture or unsupported: try Web Audio.
+              if (!playWebAudio()) pendingRing = true;
+            });
+          } else {
+            htmlUnlocked = true;
+            pendingRing = false;
+          }
+          return true;
+        } catch (e) { /* fall through to Web Audio */ }
+      }
+      return playWebAudio();
+    }
+
     function unlock() {
+      setPlaybackSession();
+      // Unlock HTMLAudioElement with a silent play-then-pause inside the user
+      // gesture, guarded by playSeq so an explicit chime() is never cut off.
+      var el = getAudioEl();
+      if (el && !htmlUnlocked && typeof el.play === 'function') {
+        var seq = playSeq;
+        try {
+          el.muted = true;
+          var hp = el.play();
+          if (hp && typeof hp.then === 'function') {
+            hp.then(function () {
+              htmlUnlocked = true;
+              if (playSeq === seq) {
+                try { el.pause(); el.currentTime = 0; el.muted = false; } catch (e) { }
+                if (pendingRing && hasActive()) {
+                  pendingRing = false;
+                  playBurst(false);
+                }
+              }
+            }).catch(function () {
+              if (playSeq === seq) {
+                try { el.muted = false; } catch (e) { }
+              }
+            });
+          } else {
+            htmlUnlocked = true;
+            if (playSeq === seq) {
+              try { el.pause(); el.currentTime = 0; el.muted = false; } catch (e) { }
+            }
+          }
+        } catch (e) {
+          try { el.muted = false; } catch (e2) { }
+        }
+      }
+
+      // Also unlock Web Audio (resuming both 'suspended' and WebKit 'interrupted').
       var c = getCtx();
       if (!c) return null;
       try {
-        if (c.state === 'suspended' && typeof c.resume === 'function') {
+        if (c.state !== 'running' && typeof c.resume === 'function') {
           var p = c.resume();
           if (p && typeof p.then === 'function') {
             p.then(function () {
@@ -647,8 +823,6 @@
             }).catch(function () { });
           }
         }
-        // iOS Safari / WebKit unlock: trigger a silent 1-sample buffer inside
-        // the user gesture so subsequent timer callbacks can emit audio.
         if (typeof c.createBuffer === 'function' && typeof c.createBufferSource === 'function') {
           var buf = c.createBuffer(1, 1, 22050);
           var src = c.createBufferSource();
@@ -683,7 +857,6 @@
 
     function reconcile() {
       var now = Date.now();
-      // Expire old dismiss tombstones so a reused timer id can ring later.
       Object.keys(dismissedIds).forEach(function (k) {
         if (now - dismissedIds[k] > DISMISS_HOLD_MS) delete dismissedIds[k];
       });
@@ -748,27 +921,38 @@
       stopLoop();
     }
 
+    // Keep lightweight gesture listeners on iPad-trusted activation events
+    // (touchend, click, keydown). Do not unlock when clicking #timerTestSound
+    // because that button immediately invokes chime() directly.
     if (typeof document !== 'undefined' && document.addEventListener) {
-      var onGesture = function () {
-        var c = unlock();
-        if (c && c.state === 'running') {
-          if (pendingRing && hasActive()) {
-            pendingRing = false;
-            playBurst(false);
-          }
-          ['pointerdown', 'touchstart', 'click', 'keydown'].forEach(function (ev) {
-            document.removeEventListener(ev, onGesture, true);
-          });
+      var onGesture = function (ev) {
+        if (ev && ev.target && ev.target.closest && ev.target.closest('#timerTestSound')) {
+          return;
+        }
+        var needsHtml = !htmlUnlocked;
+        var needsCtx = !ctx || ctx.state !== 'running';
+        if (needsHtml || needsCtx || pendingRing) {
+          unlock();
         }
       };
-      ['pointerdown', 'touchstart', 'click', 'keydown'].forEach(function (ev) {
+      ['touchend', 'click', 'keydown'].forEach(function (ev) {
         document.addEventListener(ev, onGesture, true);
       });
     }
 
     return {
       unlock: unlock,
-      chime: function () { unlock(); return playBurst(true); },
+      chime: function () {
+        setPlaybackSession();
+        // Play directly on the gesture without muted-unlock pause racing it.
+        var ok = playBurst(true);
+        // Also warm up Web Audio in case anything falls back to it later.
+        var c = getCtx();
+        if (c && c.state !== 'running' && typeof c.resume === 'function') {
+          try { c.resume().catch(function () { }); } catch (e) { }
+        }
+        return ok;
+      },
       syncExpired: syncExpired,
       dismiss: dismiss,
       stop: stop,
