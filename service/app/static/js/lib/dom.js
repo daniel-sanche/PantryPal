@@ -533,6 +533,249 @@
     try { trackModalOpeners(document); } catch (e) { /* focus return is a nicety */ }
   }
 
+  // Shared kitchen-timer audio engine.
+  //
+  // Browsers suspend any AudioContext constructed outside a user gesture, so
+  // creating a fresh AudioContext inside a timer poll/tick produces silence.
+  // Keeping one shared AudioContext unlocked on the first user interaction
+  // and coordinating repeating chime bursts across all timer views (Timers
+  // page, floating chips, kiosk bar, On the Line) ensures finished timers
+  // always ring audibly until dismissed (unless Quiet mode is enabled).
+  var timerAudio = (function () {
+    var ctx = null;
+    var bySource = {};         // source -> { id: 1 }
+    var activeIds = {};        // id -> first-seen-expired timestamp (ms)
+    var dismissedIds = {};     // id -> dismissed timestamp (ms), prevents re-ringing from stale polls
+    var repeatHandle = null;
+    var lastChimeAt = 0;
+    var REPEAT_MS = 4000;      // repeat 3-tone chime every 4s until dismissed
+    var MAX_RING_MS = 180000;  // stop repeating after 3 min if unattended
+    var DISMISS_HOLD_MS = 10000;
+    var pendingRing = false;
+
+    function isQuiet() {
+      try {
+        return typeof document !== 'undefined' &&
+          document.documentElement &&
+          document.documentElement.getAttribute('data-quiet-mode') === 'true';
+      } catch (e) { return false; }
+    }
+
+    function getCtx() {
+      var Ctx = (typeof window !== 'undefined') &&
+        (window.AudioContext || window.webkitAudioContext);
+      if (!Ctx) return null;
+      if (!ctx || ctx.state === 'closed') {
+        try { ctx = new Ctx(); } catch (e) { return null; }
+      }
+      return ctx;
+    }
+
+    function hasActive() {
+      var now = Date.now();
+      var keys = Object.keys(activeIds);
+      for (var i = 0; i < keys.length; i++) {
+        if (now - activeIds[keys[i]] < MAX_RING_MS) return true;
+      }
+      return false;
+    }
+
+    function scheduleNotes(c) {
+      // Three crisp ascending chimes (A5 -> D6 -> E6) loud enough to hear
+      // across a kitchen without clipping.
+      var freqs = [880, 1174.66, 1318.51];
+      var base = c.currentTime + 0.01;
+      for (var i = 0; i < freqs.length; i++) {
+        var t0 = base + i * 0.22;
+        var osc = c.createOscillator();
+        var gain = c.createGain();
+        osc.type = 'triangle';
+        if (osc.frequency && typeof osc.frequency.setValueAtTime === 'function') {
+          osc.frequency.setValueAtTime(freqs[i], t0);
+        } else {
+          osc.frequency.value = freqs[i];
+        }
+        osc.connect(gain);
+        gain.connect(c.destination);
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.exponentialRampToValueAtTime(0.5, t0 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.19);
+        osc.start(t0);
+        osc.stop(t0 + 0.2);
+      }
+      lastChimeAt = Date.now();
+    }
+
+    function playBurst(force) {
+      if (!force && isQuiet()) return false;
+      var c = getCtx();
+      if (!c) return false;
+      try {
+        if (c.state === 'suspended' && typeof c.resume === 'function') {
+          pendingRing = true;
+          var p = c.resume();
+          if (p && typeof p.then === 'function') {
+            p.then(function () {
+              if (c.state === 'running') {
+                pendingRing = false;
+                scheduleNotes(c);
+              }
+            }).catch(function () { });
+          }
+          return false;
+        }
+        pendingRing = false;
+        scheduleNotes(c);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function unlock() {
+      var c = getCtx();
+      if (!c) return null;
+      try {
+        if (c.state === 'suspended' && typeof c.resume === 'function') {
+          var p = c.resume();
+          if (p && typeof p.then === 'function') {
+            p.then(function () {
+              if (pendingRing && hasActive()) {
+                pendingRing = false;
+                playBurst(false);
+              }
+            }).catch(function () { });
+          }
+        }
+        // iOS Safari / WebKit unlock: trigger a silent 1-sample buffer inside
+        // the user gesture so subsequent timer callbacks can emit audio.
+        if (typeof c.createBuffer === 'function' && typeof c.createBufferSource === 'function') {
+          var buf = c.createBuffer(1, 1, 22050);
+          var src = c.createBufferSource();
+          src.buffer = buf;
+          src.connect(c.destination);
+          if (typeof src.start === 'function') src.start(0);
+        }
+      } catch (e) { /* ignore unlock errors */ }
+      return c;
+    }
+
+    function stopLoop() {
+      if (repeatHandle !== null) {
+        clearInterval(repeatHandle);
+        repeatHandle = null;
+      }
+      pendingRing = false;
+    }
+
+    function ensureLoop() {
+      if (repeatHandle !== null) return;
+      repeatHandle = setInterval(function () {
+        if (!hasActive() || isQuiet()) {
+          stopLoop();
+          return;
+        }
+        if (Date.now() - lastChimeAt >= REPEAT_MS - 150) {
+          playBurst(false);
+        }
+      }, 1000);
+    }
+
+    function reconcile() {
+      var now = Date.now();
+      // Expire old dismiss tombstones so a reused timer id can ring later.
+      Object.keys(dismissedIds).forEach(function (k) {
+        if (now - dismissedIds[k] > DISMISS_HOLD_MS) delete dismissedIds[k];
+      });
+      var union = {};
+      var sources = Object.keys(bySource);
+      for (var s = 0; s < sources.length; s++) {
+        var map = bySource[sources[s]] || {};
+        var keys = Object.keys(map);
+        for (var i = 0; i < keys.length; i++) {
+          var k = keys[i];
+          if (!dismissedIds[k]) union[k] = 1;
+        }
+      }
+      var hasNew = false;
+      Object.keys(union).forEach(function (k) {
+        if (!(k in activeIds)) {
+          activeIds[k] = now;
+          hasNew = true;
+        }
+      });
+      Object.keys(activeIds).forEach(function (k) {
+        if (!union[k]) delete activeIds[k];
+      });
+      if (!Object.keys(activeIds).length || !hasActive()) {
+        stopLoop();
+        return;
+      }
+      if (hasNew && now - lastChimeAt >= 500) {
+        playBurst(false);
+      }
+      ensureLoop();
+    }
+
+    function syncExpired(ids, source) {
+      var srcKey = String(source || 'default');
+      var map = {};
+      if (Array.isArray(ids)) {
+        for (var i = 0; i < ids.length; i++) {
+          if (ids[i] != null && ids[i] !== '') map[String(ids[i])] = 1;
+        }
+      }
+      bySource[srcKey] = map;
+      reconcile();
+    }
+
+    function dismiss(id) {
+      if (id == null || id === '') return;
+      var k = String(id);
+      dismissedIds[k] = Date.now();
+      delete activeIds[k];
+      Object.keys(bySource).forEach(function (s) {
+        if (bySource[s]) delete bySource[s][k];
+      });
+      if (!Object.keys(activeIds).length || !hasActive()) stopLoop();
+    }
+
+    function stop() {
+      var now = Date.now();
+      Object.keys(activeIds).forEach(function (k) { dismissedIds[k] = now; });
+      activeIds = {};
+      bySource = {};
+      stopLoop();
+    }
+
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      var onGesture = function () {
+        var c = unlock();
+        if (c && c.state === 'running') {
+          if (pendingRing && hasActive()) {
+            pendingRing = false;
+            playBurst(false);
+          }
+          ['pointerdown', 'touchstart', 'click', 'keydown'].forEach(function (ev) {
+            document.removeEventListener(ev, onGesture, true);
+          });
+        }
+      };
+      ['pointerdown', 'touchstart', 'click', 'keydown'].forEach(function (ev) {
+        document.addEventListener(ev, onGesture, true);
+      });
+    }
+
+    return {
+      unlock: unlock,
+      chime: function () { unlock(); return playBurst(true); },
+      syncExpired: syncExpired,
+      dismiss: dismiss,
+      stop: stop,
+      isQuiet: isQuiet
+    };
+  })();
+
   PR.clickById = clickById;
   PR.hideById = hideById;
   PR.setValueById = setValueById;
@@ -546,6 +789,7 @@
   PR.on = on;
   PR.parseAction = parse;
   PR.runAction = runAction;
+  PR.timerAudio = timerAudio;
 
   if (typeof module !== 'undefined' && module.exports) module.exports = PR;
 })();

@@ -205,24 +205,9 @@ function timerRemaining(t) {
 }
 
 function chimeFinished() {
-  if (document.documentElement.getAttribute('data-quiet-mode') === 'true') return;
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.value = 880;
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.65);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.65);
-    osc.onended = () => { try { ctx.close(); } catch (_) {} };
-  } catch (_) {}
+  if (window.PR && window.PR.timerAudio) {
+    window.PR.timerAudio.chime();
+  }
 }
 
 // ── Load active recipes (standard + tablet mode) ─────────────────────────────
@@ -731,17 +716,19 @@ function renderTimersUi() {
   const activeTimers = crTimers;
   const count = activeTimers.length;
   let anyDone = false;
+  const doneIds = [];
 
   for (const t of activeTimers) {
     const rem = timerRemaining(t);
     const done = !!t.expired || t.state === 'ringing' || t.state === 'expired' || rem <= 0;
     if (done) {
       anyDone = true;
-      if (!crChimedIds.has(t.id)) {
-        crChimedIds.add(t.id);
-        chimeFinished();
-      }
+      doneIds.push(String(t.id != null ? t.id : (t.label || '')));
+      crChimedIds.add(t.id);
     }
+  }
+  if (window.PR && window.PR.timerAudio) {
+    window.PR.timerAudio.syncExpired(doneIds, 'recipe');
   }
 
   // Header badges
@@ -850,6 +837,7 @@ function renderDrawerRecipeTimers() {
 async function startQuickTimer(label, minutes) {
   const seconds = Math.round(Number(minutes) * 60);
   if (!(seconds > 0)) return;
+  if (window.PR && window.PR.timerAudio) window.PR.timerAudio.unlock();
   try {
     const r = await fetch('timers', {
       method: 'POST',
@@ -865,6 +853,7 @@ async function startQuickTimer(label, minutes) {
 
 async function startSuggestedTimer(stepIndex, label, seconds, btn, ev) {
   if (ev && ev.stopPropagation) ev.stopPropagation();
+  if (window.PR && window.PR.timerAudio) window.PR.timerAudio.unlock();
   const orig = btn ? btn.innerHTML : '';
   if (btn) btn.disabled = true;
   try {
@@ -913,6 +902,7 @@ async function extendTimer(id, seconds) {
 }
 
 async function cancelTimer(id) {
+  if (window.PR && window.PR.timerAudio) window.PR.timerAudio.dismiss(id);
   try {
     const r = await fetch(`timers/${id}`, { method: 'DELETE' });
     if (!r.ok && r.status !== 404) throw new Error(await prErrText(r));
@@ -924,6 +914,7 @@ async function cancelTimer(id) {
 }
 
 async function dismissTimer(id) {
+  if (window.PR && window.PR.timerAudio) window.PR.timerAudio.dismiss(id);
   try {
     const r = await fetch(`timers/${id}/dismiss`, { method: 'POST' });
     if (!r.ok && r.status !== 404) throw new Error(await prErrText(r));
@@ -941,6 +932,7 @@ async function clearAllTimers() {
     { title: 'Clear all timers?', ok: 'Clear all', danger: true }
   );
   if (!ok) return;
+  if (window.PR && window.PR.timerAudio) window.PR.timerAudio.stop();
   try {
     const r = await fetch('timers', { method: 'DELETE' });
     if (!r.ok) throw new Error(await prErrText(r));

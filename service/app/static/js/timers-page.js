@@ -79,6 +79,7 @@ var customForm = document.getElementById("timerCustomForm");
 var customLabel = document.getElementById("timerCustomLabel");
 var customMinutes = document.getElementById("timerCustomMinutes");
 var clearAllBtn = document.getElementById("timersClearAll");
+var testSoundBtn = document.getElementById("timerTestSound");
 var saverBtn = document.getElementById("startScreensaver");
 
 // Latest snapshot from the server. Each entry carries deadline_epoch so we can
@@ -113,12 +114,14 @@ function render() {
     grid.classList.add("d-none");
     grid.innerHTML = "";
     empty.classList.remove("d-none");
+    if (window.PR && window.PR.timerAudio) window.PR.timerAudio.syncExpired([], "page");
     return;
   }
   empty.classList.add("d-none");
   grid.classList.remove("d-none");
 
   var nowEpoch = Date.now() / 1000;
+  var expiredIds = [];
   var html = "";
   for (var i = 0; i < timers.length; i++) {
     var t = timers[i];
@@ -129,7 +132,8 @@ function render() {
     } else {
       remaining = t.remaining_seconds;
     }
-    var expired = remaining <= 0;
+    var expired = !!t.expired || remaining <= 0;
+    if (expired) expiredIds.push(String(t.id != null ? t.id : (t.label || i)));
     var label = (t.label || "Timer").toString();
     var safe = PR.esc(label);
     var cls = expired ? "timer-card timer-expired" : "timer-card";
@@ -154,6 +158,7 @@ function render() {
       '</div></div></div>';
   }
   grid.innerHTML = html;
+  if (window.PR && window.PR.timerAudio) window.PR.timerAudio.syncExpired(expiredIds, "page");
 }
 
 async function poll(signal) {
@@ -177,6 +182,7 @@ async function poll(signal) {
 async function startTimer(label, minutes) {
   var m = parseFloat(minutes);
   if (!isFinite(m) || m <= 0) return;
+  if (window.PR && window.PR.timerAudio) window.PR.timerAudio.unlock();
   try {
     await fetch("timers", {
       method: "POST",
@@ -197,6 +203,7 @@ function hideOnDemo(resp, list) {
 }
 
 async function cancelTimer(id) {
+  if (window.PR && window.PR.timerAudio) window.PR.timerAudio.dismiss(id);
   try {
     var resp = await fetch("timers/" + encodeURIComponent(id), { method: "DELETE" });
     hideOnDemo(resp, serverTimers.filter(function (t) { return String(t.id) === String(id); }));
@@ -233,12 +240,21 @@ clearAllBtn.addEventListener("click", async function () {
   var msg = n === 1 ? "Stop and clear the timer?"
                     : "Stop and clear all " + n + " timers?";
   if (!(await PR.confirmBox(msg, { ok: "Clear", danger: true }))) return;
+  if (window.PR && window.PR.timerAudio) window.PR.timerAudio.stop();
   try {
     var resp = await fetch("timers", { method: "DELETE" });
     hideOnDemo(resp, shown);
   } catch (e) { }
   await poll();
 });
+
+if (testSoundBtn) {
+  testSoundBtn.addEventListener("click", function () {
+    if (window.PR && window.PR.timerAudio) {
+      window.PR.timerAudio.chime();
+    }
+  });
+}
 
 // Start the screensaver right away: nice mid-cook, with the timers floating
 // across the dimmed screen. The button only appears when the screensaver

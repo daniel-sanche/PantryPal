@@ -109,8 +109,14 @@
       if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
       bar = null;
       reserve(false);
+      if (window.PR && window.PR.timerAudio) window.PR.timerAudio.syncExpired([], 'bar');
       return;
     }
+    var doneIds = [];
+    for (i = 0; i < done.length; i++) {
+      doneIds.push(String(done[i].id != null ? done[i].id : (done[i].label || i)));
+    }
+    if (window.PR && window.PR.timerAudio) window.PR.timerAudio.syncExpired(doneIds, 'bar');
     if (!bar) {
       bar = document.createElement('div');
       bar.className = 'tb';

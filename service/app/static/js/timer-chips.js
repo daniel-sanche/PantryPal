@@ -33,33 +33,13 @@
 
     var rows = [];
 
-    // Audible timer chime (FoodAssistant-soj1, carried over from the timer
-    // window). Quiet mode silences it so a finished timer is signalled only by
-    // the highlighted chip. We chime once per timer, the first render it is
-    // seen expired, tracked by id in `chimed`. Synthesised with the Web Audio
-    // API so there is no asset to ship; some browsers gate audio until the page
-    // has had a user gesture, which a kiosk gets from its normal taps.
-    var quiet = document.documentElement.getAttribute('data-quiet-mode') === 'true';
-    var chimed = {};
-    function chime() {
-      if (quiet) return;
-      try {
-        var Ctx = window.AudioContext || window.webkitAudioContext;
-        if (!Ctx) return;
-        var ctx = new Ctx();
-        var osc = ctx.createOscillator();
-        var gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.value = 880;
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.3, ctx.currentTime + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.6);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.6);
-        osc.onended = function () { try { ctx.close(); } catch (e) { } };
-      } catch (e) { /* audio unavailable: stay visual only */ }
+    // Audible timer chime (FoodAssistant-soj1): delegates to PR.timerAudio so
+    // the AudioContext stays gesture-unlocked and repeats until dismissed
+    // (or stays silent when Quiet mode is enabled).
+    function syncAudio(expiredIds) {
+      if (window.PR && window.PR.timerAudio) {
+        window.PR.timerAudio.syncExpired(expiredIds, 'chips');
+      }
     }
 
     function fmt(remaining) {
@@ -87,18 +67,19 @@
       if (!timers.length) {
         wrap.classList.add('d-none');
         wrap.innerHTML = '';
+        syncAudio([]);
         return;
       }
       wrap.classList.remove('d-none');
       wrap.innerHTML = '';
+      var expiredIds = [];
       for (var i = 0; i < timers.length; i++) {
         var t = timers[i];
         var remaining = remainingOf(t);
-        var expired = remaining <= 0;
+        var expired = !!t.expired || remaining <= 0;
 
         if (expired) {
-          var key = String(t.id != null ? t.id : t.label);
-          if (!chimed[key]) { chimed[key] = true; chime(); }
+          expiredIds.push(String(t.id != null ? t.id : t.label));
         }
 
         // <base href> makes 'ui/timers' resolve on every page, ingress included.
@@ -119,20 +100,16 @@
         chip.appendChild(clock);
         wrap.appendChild(chip);
       }
+      syncAudio(expiredIds);
     }
 
-    // Fold a fresh timer list into the chips: only running/expired timers show,
-    // and chimes are forgotten for timers the server dropped so a reused id
-    // chimes again. Shared by the consolidated-poll subscription and the legacy
-    // fetch below.
+    // Fold a fresh timer list into the chips: only running/expired timers show.
+    // Shared by the consolidated-poll subscription and the legacy fetch below.
     function applyRows(list) {
       list = Array.isArray(list) ? list : [];
       // Only display running timers; an expired one is shown highlighted until
       // the server drops it, but a cancelled timer just disappears.
       rows = list.filter(function (t) { return t && (t.running || t.expired); });
-      var present = {};
-      rows.forEach(function (t) { present[String(t.id != null ? t.id : t.label)] = 1; });
-      Object.keys(chimed).forEach(function (k) { if (!present[k]) delete chimed[k]; });
       render();
     }
 
