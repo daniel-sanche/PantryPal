@@ -205,6 +205,10 @@
         <div class="alert alert-danger d-none" id="pv-error"></div>
       </div>
       <div class="modal-footer">
+        <button class="btn btn-outline-danger me-auto d-none" id="pv-delete" data-on-click="deleteFromPreview(this)"
+                title="Delete this recipe from {{ library_name }}">
+          <i class="bi bi-trash me-1"></i>Delete
+        </button>
         <button class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
         <a class="btn btn-outline-secondary d-none" id="pv-open-mealie" target="_blank">
           <i class="bi bi-box-arrow-up-right me-1"></i>Open in Mealie
@@ -354,6 +358,10 @@
         <div class="text-danger small d-none" id="editor-error"></div>
       </div>
       <div class="modal-footer">
+        <button class="btn btn-outline-danger me-auto d-none" id="editor-delete" data-on-click="deleteFromEditor(this)"
+                title="Delete this recipe from {{ library_name }}">
+          <i class="bi bi-trash me-1"></i>Delete
+        </button>
         <button class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
         {% if ai_can_write_recipes %}
         <button class="btn btn-outline-primary" id="editor-optimize" data-on-click="optimizeDraft(this)"

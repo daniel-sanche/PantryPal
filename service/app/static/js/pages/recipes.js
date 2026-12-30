@@ -681,8 +681,15 @@ async function openMealiePreview(slug, name) {
   // Native library: the recipe lives here, so there is no Mealie to open.
   openBtn.classList.toggle('d-none', NATIVE_BACKEND || !MEALIE_URL || recipesOffline);
   if (!NATIVE_BACKEND && MEALIE_URL) openBtn.href = `${MEALIE_URL}/g/home/r/${slug}`;
-  // Editing in place is a native-store feature and requires server connectivity.
-  document.getElementById('pv-edit').classList.toggle('d-none', !NATIVE_BACKEND || recipesOffline);
+  // Editing/deleting in place is a native-store feature and requires server connectivity.
+  const canModify = NATIVE_BACKEND && !recipesOffline && document.documentElement.dataset.demo !== '1';
+  document.getElementById('pv-edit').classList.toggle('d-none', !canModify);
+  const delBtn = document.getElementById('pv-delete');
+  if (delBtn) {
+    delBtn.classList.toggle('d-none', !canModify);
+    delBtn.disabled = false;
+    delBtn.innerHTML = '<i class="bi bi-trash me-1"></i>Delete';
+  }
   const cookBtn = document.getElementById('pv-cook');
   cookBtn.classList.remove('d-none');
   cookBtn.disabled = true;
@@ -717,6 +724,8 @@ async function openMealiePreview(slug, name) {
     if (isRecipeNetworkFailure(e, null)) {
       setRecipesOffline(true);
       document.getElementById('pv-edit').classList.add('d-none');
+      const delBtn = document.getElementById('pv-delete');
+      if (delBtn) delBtn.classList.add('d-none');
       parseBtn.classList.add('d-none');
       if (cached) {
         renderMealiePreviewDetail(cached, name);
@@ -959,6 +968,8 @@ async function openPreview(externalId, source) {
   // Community/web recipe: Save is offered, Open-in-Mealie is not.
   document.getElementById('pv-open-mealie').classList.add('d-none');
   document.getElementById('pv-edit').classList.add('d-none');    // not yet in the library
+  const pvDel = document.getElementById('pv-delete');
+  if (pvDel) pvDel.classList.add('d-none');
   document.getElementById('pv-parse').classList.add('d-none');  // not yet saved
   const saveBtn = document.getElementById('pv-save');
   saveBtn.classList.remove('d-none');
@@ -1518,6 +1529,13 @@ function openEditor(recipe = null, note = '', slug = null) {
   saveBtn.innerHTML = slug
     ? '<i class="bi bi-check-lg me-1"></i>Save changes'
     : `<i class="bi bi-check-lg me-1"></i>Save to ${LIBRARY_NAME}`;
+  const edDel = document.getElementById('editor-delete');
+  if (edDel) {
+    const showDel = Boolean(slug && NATIVE_BACKEND && !recipesOffline && document.documentElement.dataset.demo !== '1');
+    edDel.classList.toggle('d-none', !showDel);
+    edDel.disabled = false;
+    edDel.innerHTML = '<i class="bi bi-trash me-1"></i>Delete';
+  }
   fillEditorFields(recipe);
   resetImageField(recipe);
   document.getElementById('editor-error').classList.add('d-none');
@@ -1579,6 +1597,52 @@ function editFromPreview() {
   const modal = bootstrap.Modal.getInstance(document.getElementById('previewModal'));
   if (modal) modal.hide();
   openRecipeEditor(mealiePreview.slug, document.getElementById('pv-name').textContent);
+}
+
+async function deleteNativeRecipe(slug, name, modalId, btn) {
+  if (!slug || !NATIVE_BACKEND || recipesOffline) return;
+  const label = (name || 'this recipe').trim();
+  const ok = await PR.confirmBox(
+    `Remove "${label}" from ${LIBRARY_NAME}? This cannot be undone.`,
+    { title: 'Delete recipe?', ok: 'Delete', danger: true }
+  );
+  if (!ok) return;
+  const orig = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Deleting…';
+  }
+  try {
+    const r = await fetch(`recipes/${encodeURIComponent(slug)}`, { method: 'DELETE' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+    delete cachedRecipeDetails[String(slug)];
+    rStorageSet(RECIPES_DETAILS_CACHE_KEY, cachedRecipeDetails);
+    if (cachedRecipesList && Array.isArray(cachedRecipesList.items)) {
+      cachedRecipesList.items = cachedRecipesList.items.filter(item => item && item.slug !== slug);
+      rStorageSet(RECIPES_LIST_CACHE_KEY, cachedRecipesList);
+    }
+    const modalEl = document.getElementById(modalId);
+    const inst = modalEl ? bootstrap.Modal.getInstance(modalEl) : null;
+    if (inst) inst.hide();
+    showToast(`Deleted "${label}".`);
+    reloadRecipes();
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+    showToast('Could not delete recipe: ' + e.message, true);
+  }
+}
+
+function deleteFromPreview(btn) {
+  if (!mealiePreview || !mealiePreview.slug) return;
+  const name = (document.getElementById('pv-name') && document.getElementById('pv-name').textContent) || '';
+  deleteNativeRecipe(mealiePreview.slug, name, 'previewModal', btn);
+}
+
+function deleteFromEditor(btn) {
+  if (!editingSlug) return;
+  const name = (document.getElementById('ed-name') && document.getElementById('ed-name').value) || '';
+  deleteNativeRecipe(editingSlug, name, 'editorModal', btn);
 }
 
 // Tidy the recipe in the editor: clearer wording, step order, units, and timer
@@ -1693,8 +1757,11 @@ async function generateFromSearch() {
   const show = id => document.getElementById(id).classList.toggle('d-none', false);
   const hide = id => document.getElementById(id).classList.add('d-none');
   document.getElementById('pv-name').textContent = `Generating "${query}"…`;
+  renderPreviewTags([], false, false);
   document.getElementById('pv-open-mealie').classList.add('d-none');
   document.getElementById('pv-edit').classList.add('d-none');    // not yet in the library
+  const pvDel = document.getElementById('pv-delete');
+  if (pvDel) pvDel.classList.add('d-none');
   document.getElementById('pv-parse').classList.add('d-none');  // not yet saved
   const badgesEl = document.getElementById('pv-ing-badges');
   if (badgesEl) badgesEl.innerHTML = '';

@@ -496,11 +496,17 @@
     var openBtn = $('cpv-open');
     openBtn.classList.add('d-none');
     var editBtn = $('cpv-edit');
+    var canModify = s.source === 'mealie' && NATIVE_BACKEND && !!s.slug && document.documentElement.dataset.demo !== '1';
     if (editBtn) {
-      var canEdit = s.source === 'mealie' && NATIVE_BACKEND && !!s.slug;
-      editBtn.classList.toggle('d-none', !canEdit);
-      if (canEdit) editBtn.href = 'ui/recipes?recipe=' + encodeURIComponent(s.slug) + '&edit=1';
+      editBtn.classList.toggle('d-none', !canModify);
+      if (canModify) editBtn.href = 'ui/recipes?recipe=' + encodeURIComponent(s.slug) + '&edit=1';
       else editBtn.removeAttribute('href');
+    }
+    var delBtn = $('cpv-delete');
+    if (delBtn) {
+      delBtn.classList.toggle('d-none', !canModify);
+      delBtn.disabled = false;
+      delBtn.innerHTML = '<i class="bi bi-trash me-1"></i>Delete';
     }
     renderCookPreviewTags([], false, false);
     var saveBtn = $('cpv-save');
@@ -642,6 +648,33 @@
     } catch (e) {
       if (btn) { btn.disabled = false; btn.innerHTML = orig; }
       PR.notice('Could not open recipe: ' + (e.message || e));
+    }
+  }
+
+  async function deleteFromCookPreview(btn) {
+    if (!cookPreview || cookPreview.source !== 'mealie' || !cookPreview.slug) return;
+    var label = String(cookPreview.name || 'this recipe').trim();
+    var ok = await PR.confirmBox(
+      'Remove "' + label + '" from ' + LIBRARY_NAME + '? This cannot be undone.',
+      { title: 'Delete recipe?', ok: 'Delete', danger: true }
+    );
+    if (!ok) return;
+    var orig = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Deleting…';
+    }
+    try {
+      var r = await fetch('recipes/' + encodeURIComponent(cookPreview.slug), { method: 'DELETE' });
+      var d = await r.json().catch(function () { return {}; });
+      if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+      var inst = bootstrap.Modal.getInstance($('cookPreviewModal'));
+      if (inst) inst.hide();
+      showToast('Deleted "' + label + '".');
+      loadSuggestions();
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+      showToast('Could not delete recipe: ' + (e.message || e), true);
     }
   }
 
@@ -1119,6 +1152,7 @@
   window.cookThis = cookThis;
   window.cookExternal = cookExternal;
   window.cookFromPreview = cookFromPreview;
+  window.deleteFromCookPreview = deleteFromCookPreview;
   window.addCardMissing = addCardMissing;
   window.cartFromPreview = cartFromPreview;
   window.printFromPreview = printFromPreview;

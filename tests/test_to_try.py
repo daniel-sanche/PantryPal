@@ -206,9 +206,18 @@ def test_to_try_api_toggle_and_propagation(client):
     mp = client.get(f"/mealie/mealplan?start={tomorrow}&end={tomorrow}").json()
     assert mp["entries"][0]["recipe_to_try"] is True
 
-    # Templates expose To Try UI controls
+    # Templates expose To Try & Delete UI controls (once per target modal)
     recipes_html = client.get("/ui/recipes").text
     assert 'id="pv-tags"' in recipes_html
     assert 'id="ed-categories"' in recipes_html
-    assert 'id="cpv-tags"' in client.get("/ui/cook").text
+    assert recipes_html.count('id="pv-delete"') == 1
+    assert recipes_html.count('id="editor-delete"') == 1
+    cook_html = client.get("/ui/cook").text
+    assert 'id="cpv-tags"' in cook_html
+    assert cook_html.count('id="cpv-delete"') == 1
     assert 'id="mp-sug-filter-totry"' in client.get("/ui/mealplan").text
+
+    # Deleting a native recipe via DELETE /recipes/{slug} removes it cleanly
+    d_resp = client.delete(f"/recipes/{slug_old}")
+    assert d_resp.status_code == 200 and d_resp.json()["ok"] is True
+    assert client.get(f"/mealie/recipes/detail?slug={slug_old}").status_code == 404

@@ -192,6 +192,10 @@
         <div class="alert alert-danger d-none" id="cpv-error"></div>
       </div>
       <div class="modal-footer">
+        <button class="btn btn-outline-danger me-auto d-none" id="cpv-delete" data-on-click="deleteFromCookPreview(this)"
+                title="Delete this recipe from {{ library_name }}">
+          <i class="bi bi-trash me-1"></i>Delete
+        </button>
         <button class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
         <a class="btn btn-outline-secondary d-none" id="cpv-open" target="_blank" rel="noopener">
           <i class="bi bi-box-arrow-up-right me-1"></i>Open in Mealie
