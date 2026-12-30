@@ -371,6 +371,34 @@ _IDENTITY_WORDS = {
     "banana", "ghost", "scotch", "bonnet", "anaheim", "cubanelle", "thai",
 }
 
+# Words that explicitly ask for an unflavored/plain version of a food. When the
+# recipe includes one of these, stock items carrying extra flavor words (even
+# vanilla or honey) must not match.
+_PLAIN_WORDS = {
+    "plain", "unflavored", "unflavoured", "unsweetened",
+}
+
+# Fruit, sweet, and savory flavor words that turn a plain base food (yogurt,
+# milk, butter, cream cheese, oatmeal, etc.) into a flavored product.
+_FLAVOR_WORDS = {
+    "strawberry", "blueberry", "raspberry", "blackberry", "cherry", "peach",
+    "mango", "pineapple", "berry", "fruit", "banana", "apple", "apricot",
+    "plum", "pear", "grape", "watermelon", "melon", "kiwi", "passionfruit",
+    "pomegranate", "cranberry", "fig", "lemon", "lime", "orange", "citrus",
+    "coconut", "chocolate", "cocoa", "mocha", "coffee", "espresso", "caramel",
+    "toffee", "butterscotch", "cinnamon", "honey", "maple", "mint", "peppermint",
+    "pumpkin", "spice", "spiced", "chai", "matcha", "cake", "cookie", "smore",
+    "smores", "fudge", "brownie", "birthday", "cotton", "candy", "flavored",
+    "flavoured", "sweetened", "ranch", "bbq", "barbecue", "teriyaki", "buffalo",
+    "cajun", "garlic", "herb", "herbed", "chive", "onion", "jalapeno", "spicy",
+    "chipotle", "sriracha", "truffle", "pesto",
+}
+
+_NUT_SEED_WORDS = {
+    "nut", "seed", "sunflower", "pistachio", "pecan", "walnut", "macadamia",
+    "hemp", "flax", "chia", "pumpkin", "speculoos", "biscoff",
+}
+
 # Identity words that only matter in front of one food: brown sugar is not
 # sugar, a sweet potato is not a potato, but brown eggs are still eggs.
 _HEAD_IDENTITY = {
@@ -378,6 +406,13 @@ _HEAD_IDENTITY = {
               "palm", "date"},
     "potato": {"sweet"},
     "rice": {"brown", "wild", "sticky", "glutinous"},
+    "yogurt": _FLAVOR_WORDS,
+    "yoghurt": _FLAVOR_WORDS,
+    "milk": _FLAVOR_WORDS | _NUT_SEED_WORDS | {"vanilla"},
+    "butter": _FLAVOR_WORDS | _NUT_SEED_WORDS | {"vanilla"},
+    "cream": _FLAVOR_WORDS,
+    "oat": _FLAVOR_WORDS | {"vanilla"},
+    "oatmeal": _FLAVOR_WORDS | {"vanilla"},
 }
 
 # Cuts and class nouns that may trail the real food word: chicken breast is
@@ -392,15 +427,44 @@ _TRAILING_WORDS = {
 # are folded the same way.
 _PREP_WORDS = _fold(_PREP_WORDS)
 _VARIETY_WORDS = _fold(_VARIETY_WORDS)
-_IDENTITY_WORDS = _fold(_IDENTITY_WORDS)
+_PLAIN_WORDS = _fold(_PLAIN_WORDS)
+_FLAVOR_WORDS = _fold(_FLAVOR_WORDS)
+_PLAIN_CONFLICT_WORDS = _FLAVOR_WORDS | _fold({"vanilla", "sweet"})
+_IDENTITY_WORDS = _fold(_IDENTITY_WORDS) | {"~combo"}
 _HEAD_IDENTITY = {_singular(k): _fold(v) for k, v in _HEAD_IDENTITY.items()}
 _TRAILING_WORDS = _fold(_TRAILING_WORDS)
 _STOP_FOLDED = _fold(_STOP_WORDS)
 
 _JUICE_OF = re.compile(r"\b(?:juice|zest)\s+of\b")
 _PARENS = re.compile(r"\([^)]*\)")
+_COMBO_SEP = re.compile(r"\s*(?:&|\band\b)\s*", re.IGNORECASE)
 # "Lemon juice" in a recipe is met by whole lemons as well as a bottle.
 _CITRUS_PART = re.compile(r"\b(lemons?|limes?|oranges?)\s+(?:juice|zest)\b")
+
+
+def _is_food_combo(candidate: str) -> bool:
+    """True when ``candidate`` joins two distinct foods with '&' or 'and'
+    (e.g. 'Frozen Peas & Carrots', 'Broccoli and Cauliflower', 'Mac & Cheese'),
+    so a multi-food mix cannot satisfy a single-ingredient recipe line."""
+    if not _COMBO_SEP.search(candidate):
+        return False
+    food_groups: list[set[str]] = []
+    for part in _COMBO_SEP.split(candidate):
+        pwords = {
+            w for w in _with_synonyms(_phrase_words(part))
+            if w.startswith("~") or (
+                len(w) >= 3
+                and w not in _STOP_FOLDED
+                and w not in _PREP_WORDS
+                and w not in _VARIETY_WORDS
+            )
+        }
+        if pwords:
+            food_groups.append(pwords)
+    if len(food_groups) < 2:
+        return False
+    # Distinct food words across groups (avoids flagging "Half & Half").
+    return len(set().union(*food_groups)) >= 2
 
 
 @lru_cache(maxsize=8192)
@@ -416,7 +480,9 @@ def _food_key(text: str) -> tuple[frozenset, str] | None:
         while len(words) > 1 and words[-1] in _TRAILING_WORDS:
             words.pop()
         if words:
-            return frozenset(words), words[-1]
+            head = words[-1]
+            fset = frozenset(words) | ({"~combo"} if _is_food_combo(candidate) else set())
+            return fset, head
     return None
 
 
@@ -432,6 +498,10 @@ def _same_food(ing_key, stock_key) -> bool:
     stock_extra = stock - ing
     identity = _IDENTITY_WORDS | _HEAD_IDENTITY.get(head, set())
     if (ing_extra | stock_extra) & identity:
+        return False
+    # If the recipe explicitly asks for plain/unflavored/unsweetened, reject
+    # any flavored stock item (including vanilla or honey).
+    if (ing & _PLAIN_WORDS) and (stock_extra & _PLAIN_CONFLICT_WORDS):
         return False
     # Two different kinds of one food (self-rising and all-purpose flour).
     if (any(w in _MARKER_BASE for w in ing_extra)

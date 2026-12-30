@@ -389,3 +389,60 @@ def test_perishable_shelf_life_timing_and_one_shot_resolution():
     assert by_name_early["Chicken Breast"]["add_mode"] == "need_fresh_trip"
     assert by_name_early["Chicken Breast"]["earliest_fresh_date"] == "2026-12-18"
     assert by_name_early["Rotini Pasta"]["add_mode"] == "add_now"
+
+
+def test_missing_product_match_never_substitutes_flavored_or_branded_variant():
+    """'plain Greek yogurt' must NOT map to Grocy's 'Strawberry Yogurt' or
+    'Chobani Flip Key Lime Yogurt' on the shopping list; it should fall back to
+    the clean recipe label instead (while still linking to 'Greek Yogurt')."""
+    from app.services import recipe_match
+
+    # Only flavored/branded yogurts in Grocy -> no match -> falls back to recipe text
+    flavored_only = [
+        {"id": 1, "name": "Strawberry Yogurt"},
+        {"id": 2, "name": "Chobani Flip Key Lime Yogurt"},
+        {"id": 3, "name": "Yoplait Vanilla Yogurt"},
+    ]
+    idx = mm._index_items(flavored_only)
+    keys = recipe_match._ingredient_keys("1 cup plain Greek yogurt")
+    assert mm._best_product_match(keys, idx) is None
+
+    # Adding a clean generic "Greek Yogurt" -> matches cleanly
+    with_clean = flavored_only + [{"id": 4, "name": "Greek Yogurt"}]
+    idx2 = mm._index_items(with_clean)
+    hit = mm._best_product_match(keys, idx2)
+    assert hit is not None and hit["name"] == "Greek Yogurt"
+
+    # End-to-end through compute_missing_for_meals_pure: suggests "plain Greek yogurt"
+    today = date(2026, 12, 1)
+    res = mm.compute_missing_for_meals_pure(
+        today=today,
+        meals=[{"id": 1, "date": "2026-12-03", "title": "Gyros", "recipe_slug": "gyros"}],
+        recipes_by_slug={
+            "gyros": {
+                "name": "Gyros",
+                "slug": "gyros",
+                "recipeIngredient": [{"display": "1 cup plain Greek yogurt"}],
+            }
+        },
+        stock_lots=[
+            {"name": "Strawberry Yogurt", "product_id": 1, "amount": 2.0,
+             "best_before_date": "2026-12-20", "storage_bucket": "refrigerated"},
+        ],
+        products=flavored_only,
+        shopping_lists=[{"id": "1", "name": "Grocery"}],
+        shopping_items=[],
+        automations=[],
+        trips=[{"id": 1, "date": "2026-12-02", "list_id": "1", "store_name": "Grocery"}],
+        future_trips_all=[{"id": 1, "date": "2026-12-02", "list_id": "1", "store_name": "Grocery"}],
+        default_list_id="1",
+        item_resolver=lambda name, pid, pd: {
+            "name": name, "product_id": pid,
+            "best_before_date": (pd + timedelta(days=14)).isoformat(),
+            "shelf_life_days": 14, "storage_bucket": "refrigerated",
+        },
+        interval_days_fn=sa.interval_days,
+    )
+    assert len(res["missing"]) == 1
+    assert res["missing"][0]["add_name"].lower() == "plain greek yogurt"
+    assert res["missing"][0]["in_db"] is False

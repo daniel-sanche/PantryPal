@@ -201,3 +201,56 @@ def test_parentheses_are_treated_as_comments_before_or_split():
 def test_pasta_sauce_or_alternatives_and_sauce_synonyms(stock):
     ing = "pasta sauce or pesto or marinara or alfredo"
     assert _owns(_ingredient_keys(ing), _food_key(stock))
+
+
+@pytest.mark.parametrize("ingredient,stock", [
+    ("plain Greek yogurt", "Strawberry Yogurt"),
+    ("greek yogurt", "Strawberry Yogurt"),
+    ("yogurt", "Blueberry Yogurt"),
+    ("plain Greek yogurt", "Chobani Vanilla Greek Yogurt"),
+    ("plain yogurt", "Honey Greek Yogurt"),
+    ("milk", "Strawberry Milk"),
+    ("butter", "Garlic Butter"),
+    ("butter", "Honey Butter"),
+    ("1/4 cup butter", "Cookie Butter"),
+    ("1/4 cup butter", "Biscoff Cookie Butter"),
+    ("1/4 cup butter", "Sunflower Seed Butter"),
+    ("1/4 cup butter", "Nut Butter"),
+    ("oatmeal", "Cinnamon Oatmeal"),
+])
+def test_flavored_dairy_and_plain_mismatch_are_not_owned(ingredient, stock):
+    assert not _owns(_ingredient_keys(ingredient), _food_key(stock))
+
+
+@pytest.mark.parametrize("ingredient,stock", [
+    ("plain Greek yogurt", "Greek Yogurt"),
+    ("plain Greek yogurt", "Plain Greek Yogurt"),
+    ("plain Greek yogurt", "Chobani Plain Greek Yogurt"),
+    ("strawberry yogurt", "Strawberry Yogurt"),
+])
+def test_plain_or_matching_flavor_yogurt_still_matches(ingredient, stock):
+    assert _owns(_ingredient_keys(ingredient), _food_key(stock))
+
+
+@pytest.mark.parametrize("ingredient,stock", [
+    ("1/2 cup chopped baby carrots", "Frozen Peas & Carrots"),
+    ("carrots", "Frozen Peas and Carrots"),
+    ("cauliflower", "Frozen Broccoli & Cauliflower"),
+    ("cheese", "Mac & Cheese"),
+    ("rice", "Butter Chicken & Rice"),
+    ("salsa", "Chips & Salsa"),
+    ("beans", "Pork & Beans"),
+])
+def test_multi_food_combo_stock_does_not_satisfy_single_ingredient(ingredient, stock):
+    assert not _owns(_ingredient_keys(ingredient), _food_key(stock))
+
+
+@pytest.mark.parametrize("ingredient,stock", [
+    ("peas and carrots", "Frozen Peas & Carrots"),
+    ("1 cup red and yellow bell peppers", "Bell Peppers"),
+    ("carrots, peeled and chopped", "Carrots"),
+    ("boneless and skinless chicken breast", "Chicken Breast"),
+    ("half & half", "Half & Half"),
+])
+def test_legitimate_and_phrases_still_match(ingredient, stock):
+    assert _owns(_ingredient_keys(ingredient), _food_key(stock))

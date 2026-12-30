@@ -81,11 +81,32 @@ def _index_items(items: list[dict], name_key: str = "name") -> dict[str, list[tu
     return recipe_match._index_by_head(entries, lambda pair: pair[0])
 
 
+def _product_matches_for_shopping(ing_keys: list, pkey: tuple) -> bool:
+    """Stricter match for substituting a Grocy product name onto a shopping list.
+
+    Inventory matching (``_owns``) intentionally allows brand/extra words on the
+    stock side so a branded fridge item covers a recipe ingredient. When
+    deciding what to *buy*, however, we must not substitute a more specific or
+    flavored Grocy product (e.g. "Strawberry Yogurt" or "Chobani Flip S'mores
+    Yogurt") for a simpler recipe ingredient ("plain Greek yogurt"). Only allow
+    extra words on the Grocy product that are harmless variety modifiers.
+    """
+    prod_words, _ = pkey
+    for k in ing_keys:
+        if not recipe_match._same_food(k, pkey):
+            continue
+        ing_words, _ = k
+        prod_extra = prod_words - ing_words
+        if not (prod_extra - recipe_match._VARIETY_WORDS):
+            return True
+    return False
+
+
 def _best_product_match(ing_keys: list, products_by_head: dict) -> dict | None:
     hits = [
         prod
         for pkey, prod in recipe_match._candidates(products_by_head, ing_keys)
-        if recipe_match._owns(ing_keys, pkey)
+        if _product_matches_for_shopping(ing_keys, pkey)
     ]
     if not hits:
         return None
