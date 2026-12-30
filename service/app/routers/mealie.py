@@ -186,8 +186,23 @@ async def get_mealplan(days: int = Query(7, ge=1, le=45),
     if _native():
         # The native meal plan table (FoodAssistant-g0fd): same wire shape the
         # page and the deck already read, plus flat span-aware ``entries``.
-        rows = await run_in_threadpool(
-            meal_plan.list_range, db, start_d.isoformat(), end_d.isoformat())
+        def _load_native_mealplan():
+            recipe_store.sync_past_mealplan_to_try(db)
+            rows = meal_plan.list_range(db, start_d.isoformat(), end_d.isoformat())
+            slugs = {str(r.get("recipe_slug") or "").strip() for r in rows if r.get("recipe_slug")}
+            to_try_slugs: set[str] = set()
+            if slugs:
+                from ..models.db_models import Recipe
+                to_try_slugs = {
+                    row.slug for row in db.query(Recipe.slug)
+                    .filter(Recipe.slug.in_(list(slugs)), Recipe.to_try.is_(True))
+                    .all()
+                }
+            for r in rows:
+                slug = str(r.get("recipe_slug") or "").strip()
+                r["recipe_to_try"] = bool(slug and slug in to_try_slugs)
+            return rows
+        rows = await run_in_threadpool(_load_native_mealplan)
         entries_out = [dict(r) for r in rows]
         for e in rows:
             entry_date = e.pop("date", "")
@@ -648,6 +663,7 @@ async def get_mealplan_suggestions(
                 "tier": "other",
                 "estimated_days": est_days,
                 "categories": cats,
+                "to_try": bool(r.get("to_try")),
             })
 
         return ordered[:top]
@@ -847,6 +863,7 @@ async def search_recipes(search: str = "", per_page: int = Query(50, ge=1, le=20
             "carbs_per_serving": r.get("carbs_per_serving"),
             "fat_per_serving": r.get("fat_per_serving"),
             "categories": list(r.get("categories") or []),
+            "to_try": bool(r.get("to_try")),
             "rating": None,
             **({"detail": details_by_slug[r["slug"]]} if include_details and r.get("slug") in details_by_slug else {}),
         } for r in items]
@@ -1266,6 +1283,7 @@ class CreateRecipePayload(BaseModel):
     instructions: list[str] = []
     instruction_sections: list[str] = []
     categories: list[str] = []
+    to_try: bool | None = None
 
 
 @router.post("/recipes/optimize")
@@ -1371,6 +1389,32 @@ async def update_recipe(slug: str, payload: CreateRecipePayload,
     return {"ok": True, "slug": saved["slug"], "mealie_url": None}
 
 
+class ToggleToTryPayload(BaseModel):
+    to_try: bool | None = None
+
+
+@router.post("/recipes/{slug}/to-try")
+async def toggle_recipe_to_try(
+    slug: str,
+    payload: ToggleToTryPayload | None = None,
+    db: Session = Depends(get_db),
+):
+    """Mark or unmark a saved native recipe as 'To Try'."""
+    if not _native():
+        raise HTTPException(
+            400, "Marking recipes as To Try is available when your recipes live in Pantry Pal.")
+    slug = (slug or "").strip()
+    if not slug:
+        raise HTTPException(400, "No recipe was chosen.")
+    val = payload.to_try if payload is not None else None
+    try:
+        res = await run_in_threadpool(
+            lambda: recipe_store.set_to_try(db, slug, val))
+    except recipe_store.RecipeStoreError as e:
+        raise HTTPException(404, str(e))
+    return {"ok": True, **res}
+
+
 @router.get("/suggest")
 async def suggest(
     top: int = Query(0, ge=0, le=20),
@@ -1383,6 +1427,7 @@ async def suggest(
     dietary: str = Query(""),
     cuisine: str = Query(""),
     category: str = Query(""),
+    to_try: bool = Query(False),
     db: Session = Depends(get_db),
 ):
     """Recipes sorted into three cookability tiers against current inventory:
@@ -1415,6 +1460,8 @@ async def suggest(
     from ..recipe_categories import filter_recipes_by_category
     if recipes and category:
         recipes = filter_recipes_by_category(recipes, category, is_external=False)
+    if recipes and to_try:
+        recipes = [r for r in recipes if r.get("to_try")]
     grocy_error = None
     units = conversions = None
     try:
@@ -1436,7 +1483,7 @@ async def suggest(
                           "It will return when it is.")
 
     ext_recipes: list[dict] = []
-    if external and stock:
+    if external and stock and not to_try:
         # Search the external source by stock item names, perishables first.
         ordered = sorted(stock, key=lambda s: (s.get("days_remaining") is None,
                                                s.get("days_remaining") or 999))
@@ -1665,6 +1712,7 @@ def _mealie_recipe_preview(detail: dict, slug: str) -> dict:
         ),
         "image": image,
         "categories": cats,
+        "to_try": bool(d.get("to_try")),
         "ingredients": ings,
         "ingredient_sections": ing_sections,
         "instructions": steps,

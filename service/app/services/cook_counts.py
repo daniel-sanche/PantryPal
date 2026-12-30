@@ -119,6 +119,13 @@ def record_cook(db: Session, source, *, external_id=None, slug=None,
                 row.title = clean_title
         db.commit()
         db.refresh(row)
+        # Auto-clear "To Try" on native recipes once cooked.
+        if slug and str(source or "").strip().lower() in ("mealie", "native", ""):
+            try:
+                from . import recipe_store
+                recipe_store.clear_to_try_for_slug(db, str(slug))
+            except Exception:  # noqa: BLE001
+                pass
         return {"recipe_key": row.recipe_key, "count": row.count or 0,
                 "last_cooked_at": row.last_cooked_at}
     except Exception as exc:  # noqa: BLE001

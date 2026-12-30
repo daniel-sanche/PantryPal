@@ -34,11 +34,12 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from datetime import date
 from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from ..models.db_models import Recipe, RecipeIngredient, RecipeStep
+from ..models.db_models import MealPlanEntry, Recipe, RecipeIngredient, RecipeStep
 from ..plain_digits import is_plain_digits, plain_int
 
 # Image files larger than this are refused (a recipe hero image, not a video).
@@ -385,10 +386,104 @@ def _parse_macro(value) -> float | None:
     return v if 0.0 <= v <= 10000.0 else None
 
 
+def sync_past_mealplan_to_try(db: Session, *, today: date | None = None) -> int:
+    """Auto-clear ``to_try`` on any recipe that has a strictly past meal plan
+    entry (``date < today``) scheduled on or after the day it was marked To Try.
+
+    A recipe re-marked ``to_try`` today keeps its flag even if it was planned
+    months ago, while a new or marked recipe whose planned date has passed
+    automatically clears without needing a manual "Mark cooked" click.
+    """
+    try:
+        candidates = db.query(Recipe).filter(Recipe.to_try.is_(True)).all()
+    except Exception:  # noqa: BLE001
+        return 0
+    if not candidates:
+        return 0
+    today_iso = (today or date.today()).isoformat()
+    slugs = [r.slug for r in candidates if r.slug]
+    if not slugs:
+        return 0
+    try:
+        past_rows = (
+            db.query(MealPlanEntry.recipe_slug, MealPlanEntry.date)
+            .filter(
+                MealPlanEntry.recipe_slug.in_(slugs),
+                MealPlanEntry.date < today_iso,
+            )
+            .all()
+        )
+    except Exception:  # noqa: BLE001
+        return 0
+    latest_past: dict[str, str] = {}
+    for slug, d_str in past_rows:
+        if not slug or not d_str:
+            continue
+        ds = str(d_str)[:10]
+        if slug not in latest_past or ds > latest_past[slug]:
+            latest_past[slug] = ds
+    cleared = 0
+    for r in candidates:
+        last_d = latest_past.get(r.slug)
+        if not last_d:
+            continue
+        marked_at = (r.to_try_at or "")[:10]
+        if not marked_at or last_d >= marked_at:
+            r.to_try = False
+            r.to_try_at = None
+            cleared += 1
+    if cleared:
+        try:
+            db.commit()
+        except Exception:  # noqa: BLE001
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            return 0
+    return cleared
+
+
+def set_to_try(db: Session, slug: str, to_try: bool | None = None,
+               *, today: date | None = None) -> dict:
+    """Set or toggle ``to_try`` on a native recipe and return its updated state."""
+    r = get_by_slug(db, slug)
+    if r is None:
+        raise RecipeStoreError("That recipe could not be found in your library.")
+    new_val = (not bool(r.to_try)) if to_try is None else bool(to_try)
+    r.to_try = new_val
+    r.to_try_at = (today or date.today()).isoformat() if new_val else None
+    _touch(r)
+    db.commit()
+    db.refresh(r)
+    return {"slug": r.slug, "to_try": bool(r.to_try)}
+
+
+def clear_to_try_for_slug(db: Session, slug: str) -> bool:
+    """Clear ``to_try`` when a recipe is cooked. Fails soft."""
+    s = (slug or "").strip()
+    if not s:
+        return False
+    try:
+        r = db.query(Recipe).filter(Recipe.slug == s).one_or_none()
+        if r is not None and r.to_try:
+            r.to_try = False
+            r.to_try_at = None
+            db.commit()
+            return True
+    except Exception:  # noqa: BLE001
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+    return False
+
+
 def list_recipes(db: Session, search: str = "", limit: int = 50) -> list[dict]:
     """Recipe summaries, newest first, optionally filtered by a name or tag
     substring (case-insensitive). Shaped like the Mealie recipe summary the
     Recipes page consumes."""
+    sync_past_mealplan_to_try(db)
     q = db.query(Recipe).order_by(Recipe.created_at.desc(), Recipe.id.desc())
     needle = (search or "").strip().lower()
     rows = q.all()
@@ -415,6 +510,7 @@ def list_recipes(db: Session, search: str = "", limit: int = 50) -> list[dict]:
             "orgURL": r.source_url,
             "origin": r.source,
             "categories": _loads_list(r.categories),
+            "to_try": bool(r.to_try),
             "image": f"/recipes/images/{r.id}" if r.image_path else None,
             "rating": None,
         })
@@ -456,6 +552,7 @@ def _detail_dict(db: Session, r: Recipe) -> dict:
         "origin": r.source,
         "tags": _loads_list(r.tags),
         "categories": _loads_list(r.categories),
+        "to_try": bool(r.to_try),
         "image": f"/recipes/images/{r.id}" if r.image_path else None,
         "recipeIngredient": _ingredients_wire(ings),
         "recipeInstructions": _steps_wire(steps),
@@ -468,6 +565,7 @@ def detail(db: Session, slug: str) -> dict | None:
     current_recipe.from_mealie_detail and the preview normalizer both accept
     this dict unchanged, which is what lets the Cook and Current Recipe flows
     work identically in native mode."""
+    sync_past_mealplan_to_try(db)
     r = get_by_slug(db, slug)
     return _detail_dict(db, r) if r else None
 
@@ -482,6 +580,7 @@ def list_with_ingredients(db: Session, limit: int = 200) -> list[dict]:
     add-missing), and cook counts stay keyed the same way, so made-before
     tallies survive a migration. orgURL is deliberately left off so the Cook
     tier badges read "My recipes" rather than a Mealie label."""
+    sync_past_mealplan_to_try(db)
     rows = (db.query(Recipe)
             .order_by(Recipe.created_at.desc(), Recipe.id.desc())
             .limit(max(1, limit))
@@ -528,6 +627,10 @@ def create_from_parsed(db: Session, parsed: dict, *, source: str = "manual",
     src_url = source_url or parsed.get("source_url") or parsed.get("orgURL")
     if not src_url and _looks_like_url(parsed.get("source")):
         src_url = parsed.get("source")
+    raw_to_try = parsed.get("to_try")
+    # Newly created/imported recipes default to "To Try" unless explicitly set
+    # to False (e.g., unchecked in the editor or bulk-migrated from Mealie).
+    is_to_try = True if raw_to_try is None else bool(raw_to_try)
     recipe = Recipe(
         slug=unique_slug(db, name) if slug is None else slug,
         name=name,
@@ -545,6 +648,8 @@ def create_from_parsed(db: Session, parsed: dict, *, source: str = "manual",
         fat_per_serving=_parse_macro(parsed.get("fat_per_serving")),
         tags=json.dumps([str(t) for t in parsed.get("tags") or []]),
         categories=json.dumps([str(c) for c in parsed.get("categories") or []]),
+        to_try=is_to_try,
+        to_try_at=date.today().isoformat() if is_to_try else None,
     )
     db.add(recipe)
     db.flush()
@@ -625,6 +730,13 @@ def update_from_parsed(db: Session, slug: str, parsed: dict, *,
         r.tags = json.dumps([str(t) for t in parsed.get("tags") or []])
     if "categories" in parsed:
         r.categories = json.dumps([str(c) for c in parsed.get("categories") or []])
+    if "to_try" in parsed and parsed.get("to_try") is not None:
+        new_to_try = bool(parsed.get("to_try"))
+        if new_to_try and not r.to_try:
+            r.to_try_at = date.today().isoformat()
+        elif not new_to_try:
+            r.to_try_at = None
+        r.to_try = new_to_try
     # Replace the ingredient and step rows wholesale: the editor posts the full
     # lists, so a rewrite keeps ordering and positions correct without diffing.
     (db.query(RecipeIngredient)

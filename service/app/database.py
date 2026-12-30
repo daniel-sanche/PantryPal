@@ -350,6 +350,8 @@ _COLUMN_ADDITIONS: dict[str, list[tuple[str, str]]] = {
         ("protein_per_serving", "FLOAT"),
         ("carbs_per_serving", "FLOAT"),
         ("fat_per_serving", "FLOAT"),
+        ("to_try", "INTEGER DEFAULT 0"),
+        ("to_try_at", "VARCHAR"),
     ],
     # FoodAssistant-zq7k: ingredient section headings (grouped recipes). NULL on
     # every existing row, which reads as ungrouped, exactly as before.

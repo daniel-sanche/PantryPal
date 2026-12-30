@@ -44,6 +44,7 @@
     var el = $('cook-cat-tabs');
     if (!el) return;
     var tabs = RECIPE_CATEGORIES.slice();
+    if (NATIVE_BACKEND) tabs.push('To Try');
     tabs.push('All'); // All always last
     if (tabs.indexOf(activeCategory) === -1) {
       activeCategory = tabs[0] || 'All';
@@ -260,6 +261,7 @@
       + '<a href="#" class="fw-semibold text-decoration-none d-block text-truncate" '
       + 'data-on-click="openCookPreview(' + cidArg + '); return false;">' + PR.esc(s.name) + '</a>'
       + '<div class="d-flex flex-wrap gap-1 mt-1">'
+      + (s.to_try ? '<span class="badge pr-to-try-badge" data-card-totry="' + PR.esc(cid) + '">To Try</span>' : '')
       + coverageBadge(s)
       + expiringBadge(s)
       + (s.calories_per_serving != null && s.calories_per_serving !== '' ? '<span class="badge text-bg-secondary" title="' + PR.esc(nutTitle) + '">' + Number(s.calories_per_serving) + ' cal</span>' : '')
@@ -315,7 +317,10 @@
 
     try {
       var params = new URLSearchParams();
-      if (activeCategory && activeCategory !== 'All') {
+      if (activeCategory === 'To Try') {
+        params.set('to_try', '1');
+        params.set('external', 'false');
+      } else if (activeCategory && activeCategory !== 'All') {
         params.set('category', activeCategory);
       }
       var r = await fetch('mealie/suggest?' + params.toString());
@@ -341,14 +346,22 @@
         primaryHtml += renderTierGroup('With Pantry Staples', 'bi-egg-fried', 'info', staples);
       }
       if (!primaryHtml) {
-        var catNote = activeCategory && activeCategory !== 'All'
-          ? ' in <strong>' + PR.esc(activeCategory) + '</strong>'
-          : '';
-        primaryHtml = '<div class="text-secondary small py-4 px-3 border rounded text-center">'
-          + 'No saved recipes ready from current stock' + catNote + '.'
-          + (shopping.length ? ' Check <strong>Worth a Shop Run</strong> below' : '')
-          + (activeCategory !== 'All' ? ' or switch to <a href="#" data-on-click="selectCookCategory(\'All\'); return false;">All</a>.' : '.')
-          + '</div>';
+        if (activeCategory === 'To Try') {
+          primaryHtml = '<div class="text-secondary small py-4 px-3 border rounded text-center">'
+            + 'No <strong>To Try</strong> recipes ready from current stock.'
+            + (shopping.length ? ' Check <strong>Worth a Shop Run</strong> below,' : '')
+            + ' or switch to <a href="#" data-on-click="selectCookCategory(\'All\'); return false;">All</a>.'
+            + '</div>';
+        } else {
+          var catNote = activeCategory && activeCategory !== 'All'
+            ? ' in <strong>' + PR.esc(activeCategory) + '</strong>'
+            : '';
+          primaryHtml = '<div class="text-secondary small py-4 px-3 border rounded text-center">'
+            + 'No saved recipes ready from current stock' + catNote + '.'
+            + (shopping.length ? ' Check <strong>Worth a Shop Run</strong> below' : '')
+            + (activeCategory !== 'All' ? ' or switch to <a href="#" data-on-click="selectCookCategory(\'All\'); return false;">All</a>.' : '.')
+            + '</div>';
+        }
       }
       primaryEl.innerHTML = primaryHtml;
 
@@ -416,6 +429,53 @@
     }
   }
 
+  var cookPreviewCategories = [];
+
+  function renderCookPreviewTags(categories, isToTry, showToTryToggle) {
+    var wrap = $('cpv-tags');
+    if (!wrap) return;
+    var cats = Array.isArray(categories) ? categories.filter(Boolean) : [];
+    cookPreviewCategories = cats;
+    var parts = cats.map(function (c) {
+      return '<span class="badge rounded-pill text-bg-secondary bg-opacity-25 text-body border px-2 py-1" style="font-size:0.78rem;font-weight:500;">'
+        + PR.esc(c) + '</span>';
+    });
+    if (showToTryToggle) {
+      var on = !!isToTry;
+      parts.push(
+        '<button type="button" id="cpv-to-try" class="btn btn-sm rounded-pill py-0 px-2 ' + (on ? 'btn-to-try' : 'btn-outline-to-try') + '" '
+        + 'style="font-size:0.78rem;" aria-pressed="' + (on ? 'true' : 'false') + '" '
+        + 'title="' + (on ? 'Marked To Try — click to clear' : 'Mark as To Try') + '" '
+        + 'data-on-click="toggleCookPreviewToTry(this)">'
+        + '<i class="bi ' + (on ? 'bi-bookmark-fill' : 'bi-bookmark') + ' me-1"></i>' + (on ? 'To Try' : 'Mark to try') + '</button>'
+      );
+    }
+    wrap.innerHTML = parts.join('');
+    wrap.classList.toggle('d-none', !parts.length);
+  }
+
+  async function toggleCookPreviewToTry(btn) {
+    if (!cookPreview || cookPreview.source !== 'mealie' || !cookPreview.slug) return;
+    if (btn) btn.disabled = true;
+    try {
+      var r = await fetch('mealie/recipes/' + encodeURIComponent(cookPreview.slug) + '/to-try', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      var d = await r.json();
+      if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+      var on = !!d.to_try;
+      cookPreview.to_try = on;
+      renderCookPreviewTags(cookPreviewCategories, on, true);
+      showToast(on ? 'Marked as To Try.' : 'Removed from To Try.');
+      loadSuggestions();
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      showToast('Could not update To Try: ' + (e.message || e), true);
+    }
+  }
+
   async function openCookPreview(cid) {
     var s = cardIndex[cid];
     if (!s) return;
@@ -442,6 +502,7 @@
       if (canEdit) editBtn.href = 'ui/recipes?recipe=' + encodeURIComponent(s.slug) + '&edit=1';
       else editBtn.removeAttribute('href');
     }
+    renderCookPreviewTags([], false, false);
     var saveBtn = $('cpv-save');
     if (saveBtn) {
       var showSave = s.source !== 'mealie';
@@ -473,6 +534,9 @@
       var d = await r.json();
       if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
       $('cpv-name').textContent = d.name || s.name || 'Recipe';
+      var showCookToTry = s.source === 'mealie' && NATIVE_BACKEND && !!s.slug;
+      if (showCookToTry) s.to_try = !!d.to_try;
+      renderCookPreviewTags(d.categories, !!d.to_try, showCookToTry);
       var img = $('cpv-image');
       var imgSrc = safeUrl(d.image || s.image);
       img.classList.toggle('d-none', !imgSrc);
@@ -1042,6 +1106,7 @@
   }
 
   window.selectCookCategory = selectCookCategory;
+  window.toggleCookPreviewToTry = toggleCookPreviewToTry;
   window.toggleCookSection = toggleCookSection;
   window.toggleCardIngredients = toggleCardIngredients;
   window.loadSuggestions = loadSuggestions;

@@ -566,3 +566,29 @@ body.cr-cooking .sa-exit { display: none !important; }
   color: var(--bs-info-text-emphasis, var(--bs-info));
   font-weight: 500;
 }
+
+/* "To Try" recipe badge & filter/toggle controls: distinct violet accent so it
+   never collides with green (in stock), cyan (staples), or amber (expiring). */
+.pr-to-try-badge {
+  background-color: #6f42c1 !important;
+  color: #fff !important;
+}
+.btn-outline-to-try {
+  color: #b197fc;
+  border-color: rgba(139, 92, 246, 0.55);
+}
+.btn-outline-to-try:hover,
+.btn-outline-to-try.active,
+.btn-to-try {
+  background-color: #6f42c1;
+  border-color: #6f42c1;
+  color: #fff;
+}
+[data-bs-theme="light"] .btn-outline-to-try {
+  color: #6f42c1;
+  border-color: rgba(111, 66, 193, 0.55);
+}
+[data-bs-theme="light"] .btn-outline-to-try:hover,
+[data-bs-theme="light"] .btn-outline-to-try.active {
+  color: #fff;
+}

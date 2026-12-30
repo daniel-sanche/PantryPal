@@ -342,9 +342,13 @@ function recipeRow(r) {
     if (r.carbs_per_serving != null && r.carbs_per_serving !== '') nutParts.push(`${Number(r.carbs_per_serving)}g carbs`);
     if (r.fat_per_serving != null && r.fat_per_serving !== '') nutParts.push(`${Number(r.fat_per_serving)}g fat`);
     const nutTitle = nutParts.length ? `Per ${r.serving_size || '1 plate'}: ${nutParts.join(' · ')}` : '';
-    const metaBadges = cats.map(c =>
-      `<span class="badge text-bg-secondary bg-opacity-25 text-body border" style="font-size:0.72rem;font-weight:500;">${PR.esc(c)}</span>`
-    );
+    const metaBadges = [];
+    if (r.to_try) {
+      metaBadges.push('<span class="badge pr-to-try-badge">To Try</span>');
+    }
+    cats.forEach(c => {
+      metaBadges.push(`<span class="badge text-bg-secondary bg-opacity-25 text-body border" style="font-size:0.72rem;font-weight:500;">${PR.esc(c)}</span>`);
+    });
     if (r.calories_per_serving != null && r.calories_per_serving !== '') {
       metaBadges.push(`<span class="badge bg-secondary" title="${PR.esc(nutTitle)}">${Number(r.calories_per_serving)} cal</span>`);
     }
@@ -544,6 +548,72 @@ async function cartFromRecipesPreview(btn) {
   }
 }
 
+function renderPreviewTags(categories, isToTry, showToTryToggle) {
+  const wrap = document.getElementById('pv-tags');
+  if (!wrap) return;
+  const cats = Array.isArray(categories) ? categories.filter(Boolean) : [];
+  const parts = cats.map(c =>
+    `<span class="badge rounded-pill text-bg-secondary bg-opacity-25 text-body border px-2 py-1" style="font-size:0.78rem;font-weight:500;">${PR.esc(c)}</span>`
+  );
+  if (showToTryToggle) {
+    const on = !!isToTry;
+    parts.push(
+      `<button type="button" id="pv-to-try" class="btn btn-sm rounded-pill py-0 px-2 ${on ? 'btn-to-try' : 'btn-outline-to-try'}" `
+      + `style="font-size:0.78rem;" aria-pressed="${on ? 'true' : 'false'}" `
+      + `title="${on ? 'Marked To Try — click to clear' : 'Mark as To Try'}" `
+      + `data-on-click="togglePreviewToTry(this)">`
+      + `<i class="bi ${on ? 'bi-bookmark-fill' : 'bi-bookmark'} me-1"></i>${on ? 'To Try' : 'Mark to try'}</button>`
+    );
+  }
+  wrap.innerHTML = parts.join('');
+  wrap.classList.toggle('d-none', !parts.length);
+}
+
+async function toggleRecipeToTry(slug, btn) {
+  if (!NATIVE_BACKEND || recipesOffline || !slug) return;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(`mealie/recipes/${encodeURIComponent(slug)}/to-try`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({}),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+    const on = !!d.to_try;
+    lastLoadedItems.forEach(item => {
+      if (item && item.source === 'mealie' && item.slug === slug) {
+        item.to_try = on;
+        if (item.detail) item.detail.to_try = on;
+      }
+    });
+    if (cachedRecipeDetails[String(slug)]) {
+      cachedRecipeDetails[String(slug)].to_try = on;
+      rStorageSet(RECIPES_DETAILS_CACHE_KEY, cachedRecipeDetails);
+    }
+    if (cachedRecipesList && Array.isArray(cachedRecipesList.items)) {
+      cachedRecipesList.items.forEach(item => {
+        if (item && item.slug === slug) item.to_try = on;
+      });
+      rStorageSet(RECIPES_LIST_CACHE_KEY, cachedRecipesList);
+    }
+    if (mealiePreview && mealiePreview.slug === slug) {
+      if (previewDetailData) previewDetailData.to_try = on;
+      renderPreviewTags(previewDetailData ? previewDetailData.categories : [], on, true);
+    }
+    renderCategoryTabsAndList();
+    showToast(on ? 'Marked as To Try.' : 'Removed from To Try.');
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    showToast('Could not update To Try: ' + e.message, true);
+  }
+}
+
+async function togglePreviewToTry(btn) {
+  if (!mealiePreview || !mealiePreview.slug) return;
+  await toggleRecipeToTry(mealiePreview.slug, btn);
+}
+
 function renderMealiePreviewDetail(d, fallbackName) {
   previewDetailData = d;
   const show = (id, on) => document.getElementById(id).classList.toggle('d-none', !on);
@@ -582,6 +652,7 @@ function renderMealiePreviewDetail(d, fallbackName) {
   link.classList.toggle('d-none', !sourceUrl);
   if (sourceUrl) link.href = sourceUrl;
   syncPreviewCartButton(d, true);
+  renderPreviewTags(d.categories, !!d.to_try, Boolean(NATIVE_BACKEND && !recipesOffline));
   show('pv-loading', false); show('pv-body', true);
   document.getElementById('pv-cook').disabled = false;
 }
@@ -599,6 +670,7 @@ async function openMealiePreview(slug, name) {
   if (cartBtn) cartBtn.classList.add('d-none');
   // Read-only: already saved, so no Save button.
   document.getElementById('pv-save').classList.add('d-none');
+  renderPreviewTags([], false, false);
   // Offer "Parse ingredients" for a saved recipe when AI is set up and online.
   const parseBtn = document.getElementById('pv-parse');
   parseBtn.classList.toggle('d-none', !AI_CONFIGURED || recipesOffline);
@@ -731,7 +803,7 @@ function renderCategoryTabsAndList() {
       tabsEl.classList.add('d-none');
     } else {
       // Build tab list: configured categories in order, any extra categories on
-      // saved recipes, Uncategorized (only if needed), and All LAST.
+      // saved recipes, Uncategorized (only if needed), To Try (native), and All LAST.
       const configuredLower = new Set(RECIPE_CATEGORIES.map(c => c.toLowerCase()));
       const extras = [];
       saved.forEach(r => {
@@ -745,12 +817,16 @@ function renderCategoryTabsAndList() {
         });
       });
       const uncatCount = saved.filter(r => !(r.categories || []).length).length;
+      const toTryCount = saved.filter(r => !!r.to_try).length;
       const tabs = [];
       [...RECIPE_CATEGORIES, ...extras].forEach(name => {
         tabs.push({ key: name, label: name, count: saved.filter(r => recipeHasCategory(r, name)).length });
       });
       if (uncatCount > 0) {
         tabs.push({ key: '__uncategorized__', label: 'Uncategorized', count: uncatCount });
+      }
+      if (NATIVE_BACKEND) {
+        tabs.push({ key: '__to_try__', label: 'To Try', count: toTryCount });
       }
       tabs.push({ key: 'All', label: 'All', count: saved.length });
 
@@ -781,6 +857,7 @@ function renderCategoryTabsAndList() {
   if (showTabs && !search && activeCategoryTab !== 'All') {
     visible = items.filter(r => {
       if (r.source !== 'mealie') return true;
+      if (activeCategoryTab === '__to_try__') return !!r.to_try;
       if (activeCategoryTab === '__uncategorized__') return !(r.categories || []).length;
       return recipeHasCategory(r, activeCategoryTab);
     });
@@ -796,6 +873,13 @@ function renderCategoryTabsAndList() {
   }
 
   if (!visible.length) {
+    if (activeCategoryTab === '__to_try__') {
+      el.innerHTML = `<div class="text-secondary small p-3 border rounded text-center">
+        No recipes marked <strong>To Try</strong> yet. Open any recipe to mark it, or switch to
+        <a href="#" data-on-click="selectCategoryTab('All'); return false;">All</a>.
+      </div>`;
+      return;
+    }
     const label = activeCategoryTab === '__uncategorized__' ? 'Uncategorized' : activeCategoryTab;
     el.innerHTML = `<div class="text-secondary small p-3 border rounded text-center">
       No recipes in <strong>${PR.esc(label)}</strong> yet. Edit a recipe to add it here, or switch to
@@ -867,6 +951,7 @@ async function openPreview(externalId, source) {
   const show = (id, on) => document.getElementById(id).classList.toggle('d-none', !on);
   show('pv-loading', true); show('pv-body', false); show('pv-error', false);
   document.getElementById('pv-name').textContent = 'Recipe';
+  renderPreviewTags([], false, false);
   const badgesEl = document.getElementById('pv-ing-badges');
   if (badgesEl) badgesEl.innerHTML = '';
   const cartBtn = document.getElementById('pv-cart');
@@ -1272,7 +1357,15 @@ function toggleEditorCategory(btn) {
   btn.classList.toggle('btn-outline-secondary', !next);
 }
 
-function renderEditorCategories(selected) {
+function toggleEditorToTry(btn) {
+  const next = btn.getAttribute('aria-pressed') !== 'true';
+  btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+  btn.classList.toggle('btn-to-try', next);
+  btn.classList.toggle('btn-outline-to-try', !next);
+  btn.innerHTML = `<i class="bi ${next ? 'bi-bookmark-fill' : 'bi-bookmark'} me-1"></i>To Try`;
+}
+
+function renderEditorCategories(selected, isToTry) {
   const wrap = document.getElementById('ed-categories');
   if (!wrap) return;
   const sel = Array.isArray(selected) ? selected.map(s => String(s || '').trim()).filter(Boolean) : [];
@@ -1285,7 +1378,7 @@ function renderEditorCategories(selected) {
       options.push(c);
     }
   });
-  wrap.innerHTML = options.map(cat => {
+  let html = options.map(cat => {
     const on = selLower.has(cat.toLowerCase());
     return `<button type="button" class="btn btn-sm recipe-cat-pill-pick ${on ? 'btn-primary' : 'btn-outline-secondary'}"
                     aria-pressed="${on ? 'true' : 'false'}" data-category="${PR.esc(cat)}"
@@ -1293,12 +1386,23 @@ function renderEditorCategories(selected) {
               ${PR.esc(cat)}
             </button>`;
   }).join('');
+  if (NATIVE_BACKEND) {
+    const on = !!isToTry;
+    html += `<button type="button" id="ed-to-try"
+                     class="btn btn-sm recipe-cat-pill-pick ${on ? 'btn-to-try' : 'btn-outline-to-try'}"
+                     aria-pressed="${on ? 'true' : 'false'}"
+                     title="Mark as To Try (auto-clears once cooked or planned meal date passes)"
+                     data-on-click="toggleEditorToTry(this)">
+               <i class="bi ${on ? 'bi-bookmark-fill' : 'bi-bookmark'} me-1"></i>To Try
+             </button>`;
+  }
+  wrap.innerHTML = html;
 }
 
 function editorSelectedCategories() {
   const wrap = document.getElementById('ed-categories');
   if (!wrap) return [];
-  return [...wrap.querySelectorAll('button[aria-pressed="true"]')]
+  return [...wrap.querySelectorAll('button[data-category][aria-pressed="true"]')]
     .map(b => b.dataset.category)
     .filter(Boolean);
 }
@@ -1326,7 +1430,8 @@ function fillEditorFields(recipe) {
   document.getElementById('ed-time').value = recipe?.total_time || '';
   document.getElementById('ed-ingredients').value = ingredientsToText(recipe);
   document.getElementById('ed-instructions').value = instructionsToText(recipe);
-  renderEditorCategories(recipe?.categories || []);
+  const initToTry = editingSlug ? !!recipe?.to_try : (recipe?.to_try !== false);
+  renderEditorCategories(recipe?.categories || [], initToTry);
 }
 
 function instructionsToText(recipe) {
@@ -1375,6 +1480,7 @@ function editorToRecipe() {
   const srvSizeEl = document.getElementById('ed-serving-size');
   const parsedIngredients = parseIngredientLines(document.getElementById('ed-ingredients').value);
   const parsedInstructions = parseInstructionLines(document.getElementById('ed-instructions').value);
+  const toTryEl = document.getElementById('ed-to-try');
   return {
     name: document.getElementById('ed-name').value.trim(),
     description: document.getElementById('ed-description').value.trim(),
@@ -1388,6 +1494,7 @@ function editorToRecipe() {
     cook_time: cookEl ? cookEl.value.trim() : '',
     total_time: document.getElementById('ed-time').value.trim(),
     categories: editorSelectedCategories(),
+    ...(toTryEl ? { to_try: toTryEl.getAttribute('aria-pressed') === 'true' } : {}),
     ingredients: parsedIngredients.ingredients,
     ingredient_sections: parsedIngredients.ingredient_sections,
     instructions: parsedInstructions.instructions,
@@ -1457,6 +1564,7 @@ async function openRecipeEditor(slug, name) {
       prep_time: d.prep_time, cook_time: d.cook_time,
       total_time: d.total_time, image: d.image,
       categories: d.categories || [],
+      to_try: !!d.to_try,
       ingredients: d.ingredients, ingredient_sections: d.ingredient_sections,
       instructions: d.instructions, instruction_sections: d.instruction_sections,
     }, '', slug);
@@ -1498,6 +1606,7 @@ async function optimizeDraft(btn) {
     fillEditorFields({
       ...d.recipe,
       categories: d.recipe?.categories?.length ? d.recipe.categories : body.categories,
+      to_try: body.to_try,
       serving_size: d.recipe?.serving_size || body.serving_size,
       calories_per_serving: d.recipe?.calories_per_serving ?? body.calories_per_serving,
       protein_per_serving: d.recipe?.protein_per_serving ?? body.protein_per_serving,

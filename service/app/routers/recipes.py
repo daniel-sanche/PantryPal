@@ -170,6 +170,7 @@ async def migrate_from_mealie(db: Session = Depends(get_db)):
 
     def _save(detail: dict, name: str, slug: str) -> dict:
         parsed, structured = _mealie_parsed(detail)
+        parsed["to_try"] = False
         return recipe_store.create_from_parsed(
             db, parsed, source="mealie",
             source_url=detail.get("orgURL"),

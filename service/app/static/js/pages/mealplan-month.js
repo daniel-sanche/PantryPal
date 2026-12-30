@@ -323,7 +323,9 @@
           + (seg.isEnd ? '' : ' mp-cont-right');
         var icon = eatOut
           ? '<i class="bi bi-shop me-1 flex-shrink-0"></i>'
-          : (e.recipe_slug ? '<i class="bi bi-book me-1 flex-shrink-0 opacity-75"></i>' : '');
+          : (e.recipe_to_try && !seg.isPast
+              ? '<i class="bi bi-bookmark-fill me-1 flex-shrink-0" title="To Try"></i>'
+              : (e.recipe_slug ? '<i class="bi bi-book me-1 flex-shrink-0 opacity-75"></i>' : ''));
         var daysTag = (seg.isStart && seg.span > 1)
           ? '<span class="mp-span-days">' + seg.span + 'd</span>'
           : '';
@@ -333,7 +335,9 @@
         var rightHandle = (canEdit && seg.isEnd)
           ? '<span class="mp-handle mp-handle-right" data-handle="right" title="Drag to resize duration"></span>'
           : '';
-        var titleAttr = e.title + (seg.span > 1 ? ' (' + seg.span + ' days)' : '');
+        var titleAttr = e.title
+          + (e.recipe_to_try && !seg.isPast ? ' · To Try' : '')
+          + (seg.span > 1 ? ' (' + seg.span + ' days)' : '');
         return '<div class="' + cls + '" data-entry-id="' + e.id + '" '
           + 'style="grid-column: ' + seg.colStart + ' / span ' + seg.colSpan + '; grid-row: ' + rowNum + ';" '
           + 'title="' + PR.esc(titleAttr) + '">'
@@ -747,11 +751,15 @@
 
   function syncSuggestFilterUI() {
     var mealBtn = $('mp-sug-filter-meal');
+    var toTryBtn = $('mp-sug-filter-totry');
     var allBtn = $('mp-sug-filter-all');
     var catLabel = mealTypeToCategory($('mp-type') ? $('mp-type').value : 'dinner');
     if (mealBtn) {
       mealBtn.textContent = catLabel;
       mealBtn.className = suggestFilterMode === 'meal' ? 'btn btn-primary' : 'btn btn-outline-secondary';
+    }
+    if (toTryBtn) {
+      toTryBtn.className = suggestFilterMode === 'totry' ? 'btn btn-primary' : 'btn btn-outline-secondary';
     }
     if (allBtn) {
       allBtn.className = suggestFilterMode === 'all' ? 'btn btn-primary' : 'btn btn-outline-secondary';
@@ -774,6 +782,9 @@
 
     var typed = ($('mp-title') && $('mp-title').value || '').trim().toLowerCase();
     var items = suggestItems || [];
+    if (suggestFilterMode === 'totry') {
+      items = items.filter(function (s) { return !!s.to_try; });
+    }
     if (typed && !selectedRecipeSlug) {
       items = items.filter(function (s) {
         return String(s.name || '').toLowerCase().indexOf(typed) !== -1;
@@ -781,7 +792,10 @@
     }
 
     if (!items.length) {
-      if (typed && !selectedRecipeSlug && suggestItems.length) {
+      if (suggestFilterMode === 'totry' && suggestItems.length) {
+        body.innerHTML = '<div class="text-secondary small py-2 text-center">No <strong>To Try</strong> recipes yet. '
+          + '<button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-on-click="mpSetSuggestFilter(\'all\')">Show all recipes</button></div>';
+      } else if (typed && !selectedRecipeSlug && suggestItems.length) {
         body.innerHTML = '<div class="text-secondary small py-2 text-center">No suggested recipes match "' + PR.esc(typed) + '".</div>';
       } else if (suggestFilterMode === 'meal') {
         body.innerHTML = '<div class="text-secondary small py-2 text-center">No recipes in this category yet. '
@@ -805,6 +819,10 @@
       var expBadge = exp.length
         ? '<span class="badge text-bg-warning text-dark" title="Uses expiring: ' + PR.esc(exp.join(', ')) + '">'
           + '<i class="bi bi-clock-history me-1"></i>' + exp.length + '</span>'
+        : '';
+
+      var toTryBadge = s.to_try
+        ? '<span class="badge pr-to-try-badge" title="Haven\'t tried yet">To Try</span>'
         : '';
 
       var subHtml = '';
@@ -839,6 +857,7 @@
         + (img ? '<img src="' + PR.esc(img) + '" alt="" class="mp-sug-img" loading="lazy" data-on-error="this.remove()">' : '')
         + '<div class="mp-sug-badges">'
         + '<span class="badge ' + badgeCls + '">' + PR.esc(badgeTxt) + '</span>'
+        + toTryBadge
         + expBadge
         + '</div>'
         + (isSel ? '<span class="mp-sug-check" aria-hidden="true"><i class="bi bi-check-lg"></i></span>' : '')
@@ -867,7 +886,9 @@
     if (!sec || !body || editingId != null) return;
     syncSuggestFilterUI();
     var dt = ($('mp-date') && $('mp-date').value) || todayIso();
-    var cat = suggestFilterMode === 'all' ? 'All' : mealTypeToCategory($('mp-type') ? $('mp-type').value : 'dinner');
+    var cat = (suggestFilterMode === 'all' || suggestFilterMode === 'totry')
+      ? 'All'
+      : mealTypeToCategory($('mp-type') ? $('mp-type').value : 'dinner');
     var seq = ++suggestSeq;
     body.innerHTML = '<div class="text-secondary small py-3 text-center">'
       + '<span class="spinner-border spinner-border-sm me-2"></span>Finding best recipes for ' + PR.esc(prettyShortDate(dt)) + '…</div>';
@@ -893,7 +914,7 @@
   }
 
   function mpSetSuggestFilter(mode) {
-    suggestFilterMode = mode === 'all' ? 'all' : 'meal';
+    suggestFilterMode = (mode === 'all' || mode === 'totry') ? mode : 'meal';
     syncSuggestFilterUI();
     loadMealSuggestions();
   }
@@ -972,10 +993,13 @@
       var meta = rec.servings
         ? PR.esc(rec.servings) + ' (~' + est.days + 'd)'
         : (est.days > 1 ? '~' + est.days + 'd' : '1d');
+      var toTryPill = rec.to_try
+        ? '<span class="badge pr-to-try-badge ms-2" style="font-size:0.65rem;">To Try</span>'
+        : '';
       return '<button type="button" role="option" aria-selected="' + (idx === acIndex ? 'true' : 'false') + '" '
         + 'class="list-group-item list-group-item-action mp-ac-item ' + (idx === acIndex ? 'active' : '') + '" '
         + 'data-on-click="mpPickRecipe(' + idx + ')">'
-        + '<span class="text-truncate"><i class="bi bi-book text-success me-2"></i>' + PR.esc(rec.name) + '</span>'
+        + '<span class="text-truncate d-flex align-items-center"><i class="bi bi-book text-success me-2 flex-shrink-0"></i><span class="text-truncate">' + PR.esc(rec.name) + '</span>' + toTryPill + '</span>'
         + '<small class="text-secondary flex-shrink-0">' + meta + '</small>'
         + '</button>';
     }).join('');

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, ForeignKey, Integer, String, Float, Text
+from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, Float, Text
 from datetime import datetime, timezone
 from ..database import Base
 
@@ -258,6 +258,11 @@ class Recipe(Base):
     fat_per_serving = Column(Float, nullable=True)
     tags = Column(Text, default="[]")            # JSON array of strings
     categories = Column(Text, default="[]")      # JSON array of strings
+    # PantryPal: "To Try" flag for recipes the user hasn't made yet. Existing
+    # rows default to False; newly added/imported recipes default to True and
+    # auto-clear once cooked or once a planned meal date passes.
+    to_try = Column(Boolean, default=False)
+    to_try_at = Column(String, nullable=True)    # YYYY-MM-DD when marked to_try
     created_at = Column(
         String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )
