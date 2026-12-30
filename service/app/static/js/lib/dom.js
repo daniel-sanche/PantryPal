@@ -559,10 +559,20 @@
     var dismissedIds = {};     // id -> dismissed timestamp (ms), prevents re-ringing from stale polls
     var repeatHandle = null;
     var lastChimeAt = 0;
-    var REPEAT_MS = 4000;      // repeat 3-tone chime every 4s until dismissed
-    var MAX_RING_MS = 180000;  // stop repeating after 3 min if unattended
+    var REPEAT_MS = 4000;      // repeat 3-tone chime every 4s indefinitely until dismissed
     var DISMISS_HOLD_MS = 10000;
     var pendingRing = false;
+    var stateListeners = [];
+
+    function isUnlocked() {
+      return !!(htmlUnlocked || (ctx && ctx.state === 'running'));
+    }
+
+    function notifyState() {
+      for (var i = 0; i < stateListeners.length; i++) {
+        try { stateListeners[i](); } catch (e) { }
+      }
+    }
 
     function isQuiet() {
       try {
@@ -676,18 +686,18 @@
         (window.AudioContext || window.webkitAudioContext);
       if (!Ctx) return null;
       if (!ctx || ctx.state === 'closed') {
-        try { ctx = new Ctx(); } catch (e) { return null; }
+        try {
+          ctx = new Ctx();
+          try {
+            ctx.onstatechange = function () { notifyState(); };
+          } catch (e2) { }
+        } catch (e) { return null; }
       }
       return ctx;
     }
 
     function hasActive() {
-      var now = Date.now();
-      var keys = Object.keys(activeIds);
-      for (var i = 0; i < keys.length; i++) {
-        if (now - activeIds[keys[i]] < MAX_RING_MS) return true;
-      }
-      return false;
+      return Object.keys(activeIds).length > 0;
     }
 
     function scheduleWebAudioNotes(c) {
@@ -720,19 +730,22 @@
       try {
         if (c.state !== 'running' && typeof c.resume === 'function') {
           pendingRing = true;
+          notifyState();
           var p = c.resume();
           if (p && typeof p.then === 'function') {
             p.then(function () {
               if (c.state === 'running') {
                 pendingRing = false;
                 scheduleWebAudioNotes(c);
+                notifyState();
               }
-            }).catch(function () { });
+            }).catch(function () { notifyState(); });
           }
           return false;
         }
         pendingRing = false;
         scheduleWebAudioNotes(c);
+        notifyState();
         return true;
       } catch (e) {
         return false;
@@ -758,13 +771,18 @@
             p.then(function () {
               htmlUnlocked = true;
               pendingRing = false;
+              notifyState();
             }).catch(function () {
               // Blocked before first gesture or unsupported: try Web Audio.
-              if (!playWebAudio()) pendingRing = true;
+              if (!playWebAudio()) {
+                pendingRing = true;
+                notifyState();
+              }
             });
           } else {
             htmlUnlocked = true;
             pendingRing = false;
+            notifyState();
           }
           return true;
         } catch (e) { /* fall through to Web Audio */ }
@@ -792,16 +810,19 @@
                   playBurst(false);
                 }
               }
+              notifyState();
             }).catch(function () {
               if (playSeq === seq) {
                 try { el.muted = false; } catch (e) { }
               }
+              notifyState();
             });
           } else {
             htmlUnlocked = true;
             if (playSeq === seq) {
               try { el.pause(); el.currentTime = 0; el.muted = false; } catch (e) { }
             }
+            notifyState();
           }
         } catch (e) {
           try { el.muted = false; } catch (e2) { }
@@ -820,7 +841,8 @@
                 pendingRing = false;
                 playBurst(false);
               }
-            }).catch(function () { });
+              notifyState();
+            }).catch(function () { notifyState(); });
           }
         }
         if (typeof c.createBuffer === 'function' && typeof c.createBufferSource === 'function') {
@@ -956,7 +978,14 @@
       syncExpired: syncExpired,
       dismiss: dismiss,
       stop: stop,
-      isQuiet: isQuiet
+      isQuiet: isQuiet,
+      isUnlocked: isUnlocked,
+      isPendingRing: function () { return !!pendingRing; },
+      onStateChange: function (fn) {
+        if (typeof fn === 'function' && stateListeners.indexOf(fn) === -1) {
+          stateListeners.push(fn);
+        }
+      }
     };
   })();
 

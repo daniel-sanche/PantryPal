@@ -159,6 +159,9 @@ global.document = {
 };
 
 const PR = require(process.argv[1]);
+const unlockedBefore = PR.timerAudio.isUnlocked();
+let stateChanges = 0;
+PR.timerAudio.onStateChange(() => { stateChanges++; });
 PR.timerAudio.unlock();
 const afterUnlock = {
   sessionType: navigator.audioSession.type,
@@ -167,6 +170,8 @@ const afterUnlock = {
   htmlAudiblePlays,
   resumeCalls,
   bufferStarts,
+  unlockedBefore,
+  unlockedAfter: PR.timerAudio.isUnlocked(),
 };
 
 // First expiry plays audible HTML <audio> WAV chime on iPad media channel.
@@ -209,7 +214,11 @@ console.log(JSON.stringify({
         "htmlAudiblePlays": 0,
         "resumeCalls": 1,
         "bufferStarts": 1,
+        "unlockedBefore": False,
+        "unlockedAfter": True,
     }
+    assert "MAX_RING_MS" not in (static_js / "lib" / "dom.js").read_text(encoding="utf-8")
+    assert 'id="timerAudioWarn"' in timers_tpl
     assert out["afterExpire"] == {"htmlAudiblePlays": 1}
     assert out["afterStale"] == out["beforeStale"]
     assert out["afterQuietExpire"] == out["beforeQuiet"]

@@ -58,7 +58,53 @@ def test_create_timer_shape_and_running():
 
 def test_create_timer_blank_label_gets_default():
     t = timers.create_timer("  ", 5)
-    assert t["label"].startswith("Timer ")
+    assert t["label"] == "Timer 1"
+
+
+def test_default_timer_label_resets_when_all_timers_cleared():
+    t1 = timers.create_timer("", 60)
+    t2 = timers.create_timer("", 60)
+    assert t1["label"] == "Timer 1"
+    assert t2["label"] == "Timer 2"
+
+    # Cancelling Timer 1 frees the slot for the next unnamed timer
+    assert timers.cancel_timer(t1["id"]) is True
+    t3 = timers.create_timer("", 60)
+    assert t3["label"] == "Timer 1"
+    assert t3["id"] > t2["id"]  # internal IDs remain monotonic
+
+    # Clearing all timers resets the counter back to Timer 1
+    timers.clear_all()
+    t4 = timers.create_timer("", 60)
+    assert t4["label"] == "Timer 1"
+    assert t4["id"] > t3["id"]
+
+
+def test_timers_page_quick_minutes_no_common_foods_no_done_badge(monkeypatch, tmp_path):
+    import os
+    from fastapi.testclient import TestClient
+    from app.config import settings
+    from app.main import app
+
+    cwd = os.getcwd()
+    os.chdir(Path(__file__).parent.parent / "service")
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(settings, "auth_required", False, raising=False)
+    monkeypatch.setattr(type(settings), "is_configured", lambda self: True)
+    try:
+        with TestClient(app) as c:
+            r = c.get("/ui/timers")
+            assert r.status_code == 200
+            html = r.text
+            assert "Common foods" not in html
+            expected = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30, 45, 60, 90]
+            for m in expected:
+                assert f'data-minutes="{m}"' in html
+        js = (Path(__file__).parent.parent / "service" / "app" / "static" / "js" / "timers-page.js").read_text()
+        assert ">Done</span>" not in js
+        assert "Dismiss</button>" in js
+    finally:
+        os.chdir(cwd)
 
 
 def test_create_timer_rejects_non_positive():
@@ -126,16 +172,22 @@ def test_extend_timer_missing_returns_none():
     assert timers.extend_timer(999, 60) is None
 
 
-def test_extend_timer_expired_returns_none():
+def test_extend_timer_expired_restarts_from_now():
     import time as _time
     t = timers.create_timer("Eggs", 5)
-    # Force expiry without sleeping: move the epoch deadline into the past.
+    # Force expiry well into the past and mark as already rung.
     with timers._lock:
-        timers._timers[t["id"]].deadline_epoch = _time.time() - 1
+        timers._timers[t["id"]].deadline_epoch = _time.time() - 120
+        timers._timers[t["id"]].rang = True
         timers._save_locked()
-    assert timers.extend_timer(t["id"], 60) is None
-    # An expired timer stays listed (it is an alert), it just cannot grow.
-    assert timers.get_timer(t["id"])["expired"] is True
+    out = timers.extend_timer(t["id"], 60)
+    assert out is not None
+    assert out["running"] is True
+    assert out["expired"] is False
+    assert 55 <= out["remaining_seconds"] <= 60.5
+    assert out["total_seconds"] == 65
+    with timers._lock:
+        assert timers._timers[t["id"]].rang is False
 
 
 def test_extend_timer_rejects_non_positive_and_garbage():

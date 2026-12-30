@@ -75,6 +75,7 @@ apply();
 
 var grid = document.getElementById("timersGrid");
 var empty = document.getElementById("timersEmpty");
+var audioWarn = document.getElementById("timerAudioWarn");
 var customForm = document.getElementById("timerCustomForm");
 var customLabel = document.getElementById("timerCustomLabel");
 var customMinutes = document.getElementById("timerCustomMinutes");
@@ -86,6 +87,64 @@ var saverBtn = document.getElementById("startScreensaver");
 // tick locally between polls (the timers API publishes an absolute wall-clock
 // deadline for exactly this cross-surface use).
 var serverTimers = [];
+var origTitle = document.title;
+var titleFlashOn = false;
+var wakeLockSentinel = null;
+
+async function syncWakeLock(active) {
+  if (!navigator.wakeLock || typeof navigator.wakeLock.request !== "function") return;
+  if (active && !document.hidden) {
+    if (wakeLockSentinel) return;
+    try {
+      wakeLockSentinel = await navigator.wakeLock.request("screen");
+      wakeLockSentinel.addEventListener("release", function () {
+        wakeLockSentinel = null;
+      });
+    } catch (e) { /* unsupported context or permission refused */ }
+  } else if (!active && wakeLockSentinel) {
+    try { await wakeLockSentinel.release(); } catch (e) { }
+    wakeLockSentinel = null;
+  }
+}
+
+function updateAudioWarn(timersCount, expiredCount) {
+  if (!audioWarn) return;
+  var ta = window.PR && window.PR.timerAudio;
+  if (!timersCount || !ta || (ta.isQuiet && ta.isQuiet())) {
+    audioWarn.classList.add("d-none");
+    return;
+  }
+  var unlocked = ta.isUnlocked ? ta.isUnlocked() : true;
+  var pending = ta.isPendingRing ? ta.isPendingRing() : false;
+  if (unlocked && !pending) {
+    audioWarn.classList.add("d-none");
+    return;
+  }
+  if (expiredCount > 0) {
+    audioWarn.className = "timer-audio-warn alert alert-danger mb-3";
+    audioWarn.innerHTML =
+      '<i class="bi bi-volume-mute-fill fs-5 flex-shrink-0"></i>' +
+      '<span>Alarm sound is blocked by your browser — tap anywhere to ring!</span>';
+  } else {
+    audioWarn.className = "timer-audio-warn alert alert-warning mb-3";
+    audioWarn.innerHTML =
+      '<i class="bi bi-volume-mute-fill fs-5 flex-shrink-0"></i>' +
+      '<span>Alarm sound isn\'t enabled on this tab yet — tap anywhere so timers can beep when done.</span>';
+  }
+}
+
+function updateTabTitle(expiredLabels) {
+  if (!expiredLabels.length) {
+    titleFlashOn = false;
+    if (document.title !== origTitle) document.title = origTitle;
+    return;
+  }
+  titleFlashOn = !titleFlashOn;
+  var banner = expiredLabels.length === 1
+    ? ("\uD83D\uDD14 " + expiredLabels[0] + " DONE!")
+    : ("\uD83D\uDD14 " + expiredLabels.length + " timers DONE!");
+  document.title = titleFlashOn ? banner : origTitle;
+}
 
 function pad(n) { return n < 10 ? "0" + n : String(n); }
 
@@ -115,6 +174,9 @@ function render() {
     grid.innerHTML = "";
     empty.classList.remove("d-none");
     if (window.PR && window.PR.timerAudio) window.PR.timerAudio.syncExpired([], "page");
+    updateAudioWarn(0, 0);
+    updateTabTitle([]);
+    syncWakeLock(false);
     return;
   }
   empty.classList.add("d-none");
@@ -122,6 +184,7 @@ function render() {
 
   var nowEpoch = Date.now() / 1000;
   var expiredIds = [];
+  var expiredLabels = [];
   var html = "";
   for (var i = 0; i < timers.length; i++) {
     var t = timers[i];
@@ -133,18 +196,22 @@ function render() {
       remaining = t.remaining_seconds;
     }
     var expired = !!t.expired || remaining <= 0;
-    if (expired) expiredIds.push(String(t.id != null ? t.id : (t.label || i)));
     var label = (t.label || "Timer").toString();
+    if (expired) {
+      expiredIds.push(String(t.id != null ? t.id : (t.label || i)));
+      expiredLabels.push(label);
+    }
     var safe = PR.esc(label);
     var cls = expired ? "timer-card timer-expired" : "timer-card";
     var badge = expired
-      ? '<span class="badge bg-danger fs-5">Done</span>'
+      ? ''
       : '<span class="badge bg-success fs-5">Running</span>';
-    var cancel = '<button type="button" class="btn btn-outline-danger timer-cancel" data-id="' +
-      t.id + '">' + (expired ? "Dismiss" : "Cancel") + '</button>';
-    // A running timer offers a one-tap nudge; a finished one has nothing to
-    // extend (the server refuses too), so the button disappears with it.
-    var extend = expired ? '' :
+    var cancel = expired
+      ? '<button type="button" class="btn btn-danger timer-cancel px-4" data-id="' +
+        t.id + '"><i class="bi bi-check2 me-1"></i>Dismiss</button>'
+      : '<button type="button" class="btn btn-outline-danger timer-cancel" data-id="' +
+        t.id + '">Cancel</button>';
+    var extend =
       '<button type="button" class="btn btn-outline-light timer-extend me-2" data-id="' +
       t.id + '"><i class="bi bi-plus-lg me-1"></i>1 min</button>';
     html += '<div class="col-12 col-md-6 col-xl-4">' +
@@ -159,6 +226,9 @@ function render() {
   }
   grid.innerHTML = html;
   if (window.PR && window.PR.timerAudio) window.PR.timerAudio.syncExpired(expiredIds, "page");
+  updateAudioWarn(timers.length, expiredIds.length);
+  updateTabTitle(expiredLabels);
+  syncWakeLock(timers.length > 0);
 }
 
 async function poll(signal) {
@@ -212,6 +282,7 @@ async function cancelTimer(id) {
 }
 
 async function extendTimer(id, seconds) {
+  if (window.PR && window.PR.timerAudio) window.PR.timerAudio.unlock();
   try {
     await fetch("timers/" + encodeURIComponent(id) + "/extend", {
       method: "POST",
@@ -311,9 +382,28 @@ var pollTick = PR.poller(poll);
 pollTick();
 setInterval(pollTick, 3000);
 setInterval(render, 1000);
-// Coming back to the tab resyncs right away instead of waiting a cycle.
+// Update the audio-blocked banner immediately when audio unlocks or suspends.
+if (window.PR && window.PR.timerAudio && window.PR.timerAudio.onStateChange) {
+  window.PR.timerAudio.onStateChange(function () {
+    var shown = window.PRDemoTimers ? window.PRDemoTimers.visible(serverTimers) : serverTimers;
+    var nowEpoch = Date.now() / 1000;
+    var expCount = 0;
+    for (var i = 0; i < shown.length; i++) {
+      var rem = typeof shown[i].deadline_epoch === "number"
+        ? (shown[i].deadline_epoch - nowEpoch) : shown[i].remaining_seconds;
+      if (shown[i].expired || rem <= 0) expCount++;
+    }
+    updateAudioWarn(shown.length, expCount);
+  });
+}
+
+// Coming back to the tab resyncs right away and re-acquires screen wake lock.
 document.addEventListener("visibilitychange", function () {
-  if (!document.hidden) pollTick();
+  if (!document.hidden) {
+    pollTick();
+    var shown = window.PRDemoTimers ? window.PRDemoTimers.visible(serverTimers) : serverTimers;
+    syncWakeLock(shown.length > 0);
+  }
 });
 })();
 

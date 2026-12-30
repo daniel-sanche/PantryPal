@@ -29,6 +29,10 @@
   </div>
 </div>
 
+{# Prominent warning whenever timers exist on a tab whose browser audio is
+   still locked (e.g. after a page refresh), so a silent timer is never hidden. #}
+<div id="timerAudioWarn" class="timer-audio-warn alert alert-warning d-none mb-3" role="alert"></div>
+
 {# Compact idle hint: one quiet line when nothing is running, so the
    start-a-timer controls below own the screen. It swaps out for the timer
    cards the moment a countdown starts. #}
@@ -69,24 +73,43 @@
   <div class="card-body">
     <div class="timer-start-head mb-3"><i class="bi bi-plus-circle me-2"></i>Start a timer</div>
 
-    {# Quick minute presets: one tap starts an unnamed countdown (the server
-       numbers it). A tidy grid so the choices read at a glance: two rows on a
-       phone, a single row on the kiosk panel. #}
+    {# Quick minute presets grouped into short (1-10) and longer (15-90) rows. #}
     <div class="timer-group">
       <div class="timer-group-label">Quick minutes</div>
-      <div class="timer-preset-grid">
-        <button type="button" class="timer-preset timer-minute" data-minutes="1">1 min</button>
-        <button type="button" class="timer-preset timer-minute" data-minutes="5">5 min</button>
-        <button type="button" class="timer-preset timer-minute" data-minutes="10">10 min</button>
-        <button type="button" class="timer-preset timer-minute" data-minutes="15">15 min</button>
-        <button type="button" class="timer-preset timer-minute" data-minutes="30">30 min</button>
-        <button type="button" class="timer-preset timer-minute" data-minutes="60">60 min</button>
+      <div class="timer-preset-groups">
+        <div class="timer-preset-subgroup">
+          <div class="timer-subgroup-label">1–10 min</div>
+          <div class="timer-preset-grid timer-preset-grid-short">
+            <button type="button" class="timer-preset timer-minute" data-minutes="1" aria-label="1 minute">1</button>
+            <button type="button" class="timer-preset timer-minute" data-minutes="2" aria-label="2 minutes">2</button>
+            <button type="button" class="timer-preset timer-minute" data-minutes="3" aria-label="3 minutes">3</button>
+            <button type="button" class="timer-preset timer-minute" data-minutes="4" aria-label="4 minutes">4</button>
+            <button type="button" class="timer-preset timer-minute" data-minutes="5" aria-label="5 minutes">5</button>
+            <button type="button" class="timer-preset timer-minute" data-minutes="6" aria-label="6 minutes">6</button>
+            <button type="button" class="timer-preset timer-minute" data-minutes="7" aria-label="7 minutes">7</button>
+            <button type="button" class="timer-preset timer-minute" data-minutes="8" aria-label="8 minutes">8</button>
+            <button type="button" class="timer-preset timer-minute" data-minutes="9" aria-label="9 minutes">9</button>
+            <button type="button" class="timer-preset timer-minute" data-minutes="10" aria-label="10 minutes">10</button>
+          </div>
+        </div>
+        <div class="timer-preset-subgroup">
+          <div class="timer-subgroup-label">15–90 min</div>
+          <div class="timer-preset-grid timer-preset-grid-long">
+            <button type="button" class="timer-preset timer-minute timer-minute-long" data-minutes="15" aria-label="15 minutes">15</button>
+            <button type="button" class="timer-preset timer-minute timer-minute-long" data-minutes="20" aria-label="20 minutes">20</button>
+            <button type="button" class="timer-preset timer-minute timer-minute-long" data-minutes="25" aria-label="25 minutes">25</button>
+            <button type="button" class="timer-preset timer-minute timer-minute-long" data-minutes="30" aria-label="30 minutes">30</button>
+            <button type="button" class="timer-preset timer-minute timer-minute-long" data-minutes="45" aria-label="45 minutes">45</button>
+            <button type="button" class="timer-preset timer-minute timer-minute-long" data-minutes="60" aria-label="60 minutes">60</button>
+            <button type="button" class="timer-preset timer-minute timer-minute-long" data-minutes="90" aria-label="90 minutes">90</button>
+          </div>
+        </div>
       </div>
     </div>
 
     {# Custom timer: name it (optional) and set the minutes yourself. Grouped
        so the fields and the Start button read as one control. #}
-    <div class="timer-group">
+    <div class="timer-group mb-0">
       <div class="timer-group-label">Custom timer</div>
       <form id="timerCustomForm" class="timer-custom-row">
         <input type="text" id="timerCustomLabel" class="form-control timer-custom-name"
@@ -97,36 +120,6 @@
           <i class="bi bi-play-fill me-1"></i>Start
         </button>
       </form>
-    </div>
-
-    {# Named staple-food timers: one tap starts a labeled countdown for the
-       common kitchen jobs. Durations are sensible starting points. Laid out as
-       their own tile grid so they read as quick presets, not stray buttons. #}
-    <div class="timer-group mb-0">
-      <div class="timer-group-label">Common foods</div>
-      <div class="timer-food-grid">
-        <button type="button" class="timer-preset timer-food-tile" data-name="Soft egg" data-minutes="6">
-          <span class="timer-food-name">Soft egg</span><span class="timer-food-time">6 min</span>
-        </button>
-        <button type="button" class="timer-preset timer-food-tile" data-name="Hard egg" data-minutes="10">
-          <span class="timer-food-name">Hard egg</span><span class="timer-food-time">10 min</span>
-        </button>
-        <button type="button" class="timer-preset timer-food-tile" data-name="Pasta" data-minutes="10">
-          <span class="timer-food-name">Pasta</span><span class="timer-food-time">10 min</span>
-        </button>
-        <button type="button" class="timer-preset timer-food-tile" data-name="Rice" data-minutes="18">
-          <span class="timer-food-name">Rice</span><span class="timer-food-time">18 min</span>
-        </button>
-        <button type="button" class="timer-preset timer-food-tile" data-name="Steamed veg" data-minutes="7">
-          <span class="timer-food-name">Steamed veg</span><span class="timer-food-time">7 min</span>
-        </button>
-        <button type="button" class="timer-preset timer-food-tile" data-name="Baked potato" data-minutes="45">
-          <span class="timer-food-name">Baked potato</span><span class="timer-food-time">45 min</span>
-        </button>
-        <button type="button" class="timer-preset timer-food-tile" data-name="Tea steep" data-minutes="4">
-          <span class="timer-food-name">Tea steep</span><span class="timer-food-time">4 min</span>
-        </button>
-      </div>
     </div>
   </div>
 </div>

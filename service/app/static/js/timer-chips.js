@@ -92,9 +92,13 @@
         label.className = 'timer-chip-label';
         label.textContent = t.label || ('Timer ' + (t.id != null ? t.id : (i + 1)));
 
+        var ta = window.PR && window.PR.timerAudio;
+        var audioBlocked = !!(expired && ta && !(ta.isQuiet && ta.isQuiet()) &&
+          ((ta.isUnlocked && !ta.isUnlocked()) || (ta.isPendingRing && ta.isPendingRing())));
+
         var clock = document.createElement('span');
         clock.className = 'timer-chip-clock';
-        clock.textContent = expired ? 'done' : fmt(remaining);
+        clock.textContent = expired ? (audioBlocked ? 'done · muted' : 'done') : fmt(remaining);
 
         chip.appendChild(label);
         chip.appendChild(clock);

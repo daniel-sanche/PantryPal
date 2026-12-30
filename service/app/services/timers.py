@@ -295,6 +295,16 @@ def next_deadline() -> float | None:
     return min(ends) if ends else None
 
 
+def _default_label_locked() -> str:
+    """Lowest unused 'Timer N' among active timers (resets to 'Timer 1' when
+    all timers are done/cleared). Caller holds _lock."""
+    used = {t.label.strip().lower() for t in _timers.values() if t.label}
+    n = 1
+    while f"timer {n}" in used:
+        n += 1
+    return f"Timer {n}"
+
+
 def create_timer(label: str, seconds: float, origin: str = "", note: str = "") -> dict:
     """Create and start a timer counting down `seconds` from now. Raises
     ValueError on a non-positive or unparseable duration. ``origin`` names
@@ -309,7 +319,7 @@ def create_timer(label: str, seconds: float, origin: str = "", note: str = "") -
         _next_id += 1
         timer = _Timer(
             id=_next_id,
-            label=str(label or "").strip() or f"Timer {_next_id}",
+            label=str(label or "").strip() or _default_label_locked(),
             total_seconds=total,
             deadline_epoch=now_epoch + total,
             created_epoch=now_epoch,
@@ -346,13 +356,14 @@ def get_timer(timer_id: int) -> dict | None:
 
 
 def extend_timer(timer_id: int, seconds: float) -> dict | None:
-    """Add `seconds` to a RUNNING timer and return its fresh state.
+    """Add `seconds` to a timer (running or expired) and return its fresh state.
 
-    The shared epoch deadline moves (every surface subtracts its own clock
-    from it), and total_seconds grows to match so progress displays stay
-    honest. Returns None for a missing or already-expired timer: a finished
-    countdown is an alert waiting to be dismissed, not something to quietly
-    restart. Raises ValueError on a non-positive or unparseable amount."""
+    - For a running timer, moves its deadline forward by `seconds`.
+    - For an expired (ringing) timer, restarts it for `seconds` from now and
+      clears `rang` so it rings again when the extra time is up.
+
+    Returns None when the timer does not exist. Raises ValueError on a
+    non-positive or unparseable amount."""
     extra = _duration(seconds)
 
     now_epoch = time.time()
@@ -363,8 +374,10 @@ def extend_timer(timer_id: int, seconds: float) -> dict | None:
             return None
         _, expired = remaining_from_deadline(t.deadline_epoch, now_epoch)
         if expired:
-            return None
-        t.deadline_epoch += extra
+            t.deadline_epoch = now_epoch + extra
+            t.rang = False
+        else:
+            t.deadline_epoch += extra
         t.total_seconds += extra
         _save_locked()
         out = _serialize(t, now_epoch)
