@@ -357,13 +357,62 @@ async def get_mealplan_missing(
     return await mealplan_missing.get_missing_for_range(db, start_s, end_s)
 
 
+class DismissOptionalPayload(BaseModel):
+    ingredient_key: str
+    meal_ids: list[int]
+
+
+@router.post("/mealplan/missing/dismiss")
+async def dismiss_mealplan_missing(
+    payload: DismissOptionalPayload,
+    db: Session = Depends(get_db),
+):
+    """Dismiss an optional missing ingredient for the given planned meal IDs."""
+    from ..services import mealplan_missing
+    try:
+        added = await run_in_threadpool(
+            lambda: mealplan_missing.dismiss_optional_ingredient(
+                db, payload.ingredient_key, payload.meal_ids
+            )
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "dismissed": added}
+
+
+@router.post("/mealplan/missing/undismiss")
+async def undismiss_mealplan_missing(
+    payload: DismissOptionalPayload,
+    db: Session = Depends(get_db),
+):
+    """Undo dismissal of an optional missing ingredient for the given planned meal IDs."""
+    from ..services import mealplan_missing
+    removed = await run_in_threadpool(
+        lambda: mealplan_missing.undismiss_optional_ingredient(
+            db, payload.ingredient_key, payload.meal_ids
+        )
+    )
+    return {"ok": True, "restored": removed}
+
+
+async def _active_shopping_items() -> list[dict]:
+    """Return unchecked shopping list rows for 'on shopping list' indicators. Fail-soft."""
+    if not _shopping_grocy() or not settings.is_configured():
+        return []
+    try:
+        rows = await GrocyClient().get_all_shopping_items()
+        return [r for r in (rows or []) if not int(r.get("done") or 0)]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 @router.get("/mealplan/recipe-ingredients")
 async def get_mealplan_recipe_ingredients(
     slug: str = Query(""),
     db: Session = Depends(get_db),
 ):
     """Single-recipe ingredient stock breakdown for the Meal Plan modal,
-    matching the Cook tab's in-stock / staple / missing classification."""
+    matching the Cook tab's in-stock / staple / on-shopping-list / missing classification."""
     clean_slug = (slug or "").strip()
     if not clean_slug:
         raise HTTPException(400, "Recipe slug is required.")
@@ -380,18 +429,21 @@ async def get_mealplan_recipe_ingredients(
             raise HTTPException(404, "That recipe could not be found in your Mealie library.")
 
     stock: list[dict] = []
+    shopping_items: list[dict] = []
     units = conversions = None
     grocy_error: str | None = None
     try:
         grocy = GrocyClient()
         stock = await grocy.get_full_stock()
         units, conversions = await _unit_tables(grocy)
+        shopping_items = await _active_shopping_items()
     except Exception as e:  # noqa: BLE001
         grocy_error = getattr(e, "detail", None) or str(e)
 
     breakdown = await run_in_threadpool(
         lambda: recipe_match.match_recipe_ingredients(
-            recipe, stock, units=units, conversions=conversions
+            recipe, stock, units=units, conversions=conversions,
+            shopping_items=shopping_items,
         )
     )
     return {
@@ -1417,12 +1469,19 @@ async def suggest(
     # recipes carry many ingredients and score lower on stock coverage. The Cook
     # page's dedicated web section shows them regardless of how many local
     # recipes match (ext_recipes are de-duplicated against the Mealie names above).
+    shopping_items = await _active_shopping_items()
+
     def _classify():
-        tiers = recipe_match.classify_recipes(recipes, stock, top_per_tier=top,
-                                               units=units, conversions=conversions)
+        tiers = recipe_match.classify_recipes(
+            recipes, stock, top_per_tier=top,
+            units=units, conversions=conversions,
+            shopping_items=shopping_items,
+        )
         external_tiers = recipe_match.classify_recipes(
             ext_recipes, stock, top_per_tier=top,
-            units=units, conversions=conversions)
+            units=units, conversions=conversions,
+            shopping_items=shopping_items,
+        )
         # Made-before counts across every tier, local and web, one batch query
         # (FoodAssistant-bjps).
         for tier_items in list(tiers.values()) + list(external_tiers.values()):
@@ -1485,11 +1544,13 @@ async def _attach_recipe_stock_status(
         grocy = GrocyClient()
         stock = await grocy.get_full_stock()
         units, conversions = await _unit_tables(grocy)
+        shopping_items = await _active_shopping_items()
     except Exception:  # noqa: BLE001 - fail-soft when Grocy is unreachable
         return
     ann = await run_in_threadpool(
         lambda: recipe_match.annotate_ingredient_statuses(
-            raw_ingredients, stock, sections=sections, units=units, conversions=conversions
+            raw_ingredients, stock, sections=sections, units=units, conversions=conversions,
+            shopping_items=shopping_items,
         )
     )
     preview["stock_checked"] = True

@@ -1027,6 +1027,10 @@
           var stLbl = opt ? '(optional, staple)' : '(staple)';
           mainHtml = '<i class="bi bi-box-seam text-info flex-shrink-0" title="' + (opt ? 'Optional pantry staple' : 'Pantry staple') + '"></i>'
             + '<span class="text-secondary">' + esc(line) + ' <small>' + stLbl + '</small></span>';
+        } else if (st.status === 'on_shopping_list') {
+          var shopLbl = opt ? '(optional, on shopping list)' : '(on shopping list)';
+          mainHtml = '<i class="bi bi-cart-check-fill text-warning flex-shrink-0" title="' + (opt ? 'Optional · on shopping list (not in stock)' : 'On shopping list (not in stock)') + '"></i>'
+            + '<span class="text-secondary">' + esc(line) + ' <small class="text-warning">' + shopLbl + '</small></span>';
         } else if (st.status === 'missing') {
           var missIcon = opt ? 'bi-plus-circle' : 'bi-cart-plus';
           var missTitle = opt ? 'Optional · not in stock' : 'Missing';
@@ -1042,7 +1046,8 @@
           + '<span>' + esc(line) + '</span>';
       }
 
-      var addBtn = addHandler
+      var onListAlready = !!(st && st.status === 'on_shopping_list');
+      var addBtn = (addHandler && !onListAlready)
         ? '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1 flex-shrink-0" '
           + 'title="Add to shopping list" aria-label="Add ' + esc(line) + ' to shopping list" '
           + 'data-on-click="' + addHandler + '(' + escAttrJs(line) + ', this)">'

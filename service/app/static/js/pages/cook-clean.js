@@ -146,6 +146,8 @@
     var optMissing = s.optional_unmatched_ingredients || [];
     var expNames = s.expiring_items_used || [];
     var stockMap = s.matched_stock || {};
+    var onShop = {};
+    (s.on_shopping_list || []).forEach(function (x) { onShop[String(x)] = true; });
     var total = matched.length + staples.length + missing.length
       + optMatched.length + optStaples.length + optMissing.length;
     if (!total) return '';
@@ -164,6 +166,10 @@
         return '<li><i class="bi bi-box-seam text-info flex-shrink-0" title="Pantry staple"></i><span class="text-secondary">' + PR.esc(item) + ' <small>(staple)</small></span></li>';
       }))
       .concat(missing.map(function (item) {
+        if (onShop[String(item)]) {
+          return '<li><i class="bi bi-cart-check-fill text-warning flex-shrink-0" title="On shopping list (not in stock)"></i>'
+            + '<span class="text-secondary">' + PR.esc(item) + ' <small class="text-warning">(on shopping list)</small></span></li>';
+        }
         return '<li><i class="bi bi-cart-plus text-secondary flex-shrink-0" title="Missing"></i><span class="text-secondary">' + PR.esc(item) + ' <small>(missing)</small></span></li>';
       }))
       .concat(optMatched.map(function (item) {
@@ -180,6 +186,10 @@
           + '<span class="text-secondary">' + PR.esc(item) + ' <small>(optional, staple)</small></span></li>';
       }))
       .concat(optMissing.map(function (item) {
+        if (onShop[String(item)]) {
+          return '<li><i class="bi bi-cart-check-fill text-warning flex-shrink-0" title="Optional · on shopping list (not in stock)"></i>'
+            + '<span class="text-secondary">' + PR.esc(item) + ' <small class="text-warning">(optional, on shopping list)</small></span></li>';
+        }
         return '<li><i class="bi bi-plus-circle text-secondary flex-shrink-0" title="Optional · not in stock"></i>'
           + '<span class="text-secondary">' + PR.esc(item) + ' <small>(optional)</small></span></li>';
       }));

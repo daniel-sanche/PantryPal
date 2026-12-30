@@ -222,10 +222,17 @@ def update_entry(db: Session, entry_id: int, *,
 
 def delete_entry(db: Session, entry_id: int) -> bool:
     """Remove one planned meal. True when it existed."""
+    from ..models.db_models import MealPlanDismissedIngredient
+
     row = (db.query(MealPlanEntry)
            .filter(MealPlanEntry.id == int(entry_id)).one_or_none())
     if row is None:
         return False
+    (
+        db.query(MealPlanDismissedIngredient)
+        .filter(MealPlanDismissedIngredient.meal_plan_entry_id == int(entry_id))
+        .delete(synchronize_session=False)
+    )
     db.delete(row)
     db.commit()
     return True

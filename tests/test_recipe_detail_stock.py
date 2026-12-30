@@ -43,6 +43,40 @@ def test_annotate_ingredient_statuses_preserves_order_and_sections():
     assert ann["missing_count"] == 2
     assert ann["coverage"] == round(1 / 3, 2)
 
+    # Items currently on an unchecked shopping list get 'on_shopping_list' status,
+    # while STILL counting as NOT in stock for coverage (checked items are ignored).
+    ann_shop = recipe_match.annotate_ingredient_statuses(
+        raw,
+        stock,
+        sections=["Main", "Main", "Main", "Sauce", "Sauce", "Sauce"],
+        shopping_items=[
+            {"note": "Asparagus", "product_name": "Asparagus", "done": 0},
+            {"note": "Sesame Seeds", "product_name": "", "done": 1},  # checked -> ignored
+        ],
+    )
+    sts_shop = ann_shop["ingredient_statuses"]
+    assert sts_shop[2] == {"status": "on_shopping_list", "optional": False, "matched_stock": []}
+    assert sts_shop[5] == {"status": "missing", "optional": True, "matched_stock": []}
+    assert ann_shop["coverage"] == round(1 / 3, 2)  # NOT inflated by shopping list!
+    assert ann_shop["missing_count"] == 1  # only sesame seeds still needs adding
+
+    # classify_recipes and match_recipe_ingredients also surface on_shopping_list
+    rec_obj = {"name": "Salmon", "slug": "salmon", "recipeIngredient": raw}
+    matched = recipe_match.match_recipe_ingredients(
+        rec_obj, stock,
+        shopping_items=[{"note": "Asparagus", "product_name": "Asparagus", "done": 0}],
+    )
+    assert matched["on_shopping_list"] == ["1 bunch asparagus"]
+    assert "1 bunch asparagus" in matched["unmatched_ingredients"]
+    assert matched["coverage"] == round(1 / 3, 2)
+
+    tiers = recipe_match.classify_recipes(
+        [rec_obj], stock,
+        shopping_items=[{"note": "Asparagus", "product_name": "Asparagus", "done": 0}],
+    )
+    assert len(tiers["shopping"]) == 1
+    assert tiers["shopping"][0]["on_shopping_list"] == ["1 bunch asparagus"]
+
 
 def test_recipe_detail_and_external_detail_include_stock_status_and_unified_ui(monkeypatch, tmp_path):
     cwd = os.getcwd()

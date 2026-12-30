@@ -755,10 +755,39 @@ def is_optional_ingredient(text: str, section: str = "", ing=None) -> bool:
     return bool(_OPTIONAL_INLINE_RE.search(text or ""))
 
 
+def _index_shopping_items(shopping_items: list[dict] | None) -> dict[str, list]:
+    """Index unchecked shopping list items by head noun for fast lookup. Pure."""
+    if not shopping_items:
+        return {}
+    entries = []
+    seen = set()
+    for row in shopping_items:
+        if not isinstance(row, dict):
+            continue
+        if int(row.get("done") or 0) or row.get("checked") is True:
+            continue
+        for field in ("product_name", "note", "name"):
+            raw = str(row.get(field) or "").strip()
+            if not raw:
+                continue
+            key = _food_key(raw)
+            if key and key not in seen:
+                seen.add(key)
+                entries.append(key)
+    return _index_by_head(entries, lambda k: k)
+
+
+def _is_on_shopping_list(shop_by_head: dict, ing_keys: list) -> bool:
+    if not shop_by_head or not ing_keys:
+        return False
+    return any(_owns(ing_keys, sk) for sk in _candidates(shop_by_head, ing_keys))
+
+
 def classify_recipes(recipes: list[dict], stock: list[dict],
                      top_per_tier: int = 8,
                      units: list[dict] | None = None,
-                     conversions: list[dict] | None = None) -> dict[str, list[dict]]:
+                     conversions: list[dict] | None = None,
+                     shopping_items: list[dict] | None = None) -> dict[str, list[dict]]:
     """Sort recipes into three cookability tiers against current inventory.
 
     ready   : every required ingredient matches an item in stock
@@ -793,6 +822,7 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
                         "product_amount": s.get("product_amount", s.get("amount")),
                         "unit": s.get("unit")})
     by_head = _index_by_head(inv, lambda s: s["key"])
+    shop_by_head = _index_shopping_items(shopping_items)
 
     soon = settings.expiring_soon_days
     tiers: dict[str, list[dict]] = {"ready": [], "staples": [], "shopping": []}
@@ -802,6 +832,7 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
             continue
         matched, staples, unmatched, expiring_used = [], [], [], []
         opt_matched, opt_staples, opt_unmatched = [], [], []
+        on_shopping: list[str] = []
         matched_stock: dict[str, list[str]] = {}
         uses_perishable = False
         current_section = ""
@@ -846,6 +877,8 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
                 (opt_staples if optional else staples).append(text)
             else:
                 (opt_unmatched if optional else unmatched).append(text)
+                if _is_on_shopping_list(shop_by_head, ing_keys):
+                    on_shopping.append(text)
                 if short_hit is not None:
                     # The recipe wants more than is on hand, so the ingredient
                     # needs buying, but cooking it still eats down the stock
@@ -905,6 +938,7 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
             "optional_matched_ingredients": opt_matched,
             "optional_staple_ingredients": opt_staples,
             "optional_unmatched_ingredients": opt_unmatched,
+            "on_shopping_list": on_shopping,
             "matched_stock": matched_stock,
             "expiring_items_used": expiring_used,
             "coverage": round(coverage, 2),
@@ -922,6 +956,7 @@ def match_recipe_ingredients(
     *,
     units: list[dict] | None = None,
     conversions: list[dict] | None = None,
+    shopping_items: list[dict] | None = None,
 ) -> dict:
     """Match a single recipe's ingredients against ``stock`` using the exact
     same rules and wire shape as ``classify_recipes`` (never dropping recipes
@@ -941,6 +976,7 @@ def match_recipe_ingredients(
                 "unit": s.get("unit"),
             })
     by_head = _index_by_head(inv, lambda s: s["key"])
+    shop_by_head = _index_shopping_items(shopping_items)
 
     soon = settings.expiring_soon_days
     ingredients = (recipe or {}).get("recipeIngredient") or []
@@ -950,6 +986,7 @@ def match_recipe_ingredients(
     opt_matched: list[str] = []
     opt_staples: list[str] = []
     opt_unmatched: list[str] = []
+    on_shopping: list[str] = []
     expiring_used: list[str] = []
     matched_stock: dict[str, list[str]] = {}
     current_section = ""
@@ -989,6 +1026,8 @@ def match_recipe_ingredients(
             (opt_staples if optional else staples).append(text)
         else:
             (opt_unmatched if optional else unmatched).append(text)
+            if _is_on_shopping_list(shop_by_head, ing_keys):
+                on_shopping.append(text)
             if short_hit is not None:
                 d = short_hit["days_remaining"]
                 if d is not None and d <= soon and short_hit["name"] not in expiring_used:
@@ -1007,6 +1046,7 @@ def match_recipe_ingredients(
         "optional_matched_ingredients": opt_matched,
         "optional_staple_ingredients": opt_staples,
         "optional_unmatched_ingredients": opt_unmatched,
+        "on_shopping_list": on_shopping,
         "matched_stock": matched_stock,
         "expiring_items_used": expiring_used,
         "coverage": round(coverage, 2),
@@ -1020,13 +1060,15 @@ def annotate_ingredient_statuses(
     sections: list[str] | None = None,
     units: list[dict] | None = None,
     conversions: list[dict] | None = None,
+    shopping_items: list[dict] | None = None,
 ) -> dict:
     """Annotate a position-aligned ingredient list with Cook-tab stock statuses.
 
     Preserves the exact ordering and length of ``raw_ingredients`` so recipe
     detail modals can keep section headings and recipe order intact while
-    showing per-line in-stock / expiring / staple / missing / optional badges.
-    Pure.
+    showing per-line in-stock / expiring / staple / on_shopping_list / missing /
+    optional badges. Items on the shopping list still count as NOT in stock for
+    coverage calculations. Pure.
     """
     inv = []
     for s in stock or []:
@@ -1043,6 +1085,7 @@ def annotate_ingredient_statuses(
                 "unit": s.get("unit"),
             })
     by_head = _index_by_head(inv, lambda s: s["key"])
+    shop_by_head = _index_shopping_items(shopping_items)
 
     soon = settings.expiring_soon_days
     statuses: list[dict] = []
@@ -1051,7 +1094,7 @@ def annotate_ingredient_statuses(
     req_staples = 0
     req_missing = 0
     opt_matched = 0
-    opt_missing = 0
+    to_buy_count = 0
     current_section = ""
 
     for idx, ing in enumerate(raw_ingredients or []):
@@ -1119,19 +1162,25 @@ def annotate_ingredient_statuses(
                 "matched_stock": [],
             })
         else:
-            if optional:
-                opt_missing += 1
-            else:
+            if not optional:
                 req_missing += 1
             if short_hit is not None:
                 d = short_hit["days_remaining"]
                 if d is not None and d <= soon and short_hit["name"] not in expiring_used:
                     expiring_used.append(short_hit["name"])
-            statuses.append({
-                "status": "missing",
-                "optional": optional,
-                "matched_stock": [],
-            })
+            if _is_on_shopping_list(shop_by_head, ing_keys):
+                statuses.append({
+                    "status": "on_shopping_list",
+                    "optional": optional,
+                    "matched_stock": [],
+                })
+            else:
+                to_buy_count += 1
+                statuses.append({
+                    "status": "missing",
+                    "optional": optional,
+                    "matched_stock": [],
+                })
 
     req_total = req_matched + req_staples + req_missing
     base_coverage = (req_matched / req_total) if req_total else 1.0
@@ -1141,5 +1190,5 @@ def annotate_ingredient_statuses(
         "ingredient_statuses": statuses,
         "coverage": round(coverage, 2),
         "expiring_items_used": expiring_used,
-        "missing_count": req_missing + opt_missing,
+        "missing_count": to_buy_count,
     }

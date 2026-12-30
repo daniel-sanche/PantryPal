@@ -396,6 +396,19 @@ class ShoppingItemMeal(Base):
     )
 
 
+class MealPlanDismissedIngredient(Base):
+    """Tracks optional missing ingredients dismissed by the user for a specific
+    planned meal so they stay hidden on the Meal Plan missing-ingredients panel."""
+    __tablename__ = "meal_plan_dismissed_ingredients"
+
+    id = Column(Integer, primary_key=True, index=True)
+    meal_plan_entry_id = Column(Integer, nullable=False, index=True)
+    ingredient_key = Column(String, nullable=False, index=True)
+    created_at = Column(
+        String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
+    )
+
+
 class ShoppingTrip(Base):
     """A planned shopping trip on the Meal Plan calendar targeting a specific
     store shopping list on a specific date (Pantry Pal).

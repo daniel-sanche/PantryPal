@@ -48,6 +48,7 @@
   var tripListDirty = false;
   var missingState = { meals_checked: 0, missing: [] };
   var missingStoreOverride = 'auto';
+  var lastDismissedOptional = null;
   var tripAcTimer = null;
   var tripAcSeq = 0;
   var tripAcMatches = [];
@@ -133,12 +134,13 @@
     return { days: days, label: reason };
   }
 
-  function showNotice(text, kind) {
+  function showNotice(text, kind, isHtml) {
     var el = $('mp-notice');
     if (!el) return;
     if (!text) { el.classList.add('d-none'); el.textContent = ''; return; }
     el.className = 'alert alert-' + (kind || 'warning') + ' py-2 px-3 small';
-    el.textContent = text;
+    if (isHtml) el.innerHTML = text;
+    else el.textContent = text;
     el.classList.remove('d-none');
   }
 
@@ -559,6 +561,8 @@
     var optMissing = d.optional_unmatched_ingredients || [];
     var expNames = d.expiring_items_used || [];
     var stockMap = d.matched_stock || {};
+    var onShop = {};
+    (d.on_shopping_list || []).forEach(function (x) { onShop[String(x)] = true; });
     var total = matched.length + staples.length + missing.length
       + optMatched.length + optStaples.length + optMissing.length;
 
@@ -607,6 +611,10 @@
           + '<span class="text-secondary">' + PR.esc(item) + ' <small>(staple)</small></span></li>';
       }))
       .concat(missing.map(function (item) {
+        if (onShop[String(item)]) {
+          return '<li><i class="bi bi-cart-check-fill text-warning flex-shrink-0" title="On shopping list (not in stock)"></i>'
+            + '<span class="text-secondary">' + PR.esc(item) + ' <small class="text-warning">(on shopping list)</small></span></li>';
+        }
         return '<li><i class="bi bi-cart-plus text-secondary flex-shrink-0" title="Missing"></i>'
           + '<span class="text-secondary">' + PR.esc(item) + ' <small>(missing)</small></span></li>';
       }))
@@ -624,6 +632,10 @@
           + '<span class="text-secondary">' + PR.esc(item) + ' <small>(optional, staple)</small></span></li>';
       }))
       .concat(optMissing.map(function (item) {
+        if (onShop[String(item)]) {
+          return '<li><i class="bi bi-cart-check-fill text-warning flex-shrink-0" title="Optional · on shopping list (not in stock)"></i>'
+            + '<span class="text-secondary">' + PR.esc(item) + ' <small class="text-warning">(optional, on shopping list)</small></span></li>';
+        }
         return '<li><i class="bi bi-plus-circle text-secondary flex-shrink-0" title="Optional · not in stock"></i>'
           + '<span class="text-secondary">' + PR.esc(item) + ' <small>(optional)</small></span></li>';
       }));
@@ -1269,20 +1281,37 @@
       return;
     }
 
+    var reqItems = items.filter(function (x) { return !x.optional; });
+    var optItems = items.filter(function (x) { return !!x.optional; });
+
     if (headingEl) {
-      headingEl.innerHTML = '<i class="bi bi-basket2 text-warning me-1"></i>Missing ingredients for ' + PR.esc(MONTH_NAMES[viewMonth]);
+      if (reqItems.length) {
+        headingEl.innerHTML = '<i class="bi bi-basket2 text-warning me-1"></i>Missing ingredients for ' + PR.esc(MONTH_NAMES[viewMonth]);
+      } else {
+        headingEl.innerHTML = '<i class="bi bi-check-circle text-success me-1"></i>All required ingredients covered';
+      }
     }
     if (countEl) {
-      countEl.textContent = String(items.length);
+      if (reqItems.length) {
+        countEl.className = 'badge rounded-pill text-bg-warning text-dark';
+        countEl.textContent = optItems.length
+          ? (reqItems.length + ' + ' + optItems.length + ' optional')
+          : String(reqItems.length);
+      } else {
+        countEl.className = 'badge rounded-pill text-bg-secondary';
+        countEl.textContent = optItems.length + ' optional';
+      }
       countEl.classList.remove('d-none');
     }
 
     var rowsHtml = items.map(function (it) {
+      var isOpt = !!it.optional;
       var mealsTxt = (it.meals || []).map(function (m) {
         var nameHtml = m.recipe_slug
           ? '<a class="mp-meal-link" href="' + PR.esc(recipeViewHref(m.recipe_slug)) + '">' + PR.esc(m.title) + '</a>'
           : PR.esc(m.title);
-        return nameHtml + ' (' + PR.esc(prettyShortDate(m.date)) + ')';
+        var optSuffix = (!isOpt && m.optional) ? ' <span class="opacity-75">(optional)</span>' : '';
+        return nameHtml + ' (' + PR.esc(prettyShortDate(m.date)) + ')' + optSuffix;
       }).join(' · ');
 
       var byTxt = prettyShortDate(it.earliest_date);
@@ -1372,13 +1401,26 @@
         }
       }
 
-      return '<div class="list-group-item mp-missing-row">'
+      var dismissBtn = isOpt
+        ? '<button type="button" class="btn btn-sm btn-outline-secondary" '
+          + 'title="Dismiss optional ingredient for these meal(s)" '
+          + 'aria-label="Dismiss optional ' + PR.esc(it.name) + '" '
+          + 'data-on-click="mpMissingDismiss(' + PR.escAttrJs(it.key || '') + ', this)">'
+          + '<i class="bi bi-x-lg"></i></button>'
+        : '';
+      var optBadge = isOpt
+        ? '<span class="badge text-bg-secondary ms-1 mp-opt-badge">Optional</span>'
+        : '';
+      var mealsPrefix = isOpt ? 'Optional for ' : 'Needed for ';
+
+      return '<div class="list-group-item mp-missing-row' + (isOpt ? ' mp-missing-row-optional' : '') + '">'
         + '<div class="mp-missing-info">'
-        + '<div class="fw-semibold small">' + PR.esc(it.name) + '</div>'
-        + '<div class="mp-missing-meals">Needed for ' + mealsTxt + '</div>'
+        + '<div class="fw-semibold small d-flex align-items-center flex-wrap gap-1">'
+        + '<span>' + PR.esc(it.name) + '</span>' + optBadge + '</div>'
+        + '<div class="mp-missing-meals">' + mealsPrefix + mealsTxt + '</div>'
         + '<div>' + reasonHtml + '</div>'
         + '</div>'
-        + '<div class="mp-missing-actions">' + actionsHtml + '</div>'
+        + '<div class="mp-missing-actions">' + actionsHtml + dismissBtn + '</div>'
         + '</div>';
     }).join('');
 
@@ -1457,6 +1499,58 @@
 
   function mpMissingScheduleTrip(listId, tripDate) {
     openAddTripModal(tripDate || todayIso(), false, listId);
+  }
+
+  async function mpMissingDismiss(itemKey, btn) {
+    var items = (missingState && missingState.missing) || [];
+    var hit = items.find(function (x) { return String(x.key || '') === String(itemKey || ''); });
+    if (!hit) return;
+    var mealIds = (hit.meals || [])
+      .map(function (m) { return parseInt(m.id, 10); })
+      .filter(function (id) { return Number.isFinite(id); });
+    if (!mealIds.length) return;
+    var orig = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+    }
+    try {
+      var r = await fetch('mealie/mealplan/missing/dismiss', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ingredient_key: itemKey, meal_ids: mealIds }),
+      });
+      if (!r.ok) throw new Error(await prErrText(r));
+      lastDismissedOptional = { key: itemKey, name: hit.name, meal_ids: mealIds };
+      await loadMonth();
+      showNotice(
+        'Dismissed optional ingredient <strong>' + PR.esc(hit.name) + '</strong>. '
+        + '<button type="button" class="btn btn-sm btn-link p-0 ms-2 align-baseline" data-on-click="mpMissingUndoDismiss()">Undo</button>',
+        'secondary',
+        true
+      );
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+      showNotice('Could not dismiss ' + hit.name + ': ' + (e.message || e), 'danger');
+    }
+  }
+
+  async function mpMissingUndoDismiss() {
+    if (!lastDismissedOptional) return;
+    var prev = lastDismissedOptional;
+    lastDismissedOptional = null;
+    try {
+      var r = await fetch('mealie/mealplan/missing/undismiss', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ingredient_key: prev.key, meal_ids: prev.meal_ids }),
+      });
+      if (!r.ok) throw new Error(await prErrText(r));
+      showNotice('');
+      await loadMonth();
+    } catch (e) {
+      showNotice('Could not restore ' + prev.name + ': ' + (e.message || e), 'danger');
+    }
   }
 
   // ── Shopping Trip Modal & Embedded Live Shopping List ────────────────────
@@ -2488,6 +2582,8 @@
     window.mpMissingAddItem = mpMissingAddItem;
     window.mpMissingScheduleAdd = mpMissingScheduleAdd;
     window.mpMissingScheduleTrip = mpMissingScheduleTrip;
+    window.mpMissingDismiss = mpMissingDismiss;
+    window.mpMissingUndoDismiss = mpMissingUndoDismiss;
     window.mpTripSuggest = mpTripSuggest;
     window.mpTripPickSuggestion = mpTripPickSuggestion;
     window.mpTripScheduleItem = mpTripScheduleItem;

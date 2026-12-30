@@ -113,6 +113,7 @@ def compute_missing_for_meals_pure(
     conversions: list[dict] | None = None,
     valid_buckets: set[str] | None = None,
     prior_planned_meals: list[dict] | None = None,
+    dismissed_pairs: set[tuple[int, str]] | None = None,
 ) -> dict:
     """Compute deduplicated missing ingredients for upcoming recipe-backed meals. Pure."""
     meal_type_rank = {"breakfast": 0, "lunch": 1, "dinner": 2, "side": 3}
@@ -347,8 +348,7 @@ def compute_missing_for_meals_pure(
             ing_toks = recipe_match._tokens(text)
             if not text or not ing_toks or ing_toks <= recipe_match._FREEBIE_TOKENS:
                 continue
-            if recipe_match.is_optional_ingredient(text, current_section, ing):
-                continue
+            is_optional = recipe_match.is_optional_ingredient(text, current_section, ing)
             if recipe_match._is_staple_ingredient(ing_toks):
                 continue
 
@@ -382,6 +382,15 @@ def compute_missing_for_meals_pure(
                 head = ing_keys[0][1] if ing_keys else add_name.lower()
                 mods = " ".join(sorted(ing_keys[0][0])) if ing_keys else ""
                 dedup_key = f"key:{mods}|{head}" if head else f"txt:{add_name.lower()}"
+
+            # Skip optional ingredients explicitly dismissed for this planned meal
+            meal_id_raw = meal.get("id")
+            if is_optional and dismissed_pairs and meal_id_raw is not None:
+                try:
+                    if (int(meal_id_raw), dedup_key) in dismissed_pairs:
+                        continue
+                except (TypeError, ValueError):
+                    pass
 
             # 2b. Evaluate shelf-life-aware store plans for this ingredient & meal date
             store_plans, shelf_life_days, earliest_fresh_date = _build_store_plans(
@@ -511,6 +520,7 @@ def compute_missing_for_meals_pure(
                 "date": meal_iso,
                 "recipe_slug": meal.get("recipe_slug"),
                 "ingredient_text": text,
+                "optional": is_optional,
             }
 
             if dedup_key not in grouped:
@@ -519,15 +529,25 @@ def compute_missing_for_meals_pure(
                     "name": add_name,
                     "add_name": add_name,
                     "in_db": in_db,
+                    "optional": is_optional,
                     "earliest_date": meal_iso,
                     "meals": [meal_ref],
                     **row_info,
                 }
             else:
                 existing = grouped[dedup_key]
+                # If any meal requires this ingredient, the row is required (not optional)
+                if not is_optional:
+                    existing["optional"] = False
                 # Avoid duplicate meal entry for the same planned meal
-                if not any(x["id"] == meal_ref["id"] and x["date"] == meal_ref["date"] for x in existing["meals"]):
+                prev_ref = next(
+                    (x for x in existing["meals"] if x["id"] == meal_ref["id"] and x["date"] == meal_ref["date"]),
+                    None,
+                )
+                if prev_ref is None:
                     existing["meals"].append(meal_ref)
+                elif not is_optional:
+                    prev_ref["optional"] = False
 
         c_ings = _consumed_for_recipe(str(meal.get("recipe_slug") or ""), rec)
         if c_ings:
@@ -548,12 +568,88 @@ def compute_missing_for_meals_pure(
     }
     missing_list = sorted(
         grouped.values(),
-        key=lambda x: (x["earliest_date"], reason_rank.get(x["reason"], 9), x["name"].lower()),
+        key=lambda x: (
+            1 if x.get("optional") else 0,
+            x["earliest_date"],
+            reason_rank.get(x["reason"], 9),
+            x["name"].lower(),
+        ),
     )
     return {
         "meals_checked": len(upcoming_meals),
         "missing": missing_list,
     }
+
+
+def dismiss_optional_ingredient(
+    db: Session,
+    ingredient_key: str,
+    meal_ids: list[int],
+) -> int:
+    """Persist dismissals for (meal_id, ingredient_key). Returns count added."""
+    from ..models.db_models import MealPlanDismissedIngredient
+
+    key = str(ingredient_key or "").strip()
+    if not key:
+        raise ValueError("ingredient_key is required.")
+    clean_ids: list[int] = []
+    for mid in meal_ids or []:
+        try:
+            clean_ids.append(int(mid))
+        except (TypeError, ValueError):
+            continue
+    if not clean_ids:
+        raise ValueError("At least one meal_id is required.")
+
+    existing = {
+        (int(r.meal_plan_entry_id), str(r.ingredient_key))
+        for r in (
+            db.query(MealPlanDismissedIngredient)
+            .filter(
+                MealPlanDismissedIngredient.ingredient_key == key,
+                MealPlanDismissedIngredient.meal_plan_entry_id.in_(clean_ids),
+            )
+            .all()
+        )
+    }
+    added = 0
+    for mid in sorted(set(clean_ids)):
+        if (mid, key) in existing:
+            continue
+        db.add(MealPlanDismissedIngredient(meal_plan_entry_id=mid, ingredient_key=key))
+        added += 1
+    if added:
+        db.commit()
+    return added
+
+
+def undismiss_optional_ingredient(
+    db: Session,
+    ingredient_key: str,
+    meal_ids: list[int],
+) -> int:
+    """Restore previously dismissed optional ingredient for the given meal IDs."""
+    from ..models.db_models import MealPlanDismissedIngredient
+
+    key = str(ingredient_key or "").strip()
+    clean_ids: list[int] = []
+    for mid in meal_ids or []:
+        try:
+            clean_ids.append(int(mid))
+        except (TypeError, ValueError):
+            continue
+    if not key or not clean_ids:
+        return 0
+    deleted = (
+        db.query(MealPlanDismissedIngredient)
+        .filter(
+            MealPlanDismissedIngredient.ingredient_key == key,
+            MealPlanDismissedIngredient.meal_plan_entry_id.in_(clean_ids),
+        )
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+    return int(deleted or 0)
 
 
 async def get_missing_for_range(
@@ -633,9 +729,24 @@ async def get_missing_for_range(
             r.name_pattern for r in db.query(ExpiryDefault.name_pattern).all()
             if r.name_pattern
         ]
-        return raw_meals, prior_events, rec_map, rules, trips_window, trips_lookahead, default_patterns
+        from ..models.db_models import MealPlanDismissedIngredient
+        meal_ids_in_range = [
+            int(m["id"]) for m in raw_meals if m.get("id") is not None
+        ]
+        dismissed_pairs: set[tuple[int, str]] = set()
+        if meal_ids_in_range:
+            d_rows = (
+                db.query(MealPlanDismissedIngredient)
+                .filter(MealPlanDismissedIngredient.meal_plan_entry_id.in_(meal_ids_in_range))
+                .all()
+            )
+            dismissed_pairs = {
+                (int(r.meal_plan_entry_id), str(r.ingredient_key))
+                for r in d_rows
+            }
+        return raw_meals, prior_events, rec_map, rules, trips_window, trips_lookahead, default_patterns, dismissed_pairs
 
-    raw_meals, prior_events, rec_map, rules, trips_window, trips_lookahead, default_patterns = (
+    raw_meals, prior_events, rec_map, rules, trips_window, trips_lookahead, default_patterns, dismissed_pairs = (
         await run_in_threadpool(_load_plan_and_recipes)
     )
 
@@ -831,6 +942,7 @@ async def get_missing_for_range(
             conversions=conversions_rows or None,
             valid_buckets=valid_buckets,
             prior_planned_meals=prior_events or None,
+            dismissed_pairs=dismissed_pairs or None,
         )
         return {
             "start": start_d.isoformat(),

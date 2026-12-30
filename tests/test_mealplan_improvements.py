@@ -331,3 +331,117 @@ def test_shopping_item_meal_tags_immediate_multi_scheduled_and_cleanup(monkeypat
             db.commit()
     finally:
         os.chdir(cwd)
+
+
+def test_mealplan_missing_optional_items_and_dismiss_undo(monkeypatch, tmp_path):
+    cwd = os.getcwd()
+    os.chdir(SERVICE)
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(settings, "auth_required", False, raising=False)
+    monkeypatch.setattr(settings, "recipes_backend", "native", raising=False)
+    monkeypatch.setattr(settings, "shopping_backend", "grocy", raising=False)
+    monkeypatch.setattr(settings, "grocy_base_url", "http://grocy.test", raising=False)
+    monkeypatch.setattr(settings, "grocy_api_key", "test-key", raising=False)
+
+    from fastapi.testclient import TestClient
+    from app.database import SessionLocal
+    from app.main import app
+    from app.models.db_models import (
+        MealPlanDismissedIngredient,
+        MealPlanEntry,
+        Recipe,
+        RecipeIngredient,
+        RecipeStep,
+    )
+    from app.services import grocy as grocy_mod
+
+    today = date.today()
+    d_meal = (today + timedelta(days=2)).isoformat()
+    d_end = (today + timedelta(days=7)).isoformat()
+
+    fake_lists = [{"id": 1, "name": "Costco"}]
+
+    try:
+        client = TestClient(app)
+        with SessionLocal() as db:
+            db.query(MealPlanDismissedIngredient).delete()
+            db.query(MealPlanEntry).delete()
+            db.commit()
+
+        with patch.object(type(settings), "is_configured", lambda self: True), \
+             patch.object(grocy_mod.GrocyClient, "get_full_stock", AsyncMock(return_value=[])), \
+             patch.object(grocy_mod.GrocyClient, "get_products", AsyncMock(return_value=[])), \
+             patch.object(grocy_mod.GrocyClient, "_cached_list", AsyncMock(return_value=[])), \
+             patch.object(grocy_mod.GrocyClient, "get_shopping_lists", AsyncMock(return_value=fake_lists)), \
+             patch.object(grocy_mod.GrocyClient, "get_all_shopping_items", AsyncMock(return_value=[])):
+
+            cr = client.post("/mealie/recipes/create", json={
+                "name": "Taco Night",
+                "ingredients": [
+                    "1 lb chicken breast",
+                    "1 bunch fresh cilantro [optional]",
+                ],
+                "instructions": ["Cook."],
+            })
+            assert cr.status_code == 200
+            slug = cr.json()["slug"]
+
+            mp_r = client.post("/mealie/mealplan", json={
+                "date": d_meal,
+                "entry_type": "dinner",
+                "recipe_id": slug,
+            })
+            assert mp_r.status_code == 200
+            meal_id = mp_r.json()["entry"]["id"]
+
+            # 1. Both required and optional items appear, with required first and optional flagged
+            miss1 = client.get("/mealie/mealplan/missing", params={"start": today.isoformat(), "end": d_end}).json()
+            assert len(miss1["missing"]) == 2
+            assert miss1["missing"][0]["optional"] is False
+            assert "chicken" in miss1["missing"][0]["name"].lower()
+            opt_row = miss1["missing"][1]
+            assert opt_row["optional"] is True
+            assert "cilantro" in opt_row["name"].lower()
+
+            # 2. Dismiss the optional item for this meal -> disappears from missing
+            dis = client.post("/mealie/mealplan/missing/dismiss", json={
+                "ingredient_key": opt_row["key"],
+                "meal_ids": [meal_id],
+            })
+            assert dis.status_code == 200
+            assert dis.json()["dismissed"] == 1
+
+            miss2 = client.get("/mealie/mealplan/missing", params={"start": today.isoformat(), "end": d_end}).json()
+            assert len(miss2["missing"]) == 1
+            assert miss2["missing"][0]["optional"] is False
+
+            # 3. Undismiss restores the optional item cleanly
+            undis = client.post("/mealie/mealplan/missing/undismiss", json={
+                "ingredient_key": opt_row["key"],
+                "meal_ids": [meal_id],
+            })
+            assert undis.status_code == 200
+            assert undis.json()["restored"] == 1
+
+            miss3 = client.get("/mealie/mealplan/missing", params={"start": today.isoformat(), "end": d_end}).json()
+            assert len(miss3["missing"]) == 2
+
+            # 4. Dismiss again, then delete the meal -> dismissal row is pruned automatically
+            client.post("/mealie/mealplan/missing/dismiss", json={
+                "ingredient_key": opt_row["key"],
+                "meal_ids": [meal_id],
+            })
+            assert client.delete(f"/mealie/mealplan/{meal_id}").status_code == 200
+            with SessionLocal() as db:
+                rem = db.query(MealPlanDismissedIngredient).filter(
+                    MealPlanDismissedIngredient.meal_plan_entry_id == meal_id
+                ).all()
+                assert rem == []
+                rec = db.query(Recipe).filter(Recipe.slug == slug).one_or_none()
+                if rec:
+                    db.query(RecipeIngredient).filter(RecipeIngredient.recipe_id == rec.id).delete()
+                    db.query(RecipeStep).filter(RecipeStep.recipe_id == rec.id).delete()
+                    db.delete(rec)
+                    db.commit()
+    finally:
+        os.chdir(cwd)

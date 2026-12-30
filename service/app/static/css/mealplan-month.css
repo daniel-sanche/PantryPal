@@ -407,6 +407,17 @@
   padding: 0.65rem 0.9rem;
 }
 
+.mp-missing-row-optional {
+  background: rgba(148, 163, 184, 0.05);
+  border-left: 3px dashed rgba(148, 163, 184, 0.55);
+}
+
+.mp-opt-badge {
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
 .mp-missing-info {
   min-width: 0;
   flex: 1 1 auto;
