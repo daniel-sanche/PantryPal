@@ -221,3 +221,47 @@ def test_to_try_api_toggle_and_propagation(client):
     d_resp = client.delete(f"/recipes/{slug_old}")
     assert d_resp.status_code == 200 and d_resp.json()["ok"] is True
     assert client.get(f"/mealie/recipes/detail?slug={slug_old}").status_code == 404
+
+
+def test_source_url_editable_for_manual_and_existing_recipes(client):
+    assert 'id="ed-source-url"' in client.get("/ui/recipes").text
+
+    # Manual create with source_url (auto-adds https:// for bare domain)
+    c1 = client.post("/mealie/recipes/create", json={
+        "name": "Manual Pasta",
+        "source_url": "example.com/best-pasta",
+        "ingredients": ["pasta"],
+        "instructions": ["Boil."],
+    })
+    assert c1.status_code == 200
+    slug = c1.json()["slug"]
+    assert client.get(f"/mealie/recipes/detail?slug={slug}").json()["source_url"] == "https://example.com/best-pasta"
+
+    # Update changes source_url
+    u1 = client.put(f"/mealie/recipes/{slug}", json={
+        "name": "Manual Pasta",
+        "source_url": "https://cooking.example.org/pasta-v2",
+        "ingredients": ["pasta"],
+        "instructions": ["Boil."],
+    })
+    assert u1.status_code == 200
+    assert client.get(f"/mealie/recipes/detail?slug={slug}").json()["source_url"] == "https://cooking.example.org/pasta-v2"
+
+    # Unsafe scheme is refused
+    u_bad = client.put(f"/mealie/recipes/{slug}", json={
+        "name": "Manual Pasta",
+        "source_url": "javascript:alert(1)",
+        "ingredients": ["pasta"],
+        "instructions": ["Boil."],
+    })
+    assert u_bad.status_code == 422
+
+    # Blank string clears source_url
+    u_clear = client.put(f"/mealie/recipes/{slug}", json={
+        "name": "Manual Pasta",
+        "source_url": "",
+        "ingredients": ["pasta"],
+        "instructions": ["Boil."],
+    })
+    assert u_clear.status_code == 200
+    assert client.get(f"/mealie/recipes/detail?slug={slug}").json()["source_url"] == ""

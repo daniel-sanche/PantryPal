@@ -1266,6 +1266,7 @@ async def _import_scanned_pdf(raw: bytes) -> dict:
 class CreateRecipePayload(BaseModel):
     name: str
     description: str = ""
+    source_url: str | None = None
     servings: str = ""
     total_time: str = ""
     prep_time: str = ""
@@ -1385,7 +1386,8 @@ async def update_recipe(slug: str, payload: CreateRecipePayload,
             lambda: recipe_store.update_from_parsed(
                 db, slug, data, structured=structured))
     except recipe_store.RecipeStoreError as e:
-        raise HTTPException(404, str(e))
+        code = 404 if "not be found" in str(e).lower() else 422
+        raise HTTPException(code, str(e))
     return {"ok": True, "slug": saved["slug"], "mealie_url": None}
 
 
@@ -1411,7 +1413,8 @@ async def toggle_recipe_to_try(
         res = await run_in_threadpool(
             lambda: recipe_store.set_to_try(db, slug, val))
     except recipe_store.RecipeStoreError as e:
-        raise HTTPException(404, str(e))
+        code = 404 if "not be found" in str(e).lower() else 422
+        raise HTTPException(code, str(e))
     return {"ok": True, **res}
 
 

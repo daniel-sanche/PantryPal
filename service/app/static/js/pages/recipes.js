@@ -1424,6 +1424,8 @@ function editorSelectedCategories() {
 function fillEditorFields(recipe) {
   document.getElementById('ed-name').value = recipe?.name || '';
   document.getElementById('ed-description').value = recipe?.description || '';
+  const srcUrlEl = document.getElementById('ed-source-url');
+  if (srcUrlEl) srcUrlEl.value = recipe?.source_url || '';
   document.getElementById('ed-servings').value = recipe?.servings || '';
   document.getElementById('ed-prep').value = recipe?.prep_time || '';
   const cookEl = document.getElementById('ed-cook');
@@ -1492,9 +1494,11 @@ function editorToRecipe() {
   const parsedIngredients = parseIngredientLines(document.getElementById('ed-ingredients').value);
   const parsedInstructions = parseInstructionLines(document.getElementById('ed-instructions').value);
   const toTryEl = document.getElementById('ed-to-try');
+  const srcUrlEl = document.getElementById('ed-source-url');
   return {
     name: document.getElementById('ed-name').value.trim(),
     description: document.getElementById('ed-description').value.trim(),
+    ...(srcUrlEl ? { source_url: srcUrlEl.value.trim() } : {}),
     servings: document.getElementById('ed-servings').value.trim(),
     serving_size: srvSizeEl ? srvSizeEl.value.trim() : '',
     calories_per_serving: readNum('ed-calories', true),
@@ -1574,6 +1578,7 @@ async function openRecipeEditor(slug, name) {
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
     openEditor({
       name: d.name, description: d.description,
+      source_url: d.source_url || '',
       servings: d.servings, serving_size: d.serving_size,
       calories_per_serving: d.calories_per_serving,
       protein_per_serving: d.protein_per_serving,
@@ -1669,6 +1674,7 @@ async function optimizeDraft(btn) {
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
     fillEditorFields({
       ...d.recipe,
+      source_url: d.recipe?.source_url || body.source_url || '',
       categories: d.recipe?.categories?.length ? d.recipe.categories : body.categories,
       to_try: body.to_try,
       serving_size: d.recipe?.serving_size || body.serving_size,

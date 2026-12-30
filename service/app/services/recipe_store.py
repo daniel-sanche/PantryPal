@@ -627,6 +627,7 @@ def create_from_parsed(db: Session, parsed: dict, *, source: str = "manual",
     src_url = source_url or parsed.get("source_url") or parsed.get("orgURL")
     if not src_url and _looks_like_url(parsed.get("source")):
         src_url = parsed.get("source")
+    norm_src_url = _normalize_source_url(src_url) if src_url else None
     raw_to_try = parsed.get("to_try")
     # Newly created/imported recipes default to "To Try" unless explicitly set
     # to False (e.g., unchecked in the editor or bulk-migrated from Mealie).
@@ -636,7 +637,7 @@ def create_from_parsed(db: Session, parsed: dict, *, source: str = "manual",
         name=name,
         description=str(parsed.get("description") or "").strip(),
         source=(source or "manual").strip().lower(),
-        source_url=(str(src_url).strip() or None) if src_url else None,
+        source_url=norm_src_url,
         servings=str(parsed.get("servings") or "").strip(),
         total_time=str(parsed.get("total_time") or "").strip(),
         prep_time=str(parsed.get("prep_time") or "").strip(),
@@ -708,6 +709,8 @@ def update_from_parsed(db: Session, slug: str, parsed: dict, *,
     # The time fields change only when the caller sends them (sz4h): a PUT that
     # never mentions a time keeps the stored one, while an explicit "" still
     # clears it. The edit form always posts all three, so it is unaffected.
+    if "source_url" in parsed:
+        r.source_url = _normalize_source_url(parsed.get("source_url"))
     if "total_time" in parsed:
         r.total_time = str(parsed.get("total_time") or "").strip()
     if "prep_time" in parsed:
@@ -761,6 +764,22 @@ def update_from_parsed(db: Session, slug: str, parsed: dict, *,
 
 def _looks_like_url(value) -> bool:
     return isinstance(value, str) and value.strip().startswith(("http://", "https://"))
+
+
+def _normalize_source_url(value) -> str | None:
+    """Validate and normalize an optional recipe source URL (http/https only)."""
+    s = str(value or "").strip()
+    if not s:
+        return None
+    low = s.lower()
+    if low.startswith(("http://", "https://")):
+        return s
+    host = s.split("/", 1)[0]
+    if "://" in s or ":" in host:
+        raise RecipeStoreError("Source URL must start with http:// or https://.")
+    if " " in s or "." not in host:
+        raise RecipeStoreError("Enter a valid Source URL (e.g. https://example.com/recipe).")
+    return "https://" + s
 
 
 def set_parsed_ingredients(db: Session, slug: str, structured: list) -> int:
