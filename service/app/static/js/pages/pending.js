@@ -2,6 +2,22 @@
 const CATEGORIES = ['Poultry','Meat','Seafood','Dairy','Produce','Grains','Condiments','Beverages','Snacks','Frozen','Canned','Other'];
 const STORAGES = {refrigerated:'Refrigerated', frozen:'Frozen', room_temp:'Room Temp', dry:'Dry'};
 
+const STORAGE_LOCATIONS = (() => {
+  const el = document.getElementById('pending-locations-data');
+  if (el) {
+    try {
+      const parsed = JSON.parse(el.textContent || '[]');
+      if (Array.isArray(parsed) && parsed.length) return parsed;
+    } catch (_) {}
+  }
+  return [
+    { key: 'refrigerated', label: 'Fridge', location: 'Refrigerator', storage_type: 'refrigerated' },
+    { key: 'frozen', label: 'Freezer', location: 'Freezer', storage_type: 'frozen' },
+    { key: 'room_temp', label: 'Room Temp / Counter', location: 'Counter / Room Temp', storage_type: 'room_temp' },
+    { key: 'pantry', label: 'Pantry / Dry Storage', location: 'Pantry / Dry Storage', storage_type: 'dry' },
+  ];
+})();
+
 
 function options(list, selected) {
   if (Array.isArray(list)) {
@@ -11,13 +27,35 @@ function options(list, selected) {
     `<option value="${v}" ${v===selected?'selected':''}>${label}</option>`).join('');
 }
 
-// The storage choices for one row. A product Grocy already knew keeps its own
-// location (say "Basement Fridge"), listed first and selected until another
-// area is picked.
+function resolvePendingLocationKey(item) {
+  if (item.location_key && STORAGE_LOCATIONS.some(c => c.key === item.location_key)) {
+    return item.location_key;
+  }
+  if (item.grocy_location) {
+    const low = String(item.grocy_location).trim().toLowerCase();
+    const match = STORAGE_LOCATIONS.find(c =>
+      String(c.location || '').toLowerCase() === low || String(c.label || '').toLowerCase() === low
+    );
+    return match ? match.key : 'grocy';
+  }
+  const st = String(item.storage_type || '').toLowerCase() === 'pantry' ? 'dry' : String(item.storage_type || '').toLowerCase();
+  const defCat = STORAGE_LOCATIONS.find(c => c.storage_type === st) || STORAGE_LOCATIONS[0];
+  return defCat ? defCat.key : '';
+}
+
+// The actual storage location choices for one row (e.g. Fridge, Freezer,
+// Pantry, Deep Freeze). An extra Grocy location outside the configured list
+// (say "Basement Fridge") is kept first and selected until another is picked.
 function storageOptions(item) {
-  if (!item.grocy_location) return options(STORAGES, item.storage_type);
-  return `<option value="grocy" selected>${PR.esc(item.grocy_location)}</option>`
-    + options(STORAGES, null);
+  const selectedKey = resolvePendingLocationKey(item);
+  let html = '';
+  if (selectedKey === 'grocy' && item.grocy_location) {
+    html += `<option value="grocy" selected>${PR.esc(item.grocy_location)}</option>`;
+  }
+  html += STORAGE_LOCATIONS.map(c =>
+    `<option value="${PR.esc(c.key)}" ${c.key === selectedKey ? 'selected' : ''}>${PR.esc(c.label)}</option>`
+  ).join('');
+  return html;
 }
 
 function pendingNotice(text) {
@@ -98,9 +136,9 @@ async function loadPending(signal) {
             </select>
           </div>
           <div class="col-6 col-md-2">
-            <label class="form-label small text-body-secondary mb-0 d-md-none" for="pending-storage-${item.id}">Storage</label>
+            <label class="form-label small text-body-secondary mb-0 d-md-none" for="pending-storage-${item.id}">Location</label>
             <select class="form-select form-select-sm" id="pending-storage-${item.id}" aria-label="Storage"
-                    data-on-change="patchItem(${item.id}, 'storage_type', this.value, this)">
+                    data-on-change="patchItem(${item.id}, 'location_key', this.value, this)">
               ${storageOptions(item)}
             </select>
           </div>
@@ -194,7 +232,7 @@ async function patchItem(id, field, value, el) {
     });
     const item = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(item.detail || r.statusText);
-    if (el && field === 'storage_type' && !item.grocy_location) {
+    if (el && (field === 'storage_type' || field === 'location_key') && !item.grocy_location) {
       el.querySelector('option[value="grocy"]')?.remove();
     }
     if (el) {

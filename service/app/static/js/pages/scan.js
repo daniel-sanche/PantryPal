@@ -50,6 +50,85 @@
     dry: 'Dry',
   };
 
+  var STORAGE_LOCATIONS = (function () {
+    var el = document.getElementById('scan-locations-data');
+    if (el) {
+      try {
+        var parsed = JSON.parse(el.textContent || '[]');
+        if (Array.isArray(parsed) && parsed.length) return parsed;
+      } catch (e) {}
+    }
+    return [
+      { key: 'refrigerated', label: 'Fridge', location: 'Refrigerator', storage_type: 'refrigerated' },
+      { key: 'frozen', label: 'Freezer', location: 'Freezer', storage_type: 'frozen' },
+      { key: 'room_temp', label: 'Room Temp / Counter', location: 'Counter / Room Temp', storage_type: 'room_temp' },
+      { key: 'pantry', label: 'Pantry / Dry Storage', location: 'Pantry / Dry Storage', storage_type: 'dry' },
+    ];
+  })();
+
+  var selectedScanLocation = '';
+  try {
+    var savedLoc = window.sessionStorage.getItem('prScanLocation') || '';
+    if (savedLoc && STORAGE_LOCATIONS.some(function (c) { return c.key === savedLoc; })) {
+      selectedScanLocation = savedLoc;
+    }
+  } catch (e) {}
+
+  function locationByKey(key) {
+    if (!key) return null;
+    for (var i = 0; i < STORAGE_LOCATIONS.length; i++) {
+      if (STORAGE_LOCATIONS[i].key === key) return STORAGE_LOCATIONS[i];
+    }
+    return null;
+  }
+
+  function locationByName(name) {
+    var low = String(name || '').trim().toLowerCase();
+    if (!low) return null;
+    for (var i = 0; i < STORAGE_LOCATIONS.length; i++) {
+      var c = STORAGE_LOCATIONS[i];
+      if (String(c.location || '').toLowerCase() === low || String(c.label || '').toLowerCase() === low) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  function defaultLocationForStorageType(st) {
+    var norm = String(st || '').trim().toLowerCase();
+    if (norm === 'pantry') norm = 'dry';
+    for (var i = 0; i < STORAGE_LOCATIONS.length; i++) {
+      if (STORAGE_LOCATIONS[i].storage_type === norm) return STORAGE_LOCATIONS[i];
+    }
+    return STORAGE_LOCATIONS[0] || null;
+  }
+
+  function syncScanLocationUI() {
+    var bar = $('scanLocationBar');
+    if (bar) {
+      bar.classList.toggle('d-none', currentMode !== 'inventory');
+      bar.querySelectorAll('.scan-loc-pill').forEach(function (btn) {
+        var on = (btn.getAttribute('data-loc') || '') === selectedScanLocation;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+    }
+    if (currentMode === 'inventory') {
+      var modeText = $('scanHeroModeText');
+      if (modeText) {
+        var cat = locationByKey(selectedScanLocation);
+        modeText.textContent = cat ? ('Adding to ' + cat.label) : MODE_META.inventory.sub;
+      }
+    }
+  }
+
+  function selectScanLocation(key) {
+    var next = (key && locationByKey(key)) ? String(key) : '';
+    selectedScanLocation = next;
+    try { window.sessionStorage.setItem('prScanLocation', next); } catch (e) {}
+    syncScanLocationUI();
+  }
+
   var currentMode = (cfg.mode && MODES.indexOf(cfg.mode) !== -1) ? cfg.mode : 'inventory';
   var _modeWriteInFlight = 0;
   var _modeWriteSeq = 0;
@@ -234,6 +313,7 @@
     if (iconEl) iconEl.className = 'bi ' + meta.icon;
     var modeText = $('scanHeroModeText');
     if (modeText) modeText.textContent = meta.sub;
+    syncScanLocationUI();
 
     var input = $('scanInput');
     if (input) {
@@ -372,16 +452,29 @@
   });
 
   // ---------------------------------------------------------- quick edit --
+  function resolveSelectedLocationKey(item) {
+    if (!item) return STORAGE_LOCATIONS[0] ? STORAGE_LOCATIONS[0].key : '';
+    if (item.location_key && locationByKey(item.location_key)) return item.location_key;
+    if (item.grocy_location) {
+      var match = locationByName(item.grocy_location);
+      if (match) return match.key;
+      return 'grocy';
+    }
+    var fallback = defaultLocationForStorageType(item.storage_type);
+    return fallback ? fallback.key : '';
+  }
+
   function populateStorageSelect(item) {
     var sel = $('quickEditStorage');
     if (!sel) return;
+    var selectedKey = resolveSelectedLocationKey(item);
     var html = '';
-    if (item && item.grocy_location) {
+    if (selectedKey === 'grocy' && item && item.grocy_location) {
       html += '<option value="grocy" selected>' + PR.esc(item.grocy_location) + '</option>';
     }
-    Object.keys(STORAGES).forEach(function (k) {
-      var selected = (!item || !item.grocy_location) && item && item.storage_type === k ? ' selected' : '';
-      html += '<option value="' + k + '"' + selected + '>' + PR.esc(STORAGES[k]) + '</option>';
+    STORAGE_LOCATIONS.forEach(function (cat) {
+      var selAttr = (cat.key === selectedKey) ? ' selected' : '';
+      html += '<option value="' + PR.esc(cat.key) + '"' + selAttr + '>' + PR.esc(cat.label) + '</option>';
     });
     sel.innerHTML = html;
   }
@@ -454,7 +547,7 @@
     }
 
     var storageEl = $('quickEditStorage');
-    if (storageEl && document.activeElement !== storageEl && !localDirty.has('storage_type')) {
+    if (storageEl && document.activeElement !== storageEl && !localDirty.has('storage_type') && !localDirty.has('location_key')) {
       populateStorageSelect(item);
     }
 
@@ -558,7 +651,7 @@
         }
         if (activeEditId === id) {
           localDirty.delete(field);
-          if (field === 'storage_type') localDirty.delete('best_by_date');
+          if (field === 'storage_type' || field === 'location_key') localDirty.delete('best_by_date');
           renderQuickEdit(updated, { heading: $('quickEditHeading') ? $('quickEditHeading').textContent : 'Just scanned' });
         } else {
           renderPendingList();
@@ -765,6 +858,15 @@
       var metaParts = [];
       if (item.quantity && item.quantity !== 1) {
         metaParts.push('×' + item.quantity);
+      }
+      var locLabel = item.location_label || (function () {
+        var k = resolveSelectedLocationKey(item);
+        if (k === 'grocy') return item.grocy_location || '';
+        var c = locationByKey(k);
+        return c ? c.label : '';
+      })();
+      if (locLabel) {
+        metaParts.push(locLabel);
       }
       if (item.best_by_date) {
         metaParts.push('Exp ' + formatShortDate(item.best_by_date));
@@ -1079,7 +1181,10 @@
       var r = await fetch('pending/scan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ barcode: code, quantity: 1, source: 'scanner' }),
+        body: JSON.stringify(Object.assign(
+          { barcode: code, quantity: 1, source: 'scanner' },
+          (currentMode === 'inventory' && selectedScanLocation) ? { location_key: selectedScanLocation } : {}
+        )),
       });
       if (!r.ok) {
         var err = await r.json().catch(function () { return {}; });
@@ -1534,6 +1639,7 @@
     try {
       var payload = { name: name, mode: currentMode, quantity: 1, source: 'manual' };
       if (productId != null) payload.product_id = productId;
+      if (currentMode === 'inventory' && selectedScanLocation) payload.location_key = selectedScanLocation;
       var r = await fetch('pending/manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1694,6 +1800,16 @@
       });
     }
 
+    var locBar = $('scanLocationBar');
+    if (locBar) {
+      locBar.addEventListener('click', function (e) {
+        if (e.detail > 0) {
+          var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+          if (btn && typeof btn.blur === 'function') btn.blur();
+        }
+      });
+    }
+
     var expiryBar = $('expirySteppers');
     if (expiryBar) {
       expiryBar.addEventListener('click', function (e) {
@@ -1794,6 +1910,7 @@
   }
 
   window.selectScanMode = selectScanMode;
+  window.selectScanLocation = selectScanLocation;
   window.changeRecentRemoveReason = changeRecentRemoveReason;
   window.undoRemoveTransaction = undoRemoveTransaction;
   window.renameRecentShoppingItem = renameRecentShoppingItem;

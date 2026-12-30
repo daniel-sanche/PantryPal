@@ -46,6 +46,23 @@
     </button>
   </div>
 
+  <!-- Pre-Scan Location Picker (Add mode only: set destination before scanning) -->
+  <div class="scan-location-bar{% if _init_mode != 'inventory' %} d-none{% endif %}" id="scanLocationBar"
+       role="radiogroup" aria-label="Destination location for new scans">
+    <button type="button" class="scan-loc-pill active" id="scan-loc-auto" data-loc=""
+            role="radio" aria-checked="true" data-on-click="selectScanLocation('')"
+            title="Auto-detect location from product defaults">
+      <i class="bi bi-magic" aria-hidden="true"></i><span>Auto</span>
+    </button>
+    {% for cat in storage_categories | default([]) %}
+    <button type="button" class="scan-loc-pill" id="scan-loc-{{ cat.key }}" data-loc="{{ cat.key }}"
+            role="radio" aria-checked="false" data-on-click="selectScanLocation(this.dataset.loc)"
+            title="Put scanned items into {{ cat.label }}">
+      <i class="bi {{ cat.icon or 'bi-box' }}" aria-hidden="true"></i><span>{{ cat.label }}</span>
+    </button>
+    {% endfor %}
+  </div>
+
   <!-- Single Unified Scan Input + One Smart Camera Button -->
   <div id="reader" class="d-none"></div>
   <div class="scan-input-wrap">
@@ -153,7 +170,7 @@
       </div>
     </div>
 
-    <div id="quickEditMoreFields" class="just-scanned-more d-none">
+    <div id="quickEditMoreFields" class="just-scanned-more">
       <div class="row g-2 align-items-center">
         <div class="col-auto">
           <div class="input-group input-group-sm qty-stepper">
@@ -167,23 +184,18 @@
           </div>
         </div>
         <div class="col">
-          <select id="quickEditStorage" class="form-select form-select-sm" aria-label="Storage"
+          <select id="quickEditStorage" class="form-select form-select-sm" aria-label="Location"
                   style="min-height: 38px;"
-                  data-on-change="saveQuickEditField('storage_type', this.value, this)">
-            <option value="refrigerated">Refrigerated</option>
-            <option value="frozen">Frozen</option>
-            <option value="room_temp">Room Temp</option>
-            <option value="dry">Dry</option>
+                  data-on-change="saveQuickEditField('location_key', this.value, this)">
+            {% for cat in storage_categories | default([]) %}
+            <option value="{{ cat.key }}">{{ cat.label }}</option>
+            {% endfor %}
           </select>
         </div>
       </div>
     </div>
 
-    <div class="just-scanned-actions">
-      <button type="button" class="btn btn-link btn-sm text-secondary text-decoration-none px-0"
-              id="quickEditMoreToggle" data-on-click="toggleQuickEditMore()">
-        Qty &amp; storage
-      </button>
+    <div class="just-scanned-actions justify-content-end">
       <div class="d-flex gap-2">
         {% if not demo_mode %}
         <button type="button" class="btn btn-outline-danger btn-sm" id="quickEditDiscardBtn"
@@ -240,5 +252,6 @@
 
 {% block scripts %}
 {% include "_camera_barcode_scanner.html" %}
+<script type="application/json" id="scan-locations-data">{{ storage_categories | default([]) | tojson }}</script>
 <script src="static/js/pages/scan.js?v={{ app_version }}" defer></script>
 {% endblock %}

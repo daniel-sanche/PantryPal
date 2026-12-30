@@ -886,6 +886,7 @@ async def scan_page(request: Request):
         "active": "scan",
         "has_neokey": has_neokey,
         "initial_scanner_mode": scanner_mode.get_mode(),
+        "storage_categories": all_categories(),
     })
 
 
@@ -935,6 +936,7 @@ async def pending_page(request: Request):
         "manages_keys": _may_manage_keys(request),
         # May turn kitchen history off from its inbox notice (FoodAssistant-p3ind).
         "manages_settings": _may_admin(request, "/setup/save"),
+        "storage_categories": all_categories(),
     })
 
 

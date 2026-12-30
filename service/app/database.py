@@ -334,6 +334,7 @@ _COLUMN_ADDITIONS: dict[str, list[tuple[str, str]]] = {
                       ("scan_amount", "FLOAT"),
                       ("grocy_location_id", "INTEGER"),
                       ("grocy_location", "VARCHAR"),
+                      ("location_key", "VARCHAR"),
                       # FoodAssistant-mypf0: what the barcode lookup said.
                       ("lookup_name", "VARCHAR"),
                       ("lookup_brand", "VARCHAR"),

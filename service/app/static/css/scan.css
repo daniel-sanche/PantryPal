@@ -130,6 +130,49 @@
   }
 }
 
+/* ---- Pre-Scan Destination Location Bar (Add mode only) ---- */
+.scan-location-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem;
+  margin-bottom: 0.85rem;
+}
+
+.scan-loc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 34px;
+  padding: 0.25rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--bs-border-color);
+  background: var(--bs-tertiary-bg, rgba(255, 255, 255, 0.04));
+  color: var(--bs-secondary-color);
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.scan-loc-pill:hover {
+  color: var(--bs-body-color);
+  border-color: color-mix(in srgb, var(--scan-accent) 55%, var(--bs-border-color));
+}
+
+.scan-loc-pill.active {
+  background: color-mix(in srgb, var(--scan-accent) 18%, transparent);
+  border-color: var(--scan-accent);
+  color: var(--bs-body-color);
+  font-weight: 600;
+}
+
+[data-bs-theme="light"] .scan-loc-pill.active {
+  background: color-mix(in srgb, var(--scan-accent) 16%, #fff);
+  color: #0a4d22;
+}
+
 /* ---- Single Unified Input Pill ---- */
 .scan-input-wrap {
   display: flex;

@@ -152,6 +152,10 @@ class PendingItem(Base):
     # user picks another storage area for the row. Backfilled the same way.
     grocy_location_id = Column(Integer, nullable=True)
     grocy_location = Column(String, nullable=True)
+    # Explicit PantryPal storage-category key chosen before scanning or on
+    # quick-edit/review (e.g. "deep_freeze", "frozen", "pantry", "refrigerated").
+    # When set, commit stocks into that category's configured Grocy location.
+    location_key = Column(String, nullable=True)
     # What the barcode lookup filled in (FoodAssistant-mypf0), kept so the
     # commit can tell a user's fix from the lookup's own answer and send that
     # fix to the community when sharing is on. All NULL when the lookup found

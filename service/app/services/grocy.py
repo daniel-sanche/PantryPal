@@ -2987,22 +2987,27 @@ class GrocyClient:
         return item.model_copy(update={"quantity": counted[0], "unit": counted[1]}), typed
 
     async def add_to_product(self, product_id: int, item: FoodItem,
-                             location_id: int | None = None) -> dict:
+                             location_id: int | None = None,
+                             location_name: str | None = None) -> dict:
         """Stock ``item`` onto an existing product, converting its unit.
 
         Used for a scan Grocy already recognized (issue #65): the stock lands
         on that exact product, never on a new one created by name.
         ``location_id`` is the product's own Grocy location, kept from the scan
         while the review screen left it chosen. Without one the stock goes to
-        the storage area the user picked on review. Carries the same
+        ``location_name`` (if explicitly chosen, e.g. 'Deep Freeze') or else the
+        default location for ``item.storage_type``. Carries the same
         ``unit_note`` as import_item when the amount went in unconverted."""
         product = await self._get(f"/objects/products/{product_id}")
         item, typed = await self._count_out(product, item)
         amount, note = await self._in_stock_unit(product, item.quantity,
                                                  item.unit, typed)
         if location_id is None:
-            location_id = await self.ensure_location(
-                default_location_for_storage_type(item.storage_type.value))
+            storage_name = (
+                (location_name or "").strip()
+                or default_location_for_storage_type(item.storage_type.value)
+            )
+            location_id = await self.ensure_location(storage_name)
         await self.add_stock(product_id, item.model_copy(update={"quantity": amount}),
                              location_id)
         result = {"product_id": product_id, "name": item.name, "amount": amount}
@@ -3010,7 +3015,8 @@ class GrocyClient:
             result["unit_note"] = note
         return result
 
-    async def import_item(self, item: FoodItem) -> dict:
+    async def import_item(self, item: FoodItem,
+                          location_name: str | None = None) -> dict:
         existing = next((p for p in await self.get_products()
                          if p["name"].lower() == item.name.lower()), None)
         # "1 dozen" is 12 Pieces before anything else sees it, so a new
@@ -3025,7 +3031,10 @@ class GrocyClient:
             amount, note = await self._in_stock_unit(existing, item.quantity,
                                                      item.unit, typed)
             item = item.model_copy(update={"quantity": amount})
-        storage_name = default_location_for_storage_type(item.storage_type.value)
+        storage_name = (
+            (location_name or "").strip()
+            or default_location_for_storage_type(item.storage_type.value)
+        )
         location_id = await self.ensure_location(storage_name)
         group_id = await self.ensure_product_group(item.category.value)
         product_id = await self.ensure_product(item, location_id, group_id)

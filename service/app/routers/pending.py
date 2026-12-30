@@ -32,7 +32,13 @@ from ..services.product_match import (
 )
 from ..services import (barcode_corrections, best_by_provenance, expiry_learning,
                         nutrition, scan_session, scanner_mode, shopping_source, upstream)
-from ..storage_categories import classify_location
+from ..storage_categories import (
+    all_categories,
+    classify_location,
+    default_category_for_storage_type,
+    location_for,
+    storage_type_for_bucket,
+)
 
 router = APIRouter(prefix="/pending", tags=["pending"])
 
@@ -105,6 +111,7 @@ class ScanRequest(BaseModel):
     quantity: float = 1.0
     source: str = "scanner"
     reason: Optional[str] = None
+    location_key: Optional[str] = None
 
 
 class UndoTransactionRequest(BaseModel):
@@ -318,9 +325,49 @@ class PendingUpdate(BaseModel):
     unit: Optional[str] = None
     category: Optional[str] = None
     storage_type: Optional[str] = None
+    location_key: Optional[str] = None   # storage-category key (e.g. "deep_freeze") or "grocy"
     best_by_date: Optional[str] = None   # "" clears the date
     brand: Optional[str] = None
     notes: Optional[str] = None
+
+
+def _resolve_location_key(raw: Optional[str]) -> Optional[tuple[str, str, str, str]]:
+    """Resolve a user-chosen storage-category key to ``(key, grocy_location, storage_type, label)``.
+
+    Matches active categories by key first (case-insensitive), then by label or
+    Grocy location name. Returns None when blank or unrecognized.
+    """
+    val = (raw or "").strip()
+    if not val:
+        return None
+    low = val.lower()
+    cats = all_categories()
+    for c in cats:
+        if c["key"].lower() == low:
+            st = c.get("storage_type") or storage_type_for_bucket(c["key"]) or "dry"
+            return (c["key"], c["location"], st, c["label"])
+    for c in cats:
+        if c["label"].lower() == low or c["location"].lower() == low:
+            st = c.get("storage_type") or storage_type_for_bucket(c["key"]) or "dry"
+            return (c["key"], c["location"], st, c["label"])
+    return None
+
+
+def _effective_location_label(row: PendingItem) -> str:
+    """Human-readable destination location name for a pending row."""
+    if row.location_key:
+        resolved = _resolve_location_key(row.location_key)
+        if resolved:
+            return resolved[3]
+        loc = location_for(row.location_key)
+        if loc:
+            return loc
+    if row.grocy_location_id and row.grocy_location:
+        return row.grocy_location
+    cat = default_category_for_storage_type(row.storage_type)
+    if cat and cat.get("label"):
+        return cat["label"]
+    return row.storage_type or ""
 
 
 class CommitRequest(BaseModel):
@@ -338,6 +385,10 @@ def _row_dict(row: PendingItem, duplicate: bool = False,
         "unit": row.unit,
         "category": row.category,
         "storage_type": row.storage_type,
+        # Explicit storage-category key picked by the user (e.g. "deep_freeze").
+        "location_key": row.location_key,
+        # Resolved display label for the destination location.
+        "location_label": _effective_location_label(row),
         # The Grocy location this row stocks into instead of the storage
         # area's own, set while a product Grocy already knew keeps it.
         "grocy_location": row.grocy_location if row.grocy_location_id else None,
@@ -686,13 +737,21 @@ async def scan_barcode(body: ScanRequest, request: Request, db: Session = Depend
                 status_code=200,
             )
 
-    # Same barcode already pending → bump quantity instead of duplicating
+    wanted_loc = _resolve_location_key(body.location_key)
+    wanted_loc_key = wanted_loc[0] if wanted_loc else None
+    wanted_loc_st = wanted_loc[2] if wanted_loc else None
+
+    # Same barcode already pending → bump quantity instead of duplicating.
+    # If the user explicitly picked a different destination location before
+    # scanning (e.g. one bag in Freezer, another in Deep Freeze), keep them
+    # separate so each stocks into its own location.
     def _merge() -> Optional[dict]:
-        existing = (
-            db.query(PendingItem)
-            .filter(PendingItem.barcode == barcode)
-            .first()
-        )
+        q = db.query(PendingItem).filter(PendingItem.barcode == barcode)
+        if wanted_loc_key is not None:
+            q = q.filter(PendingItem.location_key == wanted_loc_key)
+        else:
+            q = q.filter(PendingItem.location_key.is_(None))
+        existing = q.first()
         if not existing:
             return None
         # A barcode Grocy registers with an amount (a 6-pack barcode in
@@ -714,7 +773,12 @@ async def scan_barcode(body: ScanRequest, request: Request, db: Session = Depend
     # updates the row when it lands. The response says "Saved, looking up..."
     # so the on-screen list can show the row immediately and fill in the name.
     def _queue() -> tuple[int, dict]:
-        placeholder = apply_defaults(FoodItem(name=f"Unknown ({barcode})"), db)
+        fi_kw: dict = {"name": f"Unknown ({barcode})"}
+        if wanted_loc_st and wanted_loc_st in StorageType._value2member_map_:
+            fi_kw["storage_type"] = StorageType(wanted_loc_st)
+        placeholder = apply_defaults(
+            FoodItem(**fi_kw), db, infer_storage=(wanted_loc_st is None),
+        )
         row = PendingItem(
             barcode=barcode,
             name=placeholder.name,
@@ -722,6 +786,7 @@ async def scan_barcode(body: ScanRequest, request: Request, db: Session = Depend
             unit=placeholder.unit,
             category=placeholder.category.value,
             storage_type=placeholder.storage_type.value,
+            location_key=wanted_loc_key,
             best_by_date=placeholder.best_by_date.isoformat() if placeholder.best_by_date else None,
             best_by_source=placeholder.best_by_source,
             brand=placeholder.brand,
@@ -772,9 +837,9 @@ async def grocy_barcode_item(barcode: str, db: Session) -> Optional[tuple[FoodIt
     # The storage area only drives the shelf-life estimate here; the stock
     # itself goes to the product's own location (see _fill_from_grocy).
     bucket = classify_location(match.get("location") or "")
-    bucket = "dry" if bucket == "pantry" else bucket
-    if bucket in StorageType._value2member_map_:
-        item.storage_type = StorageType(bucket)
+    st_kind = storage_type_for_bucket(bucket) or ("dry" if bucket == "pantry" else bucket)
+    if st_kind in StorageType._value2member_map_:
+        item.storage_type = StorageType(st_kind)
     days = match.get("default_best_before_days") or 0
     if days > 0:
         item.best_by_date = date.today() + timedelta(days=days)
@@ -836,18 +901,27 @@ async def enrich_pending_item(item_id: int, barcode: str) -> None:
                 cur.scan_amount = match["amount"]
                 user_renamed = cur.name != placeholder_name
                 user_dated = cur.suggested_source is not None
+                user_located = bool(cur.location_key)
                 if not user_renamed:
                     cur.grocy_product_id = match["product_id"]
-                    cur.grocy_location_id = match.get("location_id")
-                    cur.grocy_location = match.get("location") or None
+                    if not user_located:
+                        cur.grocy_location_id = match.get("location_id")
+                        cur.grocy_location = match.get("location") or None
                     cur.name = item.name
                 cur.unit = item.unit
                 cur.category = item.category.value
-                cur.storage_type = item.storage_type.value
+                if not user_located:
+                    cur.storage_type = item.storage_type.value
                 if not user_dated:
-                    cur.best_by_date = (item.best_by_date.isoformat()
-                                        if item.best_by_date else None)
-                    cur.best_by_source = item.best_by_source
+                    if user_located and cur.storage_type != item.storage_type.value:
+                        days = resolve_rule_days(db, cur.name, cur.category, cur.storage_type)
+                        if days:
+                            cur.best_by_date = (date.today() + timedelta(days=days)).isoformat()
+                            cur.best_by_source = "default"
+                    else:
+                        cur.best_by_date = (item.best_by_date.isoformat()
+                                            if item.best_by_date else None)
+                        cur.best_by_source = item.best_by_source
                 cur.lookup_failed = 0
                 cur.enriching = 0
                 db.commit()
@@ -872,17 +946,25 @@ async def enrich_pending_item(item_id: int, barcode: str) -> None:
                     return
                 user_renamed = cur.name != placeholder_name
                 user_dated = cur.suggested_source is not None
+                user_located = bool(cur.location_key)
                 if not user_renamed:
                     cur.name = item.name
                 cur.unit = item.unit
                 cur.category = item.category.value
-                cur.storage_type = item.storage_type.value
+                if not user_located:
+                    cur.storage_type = item.storage_type.value
                 if not user_dated:
-                    cur.best_by_date = (item.best_by_date.isoformat()
-                                        if item.best_by_date else None)
-                    # Where the date came from ("llm"/"default"), kept so the commit can
-                    # record provenance and the label badges honestly (FoodAssistant-vb60).
-                    cur.best_by_source = item.best_by_source
+                    if user_located and cur.storage_type != item.storage_type.value:
+                        days = resolve_rule_days(db, cur.name, cur.category, cur.storage_type)
+                        if days:
+                            cur.best_by_date = (date.today() + timedelta(days=days)).isoformat()
+                            cur.best_by_source = "default"
+                    else:
+                        cur.best_by_date = (item.best_by_date.isoformat()
+                                            if item.best_by_date else None)
+                        # Where the date came from ("llm"/"default"), kept so the commit can
+                        # record provenance and the label badges honestly (FoodAssistant-vb60).
+                        cur.best_by_source = item.best_by_source
                 cur.brand = item.brand
                 cur.lookup_name = item.name
                 cur.lookup_brand = item.brand
@@ -984,6 +1066,7 @@ class ManualScanRequest(BaseModel):
     quantity: float = 1.0
     source: str = "manual"
     reason: Optional[str] = None
+    location_key: Optional[str] = None
 
 
 def _int_id(val) -> Optional[int]:
@@ -1354,6 +1437,9 @@ async def manual_scan_action(
 
     # Default: inventory (Add) — queue into Pending ready for quick edit or commit.
     meta = await _find_grocy_product_meta(grocy, name, body.product_id)
+    wanted_loc = _resolve_location_key(body.location_key)
+    wanted_loc_key = wanted_loc[0] if wanted_loc else None
+    wanted_loc_st = wanted_loc[2] if wanted_loc else None
 
     def _queue_manual() -> dict:
         fi_kwargs: dict = {
@@ -1363,9 +1449,19 @@ async def manual_scan_action(
         }
         if meta and meta["category"] is not None:
             fi_kwargs["category"] = meta["category"]
-        if meta and meta["storage_type"] is not None:
+        if wanted_loc_st and wanted_loc_st in StorageType._value2member_map_:
+            fi_kwargs["storage_type"] = StorageType(wanted_loc_st)
+        elif meta and meta["storage_type"] is not None:
             fi_kwargs["storage_type"] = meta["storage_type"]
-        if meta and (meta["default_best_before_days"] or 0) > 0:
+        # Only inherit the Grocy product's default days when the user didn't
+        # override storage into a different shelf-life kind (e.g. refrigerated -> frozen).
+        same_storage_kind = (
+            not wanted_loc_st
+            or not meta
+            or meta["storage_type"] is None
+            or meta["storage_type"].value == wanted_loc_st
+        )
+        if same_storage_kind and meta and (meta["default_best_before_days"] or 0) > 0:
             fi_kwargs["best_by_date"] = date.today() + timedelta(
                 days=int(meta["default_best_before_days"])
             )
@@ -1374,7 +1470,7 @@ async def manual_scan_action(
         item = apply_defaults(
             FoodItem(**fi_kwargs),
             db,
-            infer_storage=(not meta or meta["storage_type"] is None),
+            infer_storage=(not wanted_loc_st and (not meta or meta["storage_type"] is None)),
             grocy_product_id=(meta["product_id"] if meta else None),
         )
         row = PendingItem(
@@ -1384,11 +1480,12 @@ async def manual_scan_action(
             unit=item.unit or "Unit",
             category=item.category.value,
             storage_type=item.storage_type.value,
+            location_key=wanted_loc_key,
             best_by_date=item.best_by_date.isoformat() if item.best_by_date else None,
             best_by_source=item.best_by_source,
             grocy_product_id=(meta["product_id"] if meta else None),
-            grocy_location_id=(meta["grocy_location_id"] if meta else None),
-            grocy_location=(meta["grocy_location"] if meta else None),
+            grocy_location_id=(None if wanted_loc_key else (meta["grocy_location_id"] if meta else None)),
+            grocy_location=(None if wanted_loc_key else (meta["grocy_location"] if meta else None)),
             lookup_failed=0,
             enriching=0,
             source=body.source or "manual",
@@ -1774,14 +1871,35 @@ async def update_pending(item_id: int, body: PendingUpdate, request: Request, db
             row.suggested_best_by = row.best_by_date
             row.suggested_source = (row.best_by_source or "none") if row.best_by_date else "none"
         old_storage = row.storage_type
+        storage_changed_by_user = False
+        if "location_key" in data:
+            raw_lk = str(data.pop("location_key") or "").strip()
+            if raw_lk == "grocy":
+                # Keep the product's own Grocy location.
+                row.location_key = None
+            elif raw_lk == "":
+                row.location_key = None
+            else:
+                resolved = _resolve_location_key(raw_lk)
+                if resolved is None:
+                    raise HTTPException(400, f"Unknown storage location: {raw_lk}")
+                cat_key, _loc_name, cat_st, _label = resolved
+                row.location_key = cat_key
+                row.grocy_location_id = None
+                if cat_st in StorageType._value2member_map_:
+                    data["storage_type"] = cat_st
+                    storage_changed_by_user = True
         if data.get("storage_type") == "grocy":
             # Picked the product's own Grocy location: the row already stocks
             # there, so nothing about it changes.
             data.pop("storage_type")
-        elif "storage_type" in data:
-            # Any storage area picked on review replaces the product's own
-            # location, even one that sorts into the same area.
+            row.location_key = None
+        elif "storage_type" in data and not storage_changed_by_user:
+            # Any raw storage area picked on review replaces the product's own
+            # location and any previously pinned location_key.
             row.grocy_location_id = None
+            row.location_key = None
+            storage_changed_by_user = True
         old_best_by = row.best_by_date
         old_name = row.name
         # A hand-typed date has no recorded source (the best_by_date branch below
@@ -1794,7 +1912,7 @@ async def update_pending(item_id: int, body: PendingUpdate, request: Request, db
             # manual date, so any earlier "default"/"llm" origin no longer applies
             # and must not be recorded or badged (FoodAssistant-vb60).
             row.best_by_source = None
-        elif "storage_type" in data and row.storage_type != old_storage:
+        elif storage_changed_by_user and row.storage_type != old_storage:
             # The storage area changed on the review screen, so the date follows
             # the new area's shelf-life rule (FoodAssistant-8kvp), mirroring the
             # stock-move transfer hook. The pure proposal recomputes an estimated
@@ -1947,7 +2065,7 @@ async def commit_pending(body: CommitRequest, request: Request, db: Session = De
             q = q.filter(PendingItem.id.in_(body.ids))
         return [(row.id, row) for row in q.all()]
 
-    def _prepare(row: PendingItem) -> tuple[FoodItem, Optional[int], Optional[int], Optional[int]]:
+    def _prepare(row: PendingItem) -> tuple[FoodItem, Optional[int], Optional[int], Optional[str], Optional[int]]:
         manual_days: Optional[int] = None
         if row.best_by_date and row.best_by_source is None:
             try:
@@ -1968,10 +2086,17 @@ async def commit_pending(body: CommitRequest, request: Request, db: Session = De
             best_by_source=row.best_by_source,
             barcode=_linkable_barcode(row.barcode),
         )
+        target_loc_name: Optional[str] = None
+        known_loc_id = row.grocy_location_id
+        if row.location_key:
+            resolved = _resolve_location_key(row.location_key)
+            target_loc_name = resolved[1] if resolved else location_for(row.location_key)
+            if target_loc_name:
+                known_loc_id = None
         # Read here with the rest of the row: a commit expires loaded rows,
         # and reloading one belongs in the threadpool, not on the event loop.
         return (apply_defaults(item, db, grocy_product_id=row.grocy_product_id),
-                row.grocy_product_id, row.grocy_location_id, manual_days)
+                row.grocy_product_id, known_loc_id, target_loc_name, manual_days)
 
     def _finish(row: PendingItem) -> bool:
         # Community shelf-life learning (FoodAssistant-ezkh): a committed
@@ -1995,14 +2120,23 @@ async def commit_pending(body: CommitRequest, request: Request, db: Session = De
     captured = 0
     for row_id, row in rows:
         try:
-            item, known_product, known_location, manual_days = await run_in_threadpool(_prepare, row)
+            item, known_product, known_location, target_loc_name, manual_days = await run_in_threadpool(_prepare, row)
             if known_product:
                 # Grocy already knew the scanned barcode: stock that product,
                 # in its units, rather than one found or made by name.
-                result = await grocy.add_to_product(known_product, item,
-                                                    known_location)
+                if target_loc_name:
+                    result = await grocy.add_to_product(
+                        known_product, item, known_location,
+                        location_name=target_loc_name,
+                    )
+                else:
+                    result = await grocy.add_to_product(known_product, item,
+                                                        known_location)
             else:
-                result = await grocy.import_item(item)
+                if target_loc_name:
+                    result = await grocy.import_item(item, location_name=target_loc_name)
+                else:
+                    result = await grocy.import_item(item)
             # Remember the most recent manually entered shelf life on the Grocy
             # product itself so future scans, manual adds, shopping Record Checked,
             # and meal-plan projections all reuse it automatically.
