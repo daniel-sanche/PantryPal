@@ -335,7 +335,48 @@ body { padding-top: 60px; }
   font-size: 0.85rem;
   white-space: nowrap;
 }
-.timer-chip-expired, .timer-chip-expired .timer-chip-clock { color: #ff6b6b; }
+@keyframes prTimerChipFlash {
+  0%, 100% {
+    background: rgba(220, 53, 69, 0.94);
+    border-color: #ff6b6b;
+    color: #fff;
+    box-shadow: 0 0 0 2px rgba(220, 53, 69, 0.55), 0 0.4rem 1rem rgba(220, 53, 69, 0.45);
+  }
+  50% {
+    background: var(--bs-tertiary-bg, rgba(33, 37, 41, 0.95));
+    border-color: #dc3545;
+    color: #ff6b6b;
+    box-shadow: 0 0 0 1px rgba(220, 53, 69, 0.2), 0 0.4rem 1rem rgba(0, 0, 0, 0.35);
+  }
+}
+.timer-chip-expired {
+  border-color: #dc3545;
+  color: #ff6b6b;
+  animation: prTimerChipFlash 0.9s ease-in-out infinite;
+}
+.timer-chip-expired .timer-chip-clock { color: inherit; }
+.timer-chip-expired:hover { border-color: #ff6b6b; color: #fff; }
+@keyframes prTimerBadgeFlash {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 2px rgba(220, 53, 69, 0.55);
+  }
+  50% {
+    opacity: 0.3;
+    box-shadow: 0 0 0 0 rgba(220, 53, 69, 0);
+  }
+}
+.pr-timers-nav-badge-expired {
+  animation: prTimerBadgeFlash 0.85s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .timer-chip-expired {
+    animation: none;
+    background: rgba(220, 53, 69, 0.94);
+    color: #fff;
+  }
+  .pr-timers-nav-badge-expired { animation: none; }
+}
 
 /* Contrast hardening (FoodAssistant-tjlm). These load after any theme
    overlay, so they correct low-contrast spots the bundled themes leave on

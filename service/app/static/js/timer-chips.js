@@ -24,11 +24,12 @@
 
   function start() {
     var wrap = document.getElementById('timerChips');
-    if (!wrap) return;
-    if (wrap.getAttribute('data-chips-hidden') === '1') return;
-    // The Timers page draws every timer full-size with its own poll; floating
-    // chips there were pure duplication, doubling GET /timers on an idle kiosk
-    // (FoodAssistant-7dt9).
+    var chipsHidden = !wrap || wrap.getAttribute('data-chips-hidden') === '1';
+    var hasBadge = !!document.querySelector('[data-timers-nav-badge]');
+    if (chipsHidden && !hasBadge) return;
+    // The Timers page draws every timer full-size with its own poll (and
+    // updates the navbar badge itself); floating chips there were pure
+    // duplication, doubling GET /timers on an idle kiosk (FoodAssistant-7dt9).
     if (document.getElementById('timersGrid')) return;
 
     var rows = [];
@@ -37,8 +38,14 @@
     // the AudioContext stays gesture-unlocked and repeats until dismissed
     // (or stays silent when Quiet mode is enabled).
     function syncAudio(expiredIds) {
-      if (window.PR && window.PR.timerAudio) {
+      if (!chipsHidden && window.PR && window.PR.timerAudio) {
         window.PR.timerAudio.syncExpired(expiredIds, 'chips');
+      }
+    }
+
+    function syncBadge(totalCount, expiredCount) {
+      if (window.PR && window.PR.updateTimersNavBadge) {
+        window.PR.updateTimersNavBadge(totalCount, expiredCount);
       }
     }
 
@@ -65,14 +72,20 @@
       // nobody there can dismiss it (lib/demo-timers.js).
       var timers = window.PRDemoTimers ? window.PRDemoTimers.visible(rows) : rows;
       if (!timers.length) {
-        wrap.classList.add('d-none');
-        wrap.innerHTML = '';
+        if (!chipsHidden) {
+          wrap.classList.add('d-none');
+          wrap.innerHTML = '';
+        }
+        syncBadge(0, 0);
         syncAudio([]);
         return;
       }
-      wrap.classList.remove('d-none');
-      wrap.innerHTML = '';
+      if (!chipsHidden) {
+        wrap.classList.remove('d-none');
+        wrap.innerHTML = '';
+      }
       var expiredIds = [];
+      var ta = window.PR && window.PR.timerAudio;
       for (var i = 0; i < timers.length; i++) {
         var t = timers[i];
         var remaining = remainingOf(t);
@@ -82,28 +95,37 @@
           expiredIds.push(String(t.id != null ? t.id : t.label));
         }
 
+        if (chipsHidden) continue;
+
         // <base href> makes 'ui/timers' resolve on every page, ingress included.
         var chip = document.createElement('a');
         chip.className = 'timer-chip' + (expired ? ' timer-chip-expired' : '');
         chip.href = 'ui/timers';
-        chip.title = 'Open timers';
+        chip.title = expired ? 'Timer done — click to open timers' : 'Open timers';
 
         var label = document.createElement('span');
         label.className = 'timer-chip-label';
         label.textContent = t.label || ('Timer ' + (t.id != null ? t.id : (i + 1)));
 
-        var ta = window.PR && window.PR.timerAudio;
-        var audioBlocked = !!(expired && ta && !(ta.isQuiet && ta.isQuiet()) &&
-          ((ta.isUnlocked && !ta.isUnlocked()) || (ta.isPendingRing && ta.isPendingRing())));
-
         var clock = document.createElement('span');
         clock.className = 'timer-chip-clock';
-        clock.textContent = expired ? (audioBlocked ? 'done · muted' : 'done') : fmt(remaining);
+        clock.textContent = expired ? 'done' : fmt(remaining);
 
         chip.appendChild(label);
         chip.appendChild(clock);
+
+        var audioBlocked = !!(expired && ta && !(ta.isQuiet && ta.isQuiet()) &&
+          ta.isBlocked && ta.isBlocked());
+        if (audioBlocked) {
+          var mutedIcon = document.createElement('i');
+          mutedIcon.className = 'bi bi-volume-mute-fill';
+          mutedIcon.title = 'Alarm sound blocked — tap anywhere to enable';
+          chip.appendChild(mutedIcon);
+        }
+
         wrap.appendChild(chip);
       }
+      syncBadge(timers.length, expiredIds.length);
       syncAudio(expiredIds);
     }
 
@@ -131,6 +153,9 @@
     });
 
     setInterval(render, TICK_MS);  // smooth local countdown between polls (local only)
+    if (!chipsHidden && window.PR && window.PR.timerAudio && window.PR.timerAudio.onStateChange) {
+      window.PR.timerAudio.onStateChange(function () { if (rows.length) render(); });
+    }
 
     // Prefer the consolidated kiosk poll (one request feeds every surface);
     // fall back to the dedicated /timers poll on a page or cached copy without

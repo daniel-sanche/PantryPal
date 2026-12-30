@@ -223,3 +223,103 @@ console.log(JSON.stringify({
     assert out["afterStale"] == out["beforeStale"]
     assert out["afterQuietExpire"] == out["beforeQuiet"]
     assert out["afterManualTest"] == out["beforeQuiet"] + 1
+
+
+def test_timer_audio_probe_and_nav_badge():
+    """probe() detects genuine unmuted autoplay support without false positives,
+    and updateTimersNavBadge toggles running vs flashing-expired badge state."""
+    import json
+    import subprocess
+
+    dom_js = str(SERVICE / "app" / "static" / "js" / "lib" / "dom.js")
+    script = r"""
+const mode = process.argv[2]; // 'allowed' | 'blocked'
+const badgeClasses = new Set(['badge', 'rounded-pill', 'd-none', 'pr-timers-nav-badge']);
+const fakeBadge = {
+  textContent: '0',
+  title: '',
+  classList: {
+    add(...cs) { cs.forEach(c => badgeClasses.add(c)); },
+    remove(...cs) { cs.forEach(c => badgeClasses.delete(c)); },
+    contains(c) { return badgeClasses.has(c); },
+  },
+};
+
+class FakeAudioContext {
+  constructor() { this.state = 'suspended'; this.currentTime = 0; this.destination = {}; }
+  resume() { this.state = 'running'; return Promise.resolve(); }
+  createBuffer() { return {}; }
+  createBufferSource() { return { connect() {}, start() {} }; }
+}
+class FakeAudio {
+  constructor(url) { this.src = url; this.muted = false; this.volume = 1; }
+  setAttribute() {}
+  pause() {}
+  play() {
+    if (!this.muted && mode === 'blocked') {
+      return Promise.reject(new Error('NotAllowedError'));
+    }
+    return Promise.resolve();
+  }
+}
+
+global.URL = { createObjectURL() { return 'blob:fake-wav'; } };
+global.window = { AudioContext: FakeAudioContext, Audio: FakeAudio };
+global.document = {
+  documentElement: { getAttribute() { return 'false'; } },
+  addEventListener() {},
+  removeEventListener() {},
+  querySelectorAll(sel) { return sel === '[data-timers-nav-badge]' ? [fakeBadge] : []; },
+};
+
+const PR = require(process.argv[1]);
+(async () => {
+  const beforeProbe = { blocked: PR.timerAudio.isBlocked(), unlocked: PR.timerAudio.isUnlocked() };
+  PR.timerAudio.probe();
+  await new Promise(r => setImmediate(r));
+  const afterProbe = { blocked: PR.timerAudio.isBlocked(), unlocked: PR.timerAudio.isUnlocked() };
+
+  // Calling unlock clears blocked state.
+  PR.timerAudio.unlock();
+  await new Promise(r => setImmediate(r));
+  const afterUnlock = { blocked: PR.timerAudio.isBlocked(), unlocked: PR.timerAudio.isUnlocked() };
+
+  // Nav badge transitions: running -> expired -> empty
+  PR.updateTimersNavBadge(2, 0);
+  const badgeRunning = { text: fakeBadge.textContent, classes: Array.from(badgeClasses).sort() };
+  PR.updateTimersNavBadge(2, 1);
+  const badgeExpired = { text: fakeBadge.textContent, classes: Array.from(badgeClasses).sort() };
+  PR.updateTimersNavBadge(0, 0);
+  const badgeEmpty = { text: fakeBadge.textContent, classes: Array.from(badgeClasses).sort() };
+
+  console.log(JSON.stringify({
+    beforeProbe, afterProbe, afterUnlock, badgeRunning, badgeExpired, badgeEmpty,
+  }));
+})();
+"""
+    allowed = json.loads(subprocess.run(
+        ["node", "-e", script, dom_js, "allowed"],
+        check=True, capture_output=True, text=True, timeout=10,
+    ).stdout)
+    assert allowed["beforeProbe"] == {"blocked": False, "unlocked": False}
+    assert allowed["afterProbe"] == {"blocked": False, "unlocked": True}
+
+    blocked = json.loads(subprocess.run(
+        ["node", "-e", script, dom_js, "blocked"],
+        check=True, capture_output=True, text=True, timeout=10,
+    ).stdout)
+    assert blocked["beforeProbe"] == {"blocked": False, "unlocked": False}
+    assert blocked["afterProbe"] == {"blocked": True, "unlocked": False}
+    assert blocked["afterUnlock"] == {"blocked": False, "unlocked": True}
+
+    assert blocked["badgeRunning"]["text"] == "2"
+    assert "d-none" not in blocked["badgeRunning"]["classes"]
+    assert "text-bg-primary" in blocked["badgeRunning"]["classes"]
+    assert "pr-timers-nav-badge-expired" not in blocked["badgeRunning"]["classes"]
+
+    assert blocked["badgeExpired"]["text"] == "2"
+    assert "text-bg-danger" in blocked["badgeExpired"]["classes"]
+    assert "pr-timers-nav-badge-expired" in blocked["badgeExpired"]["classes"]
+
+    assert blocked["badgeEmpty"]["text"] == "0"
+    assert "d-none" in blocked["badgeEmpty"]["classes"]

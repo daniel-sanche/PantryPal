@@ -265,6 +265,9 @@
             <span class="badge rounded-pill text-bg-danger d-none" id="actions-nav-badge" title="Action items">0</span>
             <span class="badge rounded-pill text-bg-warning d-none" id="pending-nav-badge" title="Pending scans">0</span>
             {%- endif %}
+            {%- if (tab.key in ['timetemp', 'tt_both', 'tt_timers']) or (tab.children | selectattr('key', 'in', ['tt_both', 'tt_timers']) | list) %}
+            <span class="badge rounded-pill d-none ms-1 pr-timers-nav-badge" data-timers-nav-badge="1" title="Active timers">0</span>
+            {%- endif %}
           </a>
         </li>
         {% endfor %}
@@ -285,6 +288,9 @@
           <li class="nav-item">
             <a class="nav-link {% if h_active %}active{% endif %}" href="{{ h_href }}"{% if is_external(h_href) %} target="_blank" rel="noopener"{% endif %}>
               <i class="bi {{ tab.icon }} me-2"></i>{{ tab.label }}
+              {%- if (tab.key in ['timetemp', 'tt_both', 'tt_timers']) or (tab.children | selectattr('key', 'in', ['tt_both', 'tt_timers']) | list) %}
+              <span class="badge rounded-pill d-none ms-1 pr-timers-nav-badge" data-timers-nav-badge="1" title="Active timers">0</span>
+              {%- endif %}
             </a>
           </li>
           {% endfor %}
@@ -344,6 +350,9 @@
               <li>
                 <a class="dropdown-item {% if active == tab.key %}active{% endif %}" href="{{ tab.href }}"{% if is_external(tab.href) %} target="_blank" rel="noopener"{% endif %}>
                   <i class="bi {{ tab.icon }} me-2"></i>{{ tab.label }}
+                  {%- if tab.key in ['tt_both', 'tt_timers'] %}
+                  <span class="badge rounded-pill d-none ms-1 pr-timers-nav-badge" data-timers-nav-badge="1" title="Active timers">0</span>
+                  {%- endif %}
                 </a>
               </li>
               {% endfor %}
@@ -395,7 +404,7 @@
       <div class="subpill-inner">
         {%- for p in _pills %}
         <a class="btn subpill-btn {% if active == p.key %}active{% endif %}"
-           data-key="{{ p.key }}" data-href="{{ p.href }}" href="{{ p.href }}">{{ p.label }}</a>
+           data-key="{{ p.key }}" data-href="{{ p.href }}" href="{{ p.href }}">{{ p.label }}{%- if p.key in ['tt_both', 'tt_timers'] %}<span class="badge rounded-pill d-none ms-1 pr-timers-nav-badge" data-timers-nav-badge="1" title="Active timers">0</span>{%- endif %}</a>
         {%- endfor %}
       </div>
     </nav>

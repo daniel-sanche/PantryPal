@@ -100,9 +100,13 @@ def test_timers_page_quick_minutes_no_common_foods_no_done_badge(monkeypatch, tm
             expected = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30, 45, 60, 90]
             for m in expected:
                 assert f'data-minutes="{m}"' in html
+            assert 'data-timers-nav-badge="1"' in html
         js = (Path(__file__).parent.parent / "service" / "app" / "static" / "js" / "timers-page.js").read_text()
         assert ">Done</span>" not in js
         assert "Dismiss</button>" in js
+        css = (Path(__file__).parent.parent / "service" / "app" / "static" / "css" / "base.css").read_text()
+        assert "@keyframes prTimerChipFlash" in css
+        assert "@keyframes prTimerBadgeFlash" in css
     finally:
         os.chdir(cwd)
 

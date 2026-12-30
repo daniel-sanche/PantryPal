@@ -552,7 +552,10 @@
     var ctx = null;
     var audioEl = null;
     var wavUrl = null;
+    var silentWavUrl = null;
     var htmlUnlocked = false;
+    var probed = false;
+    var audioBlocked = false;
     var playSeq = 0;
     var bySource = {};         // source -> { id: 1 }
     var activeIds = {};        // id -> first-seen-expired timestamp (ms)
@@ -566,6 +569,10 @@
 
     function isUnlocked() {
       return !!(htmlUnlocked || (ctx && ctx.state === 'running'));
+    }
+
+    function isBlocked() {
+      return !!(pendingRing || (audioBlocked && !isUnlocked()));
     }
 
     function notifyState() {
@@ -591,16 +598,12 @@
       } catch (e) { /* unsupported browser */ }
     }
 
-    function buildChimeWavBlobUrl() {
-      if (wavUrl) return wavUrl;
+    function encodePcmWavBlobUrl(sampleRate, numSamples, sampleAt) {
       if (typeof Uint8Array === 'undefined' || typeof Blob === 'undefined' ||
           typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
         return null;
       }
       try {
-        var sampleRate = 22050;
-        var duration = 0.72;
-        var numSamples = Math.floor(sampleRate * duration);
         var bytesPerSample = 2;
         var dataSize = numSamples * bytesPerSample;
         var bytes = new Uint8Array(44 + dataSize);
@@ -633,35 +636,54 @@
         writeStr(36, 'data');
         writeU32(40, dataSize);
 
-        // Three crisp ascending chimes (A5 -> D6 -> E6) with a bright 2nd
-        // harmonic so small iPad/tablet speakers project clearly.
-        var freqs = [880, 1174.66, 1318.51];
-        var noteStep = 0.22;
-        var noteDur = 0.20;
-        var twoPi = Math.PI * 2;
-        for (var n = 0; n < numSamples; n++) {
-          var t = n / sampleRate;
-          var sample = 0;
-          for (var k = 0; k < freqs.length; k++) {
-            var dt = t - k * noteStep;
-            if (dt >= 0 && dt < noteDur) {
-              var env = dt < 0.012 ? (dt / 0.012) : Math.exp(-9 * (dt - 0.012));
-              var f = freqs[k];
-              sample += env * (0.72 * Math.sin(twoPi * f * dt) + 0.28 * Math.sin(twoPi * f * 2 * dt));
-            }
+        if (sampleAt) {
+          for (var n = 0; n < numSamples; n++) {
+            var sample = sampleAt(n / sampleRate);
+            if (sample > 1) sample = 1;
+            else if (sample < -1) sample = -1;
+            var s16 = sample < 0 ? Math.round(sample * 32768) : Math.round(sample * 32767);
+            var off = 44 + n * 2;
+            bytes[off] = s16 & 0xff;
+            bytes[off + 1] = (s16 >>> 8) & 0xff;
           }
-          if (sample > 1) sample = 1;
-          else if (sample < -1) sample = -1;
-          var s16 = sample < 0 ? Math.round(sample * 32768) : Math.round(sample * 32767);
-          var off = 44 + n * 2;
-          bytes[off] = s16 & 0xff;
-          bytes[off + 1] = (s16 >>> 8) & 0xff;
         }
-        wavUrl = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
-        return wavUrl;
+        return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
       } catch (e) {
         return null;
       }
+    }
+
+    function buildChimeWavBlobUrl() {
+      if (wavUrl) return wavUrl;
+      // Three crisp ascending chimes (A5 -> D6 -> E6) with a bright 2nd
+      // harmonic so small iPad/tablet speakers project clearly.
+      var sampleRate = 22050;
+      var numSamples = Math.floor(sampleRate * 0.72);
+      var freqs = [880, 1174.66, 1318.51];
+      var noteStep = 0.22;
+      var noteDur = 0.20;
+      var twoPi = Math.PI * 2;
+      wavUrl = encodePcmWavBlobUrl(sampleRate, numSamples, function (t) {
+        var sample = 0;
+        for (var k = 0; k < freqs.length; k++) {
+          var dt = t - k * noteStep;
+          if (dt >= 0 && dt < noteDur) {
+            var env = dt < 0.012 ? (dt / 0.012) : Math.exp(-9 * (dt - 0.012));
+            var f = freqs[k];
+            sample += env * (0.72 * Math.sin(twoPi * f * dt) + 0.28 * Math.sin(twoPi * f * 2 * dt));
+          }
+        }
+        return sample;
+      });
+      return wavUrl;
+    }
+
+    function buildSilentWavBlobUrl() {
+      if (silentWavUrl) return silentWavUrl;
+      // 40ms of all-zero PCM: played unmuted to probe the browser's real
+      // unmuted autoplay policy without making any audible sound.
+      silentWavUrl = encodePcmWavBlobUrl(8000, 320, null);
+      return silentWavUrl;
     }
 
     function getAudioEl() {
@@ -689,7 +711,10 @@
         try {
           ctx = new Ctx();
           try {
-            ctx.onstatechange = function () { notifyState(); };
+            ctx.onstatechange = function () {
+              if (ctx && ctx.state === 'running') audioBlocked = false;
+              notifyState();
+            };
           } catch (e2) { }
         } catch (e) { return null; }
       }
@@ -735,6 +760,7 @@
           if (p && typeof p.then === 'function') {
             p.then(function () {
               if (c.state === 'running') {
+                audioBlocked = false;
                 pendingRing = false;
                 scheduleWebAudioNotes(c);
                 notifyState();
@@ -743,6 +769,7 @@
           }
           return false;
         }
+        audioBlocked = false;
         pendingRing = false;
         scheduleWebAudioNotes(c);
         notifyState();
@@ -770,17 +797,20 @@
           if (p && typeof p.then === 'function') {
             p.then(function () {
               htmlUnlocked = true;
+              audioBlocked = false;
               pendingRing = false;
               notifyState();
             }).catch(function () {
               // Blocked before first gesture or unsupported: try Web Audio.
               if (!playWebAudio()) {
+                audioBlocked = true;
                 pendingRing = true;
                 notifyState();
               }
             });
           } else {
             htmlUnlocked = true;
+            audioBlocked = false;
             pendingRing = false;
             notifyState();
           }
@@ -803,6 +833,7 @@
           if (hp && typeof hp.then === 'function') {
             hp.then(function () {
               htmlUnlocked = true;
+              audioBlocked = false;
               if (playSeq === seq) {
                 try { el.pause(); el.currentTime = 0; el.muted = false; } catch (e) { }
                 if (pendingRing && hasActive()) {
@@ -819,6 +850,7 @@
             });
           } else {
             htmlUnlocked = true;
+            audioBlocked = false;
             if (playSeq === seq) {
               try { el.pause(); el.currentTime = 0; el.muted = false; } catch (e) { }
             }
@@ -837,6 +869,7 @@
           var p = c.resume();
           if (p && typeof p.then === 'function') {
             p.then(function () {
+              audioBlocked = false;
               if (pendingRing && hasActive()) {
                 pendingRing = false;
                 playBurst(false);
@@ -962,8 +995,59 @@
       });
     }
 
+    // Probe the browser's genuine unmuted autoplay policy once per page load
+    // using an inaudible all-zero PCM WAV. Same-origin user navigation in
+    // desktop browsers typically keeps unmuted autoplay allowed, so this avoids
+    // showing a false "tap to enable sound" warning after switching tabs/pages.
+    function probe() {
+      if (probed || isUnlocked()) return;
+      probed = true;
+      var c = getCtx();
+      if (c && c.state === 'running') {
+        audioBlocked = false;
+        notifyState();
+        return;
+      }
+      if (typeof window !== 'undefined' && typeof window.Audio === 'function') {
+        var url = buildSilentWavBlobUrl();
+        if (url) {
+          try {
+            var probeEl = new window.Audio(url);
+            probeEl.muted = false;
+            probeEl.volume = 1.0;
+            var p = probeEl.play();
+            if (p && typeof p.then === 'function') {
+              p.then(function () {
+                htmlUnlocked = true;
+                audioBlocked = false;
+                try { probeEl.pause(); } catch (e) { }
+                notifyState();
+              }).catch(function () {
+                if (!isUnlocked()) {
+                  audioBlocked = true;
+                  notifyState();
+                }
+              });
+              return;
+            } else {
+              htmlUnlocked = true;
+              audioBlocked = false;
+              try { probeEl.pause(); } catch (e) { }
+              notifyState();
+              return;
+            }
+          } catch (e) { /* fall through */ }
+        }
+      }
+      if (c && c.state !== 'running' && !isUnlocked()) {
+        audioBlocked = true;
+        notifyState();
+      }
+    }
+
     return {
       unlock: unlock,
+      probe: probe,
       chime: function () {
         setPlaybackSession();
         // Play directly on the gesture without muted-unlock pause racing it.
@@ -980,6 +1064,7 @@
       stop: stop,
       isQuiet: isQuiet,
       isUnlocked: isUnlocked,
+      isBlocked: isBlocked,
       isPendingRing: function () { return !!pendingRing; },
       onStateChange: function (fn) {
         if (typeof fn === 'function' && stateListeners.indexOf(fn) === -1) {
@@ -988,6 +1073,37 @@
       }
     };
   })();
+
+  // Update every active-timer badge in the navbar / hamburger / sub-pill bar.
+  // Shows active count in primary blue while running, and switches to flashing
+  // danger red when one or more timers have finished.
+  function updateTimersNavBadge(totalCount, expiredCount) {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    var badges = document.querySelectorAll('[data-timers-nav-badge]');
+    if (!badges.length) return;
+    var n = Number(totalCount) || 0;
+    var exp = Number(expiredCount) || 0;
+    for (var i = 0; i < badges.length; i++) {
+      var el = badges[i];
+      if (n <= 0) {
+        el.classList.add('d-none');
+        el.classList.remove('text-bg-primary', 'text-bg-danger', 'pr-timers-nav-badge-expired');
+        el.textContent = '0';
+      } else {
+        el.textContent = String(n);
+        el.classList.remove('d-none');
+        if (exp > 0) {
+          el.classList.remove('text-bg-primary');
+          el.classList.add('text-bg-danger', 'pr-timers-nav-badge-expired');
+          el.title = exp === 1 ? '1 timer done' : (exp + ' timers done');
+        } else {
+          el.classList.remove('text-bg-danger', 'pr-timers-nav-badge-expired');
+          el.classList.add('text-bg-primary');
+          el.title = n === 1 ? '1 active timer' : (n + ' active timers');
+        }
+      }
+    }
+  }
 
   // Shared recipe-detail ingredient & instruction renderers used by both the
   // Cook and Recipes quick-view modals so both show identical Cook-tab-style
@@ -1124,6 +1240,7 @@
   PR.parseAction = parse;
   PR.runAction = runAction;
   PR.timerAudio = timerAudio;
+  PR.updateTimersNavBadge = updateTimersNavBadge;
   PR.renderRecipeIngredients = renderRecipeIngredients;
   PR.renderRecipeInstructions = renderRecipeInstructions;
   PR.renderRecipeStockBadges = renderRecipeStockBadges;

@@ -114,9 +114,10 @@ function updateAudioWarn(timersCount, expiredCount) {
     audioWarn.classList.add("d-none");
     return;
   }
-  var unlocked = ta.isUnlocked ? ta.isUnlocked() : true;
-  var pending = ta.isPendingRing ? ta.isPendingRing() : false;
-  if (unlocked && !pending) {
+  if (ta.probe) ta.probe();
+  var blocked = ta.isBlocked ? ta.isBlocked()
+    : ((ta.isUnlocked && !ta.isUnlocked()) || (ta.isPendingRing && ta.isPendingRing()));
+  if (!blocked) {
     audioWarn.classList.add("d-none");
     return;
   }
@@ -174,6 +175,7 @@ function render() {
     grid.innerHTML = "";
     empty.classList.remove("d-none");
     if (window.PR && window.PR.timerAudio) window.PR.timerAudio.syncExpired([], "page");
+    if (window.PR && window.PR.updateTimersNavBadge) window.PR.updateTimersNavBadge(0, 0);
     updateAudioWarn(0, 0);
     updateTabTitle([]);
     syncWakeLock(false);
@@ -226,6 +228,7 @@ function render() {
   }
   grid.innerHTML = html;
   if (window.PR && window.PR.timerAudio) window.PR.timerAudio.syncExpired(expiredIds, "page");
+  if (window.PR && window.PR.updateTimersNavBadge) window.PR.updateTimersNavBadge(timers.length, expiredIds.length);
   updateAudioWarn(timers.length, expiredIds.length);
   updateTabTitle(expiredLabels);
   syncWakeLock(timers.length > 0);
