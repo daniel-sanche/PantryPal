@@ -914,3 +914,100 @@ def classify_recipes(recipes: list[dict], stock: list[dict],
     for tier in tiers.values():
         tier.sort(key=lambda x: (len(x["expiring_items_used"]), x["score"]), reverse=True)
     return {k: v[:top_per_tier] for k, v in tiers.items()}
+
+
+def match_recipe_ingredients(
+    recipe: dict,
+    stock: list[dict],
+    *,
+    units: list[dict] | None = None,
+    conversions: list[dict] | None = None,
+) -> dict:
+    """Match a single recipe's ingredients against ``stock`` using the exact
+    same rules and wire shape as ``classify_recipes`` (never dropping recipes
+    with zero pantry matches). Pure."""
+    inv = []
+    for s in stock or []:
+        toks = _tokens(s.get("name") or "")
+        if toks:
+            inv.append({
+                "name": s["name"],
+                "key": _food_key(s["name"]),
+                "days_remaining": s.get("days_remaining"),
+                "perishable": _is_perishable(s),
+                "product_id": s.get("product_id"),
+                "amount": s.get("amount"),
+                "product_amount": s.get("product_amount", s.get("amount")),
+                "unit": s.get("unit"),
+            })
+    by_head = _index_by_head(inv, lambda s: s["key"])
+
+    soon = settings.expiring_soon_days
+    ingredients = (recipe or {}).get("recipeIngredient") or []
+    matched: list[str] = []
+    staples: list[str] = []
+    unmatched: list[str] = []
+    opt_matched: list[str] = []
+    opt_staples: list[str] = []
+    opt_unmatched: list[str] = []
+    expiring_used: list[str] = []
+    matched_stock: dict[str, list[str]] = {}
+    current_section = ""
+
+    for ing in ingredients:
+        if isinstance(ing, dict) and ing.get("title"):
+            current_section = str(ing["title"]).strip()
+        raw_text = _ingredient_text(ing).strip()
+        text = strip_consumes_marker(raw_text)
+        ing_toks = _tokens(text)
+        if not text or not ing_toks or ing_toks <= _FREEBIE_TOKENS:
+            continue
+        optional = is_optional_ingredient(text, current_section, ing)
+        ing_keys = _ingredient_keys(text)
+        hits = []
+        short_hit = None
+        for s in _candidates(by_head, ing_keys):
+            if not _owns(ing_keys, s["key"]):
+                continue
+            if _stock_covers_amount(ing, s, units, conversions) is False:
+                short_hit = short_hit or s
+                continue
+            hits.append(s)
+        if hits:
+            (opt_matched if optional else matched).append(text)
+            hit = hits[0]
+            d = hit["days_remaining"]
+            if d is not None and d <= soon and hit["name"] not in expiring_used:
+                expiring_used.append(hit["name"])
+            names = matched_stock.setdefault(text, [])
+            seen_names = {n.lower() for n in names}
+            for h in hits:
+                if h["name"].lower() not in seen_names:
+                    names.append(h["name"])
+                    seen_names.add(h["name"].lower())
+        elif _is_staple_ingredient(ing_toks):
+            (opt_staples if optional else staples).append(text)
+        else:
+            (opt_unmatched if optional else unmatched).append(text)
+            if short_hit is not None:
+                d = short_hit["days_remaining"]
+                if d is not None and d <= soon and short_hit["name"] not in expiring_used:
+                    expiring_used.append(short_hit["name"])
+
+    req_total = len(matched) + len(staples) + len(unmatched)
+    base_coverage = (len(matched) / req_total) if req_total else 1.0
+    is_ready = (not unmatched) and (not staples)
+    coverage = (base_coverage + 0.10 * len(opt_matched)) if is_ready else base_coverage
+    return {
+        "total_ingredients": len(matched) + len(staples) + len(unmatched)
+                             + len(opt_matched) + len(opt_staples) + len(opt_unmatched),
+        "matched_ingredients": matched,
+        "staple_ingredients": staples,
+        "unmatched_ingredients": unmatched,
+        "optional_matched_ingredients": opt_matched,
+        "optional_staple_ingredients": opt_staples,
+        "optional_unmatched_ingredients": opt_unmatched,
+        "matched_stock": matched_stock,
+        "expiring_items_used": expiring_used,
+        "coverage": round(coverage, 2),
+    }

@@ -223,11 +223,17 @@ async function addPreviewIngredientToShopping(text, btn) {
     else if (btn) btn.disabled = false;
     return;
   }
+  const previewTitle = (document.getElementById('pv-name') && document.getElementById('pv-name').textContent || '').trim();
+  const mealTags = (mealiePreview && mealiePreview.slug && previewTitle)
+    ? [{title: previewTitle, recipe_slug: mealiePreview.slug}]
+    : null;
   try {
+    const payload = {list_id: '', note: clean};
+    if (mealTags) payload.meals = mealTags;
     const r = await fetchRecipeTimeout('mealie/shopping/items', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({list_id: '', note: clean}),
+      body: JSON.stringify(payload),
     });
     if (isRecipeNetworkFailure(null, r)) {
       setRecipesOffline(true);
@@ -1947,3 +1953,30 @@ if (cachedRecipesList && cachedRecipesList.items.length) {
 
 loadRecipes();
 loadSharedInbox();
+
+// Deep-link support (e.g. from Meal Plan modal or Shopping List meal tags):
+// /ui/recipes?recipe=<slug> opens that recipe's quick-view modal directly.
+(function openLinkedRecipeIfPresent() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const linkedSlug = (params.get('recipe') || params.get('slug') || '').trim();
+    if (!linkedSlug) return;
+    const cachedHit = (cachedRecipesList && Array.isArray(cachedRecipesList.items))
+      ? cachedRecipesList.items.find(it => String(it.slug || '') === linkedSlug)
+      : null;
+    openMealiePreview(linkedSlug, cachedHit ? cachedHit.name : '');
+    const modalEl = document.getElementById('previewModal');
+    if (modalEl) {
+      modalEl.addEventListener('hidden.bs.modal', () => {
+        try {
+          const cleanUrl = new URL(window.location.href);
+          if (cleanUrl.searchParams.has('recipe') || cleanUrl.searchParams.has('slug')) {
+            cleanUrl.searchParams.delete('recipe');
+            cleanUrl.searchParams.delete('slug');
+            window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+          }
+        } catch (_) {}
+      }, { once: true });
+    }
+  } catch (_) {}
+})();

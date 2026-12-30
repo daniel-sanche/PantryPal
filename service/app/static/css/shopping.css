@@ -324,6 +324,44 @@
   opacity: 0.85;
 }
 
+.shop-meal-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.25rem;
+}
+
+.shop-meal-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.25;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(var(--bs-primary-rgb, 13, 110, 253), 0.12);
+  border: 1px solid rgba(var(--bs-primary-rgb, 13, 110, 253), 0.32);
+  color: var(--bs-body-color);
+  text-decoration: none;
+  max-width: 100%;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.shop-meal-tag i {
+  font-size: 0.68rem;
+  opacity: 0.8;
+  flex-shrink: 0;
+}
+
+a.shop-meal-tag:hover,
+a.shop-meal-tag:focus-visible {
+  background: rgba(var(--bs-primary-rgb, 13, 110, 253), 0.24);
+  border-color: rgba(var(--bs-primary-rgb, 13, 110, 253), 0.6);
+  color: var(--bs-body-color);
+  text-decoration: none;
+}
+
 .shop-item-actions {
   display: inline-flex;
   align-items: center;

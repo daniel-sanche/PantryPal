@@ -69,6 +69,7 @@ def grocy_item_wire(
     row: dict,
     known_names: set[str] | None = None,
     automated_ids: set[str] | None = None,
+    meals_by_id: dict[str, list[dict]] | None = None,
 ) -> dict:
     """One Grocy shopping_list row as a Mealie listItems entry. Pure.
 
@@ -110,6 +111,7 @@ def grocy_item_wire(
         "food": {"name": product} if product else None,
         "in_db": in_db,
         "automated": bool(automated_ids and str(item_id) in automated_ids),
+        "meals": list((meals_by_id or {}).get(str(item_id)) or []),
     }
     if list_id is not None:
         out["list_id"] = str(list_id)
@@ -207,14 +209,16 @@ def save_item_order(list_id: str, order: list[str]) -> list[str]:
     return cleaned
 
 
-async def grocy_get_shopping(list_id: str = "") -> dict:
+async def grocy_get_shopping(list_id: str = "", db=None) -> dict:
     """The GET /mealie/shopping payload from Grocy's list.
 
     Same shape as the Mealie branch: {lists, list, items}, items in the Mealie
     listItems form. A missing default list is created (Grocy installs start
     with one, but an empty database should still get a working page).
     """
+    from fastapi.concurrency import run_in_threadpool
     from .grocy import GrocyClient
+    from . import shopping_item_meals
     g = GrocyClient()
     default_id = await g.ensure_shopping_list()
     lists = await g.get_shopping_lists()
@@ -233,8 +237,16 @@ async def grocy_get_shopping(list_id: str = "") -> dict:
                        for p in products if p.get("name")}
     except Exception:  # noqa: BLE001 - best-effort DB flag
         known_names = set()
+    meals_by_id: dict[str, list[dict]] = {}
+    if db is not None:
+        try:
+            meals_by_id = await run_in_threadpool(
+                shopping_item_meals.build_meals_map, db, rows, active_ids=None
+            )
+        except Exception:  # noqa: BLE001
+            meals_by_id = {}
     items = sort_items_wire(
-        [grocy_item_wire(r, known_names=known_names) for r in rows],
+        [grocy_item_wire(r, known_names=known_names, meals_by_id=meals_by_id) for r in rows],
         item_order=_saved_item_order(selected["id"]),
     )
     return {"lists": wire_lists, "list": selected, "items": items}
@@ -270,20 +282,33 @@ async def grocy_get_all_shopping(db=None) -> dict:
     except Exception:  # noqa: BLE001
         known_names = set()
     automated_ids: set[str] = set()
+    meals_by_id: dict[str, list[dict]] = {}
     if db is not None:
+        from . import shopping_item_meals
+        active_ids = {str(r.get("id")) for r in all_rows if r.get("id") is not None}
         try:
-            active_ids = {str(r.get("id")) for r in all_rows if r.get("id") is not None}
             automated_ids = await run_in_threadpool(
                 shopping_automations.get_automated_item_ids, db, active_ids
             )
         except Exception:  # noqa: BLE001
             automated_ids = set()
+        try:
+            meals_by_id = await run_in_threadpool(
+                shopping_item_meals.build_meals_map, db, all_rows, active_ids=active_ids
+            )
+        except Exception:  # noqa: BLE001
+            meals_by_id = {}
     by_list: dict[str, list[dict]] = {l["id"]: [] for l in wire_lists}
     for row in all_rows:
         lid = str(row.get("shopping_list_id") or "")
         if lid in by_list:
             by_list[lid].append(
-                grocy_item_wire(row, known_names=known_names, automated_ids=automated_ids)
+                grocy_item_wire(
+                    row,
+                    known_names=known_names,
+                    automated_ids=automated_ids,
+                    meals_by_id=meals_by_id,
+                )
             )
     result_lists = [
         {

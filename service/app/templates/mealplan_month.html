@@ -98,21 +98,24 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body vstack gap-3">
-          {% if shopping_backend == 'grocy' %}
           <div id="mp-mode-switch" class="btn-group btn-group-sm w-100" role="group" aria-label="Entry type">
-            <button type="button" class="btn btn-primary" disabled>
+            <button type="button" class="btn btn-primary" id="mp-mode-meal-btn" data-on-click="mpSetModalMode('meal')">
               <i class="bi bi-egg-fried me-1"></i>Meal
             </button>
-            <button type="button" class="btn btn-outline-secondary" data-on-click="mpSwitchToTripModal()">
+            <button type="button" class="btn btn-outline-secondary" id="mp-mode-eatout-btn" data-on-click="mpSetModalMode('eatout')">
+              <i class="bi bi-shop me-1"></i>Eat Out
+            </button>
+            {% if shopping_backend == 'grocy' %}
+            <button type="button" class="btn btn-outline-secondary" id="mp-mode-trip-btn" data-on-click="mpSwitchToTripModal()">
               <i class="bi bi-cart-plus me-1"></i>Shopping trip
             </button>
+            {% endif %}
           </div>
-          {% endif %}
           <div id="mp-modal-err" class="alert alert-danger py-2 px-3 small d-none mb-0"></div>
 
           <div class="mp-ac-wrap" id="mp-ac-wrap">
             <label class="form-label small fw-semibold d-flex align-items-center justify-content-between mb-1" for="mp-title">
-              <span>Meal or recipe</span>
+              <span id="mp-title-label">Meal or recipe</span>
               <span id="mp-eatout-pill" class="badge mp-badge-eatout d-none"><i class="bi bi-shop me-1"></i>Eat Out</span>
             </label>
             <input type="text" class="form-control" id="mp-title" autocomplete="off"
@@ -120,6 +123,7 @@
                    role="combobox" aria-autocomplete="list" aria-expanded="false"
                    aria-controls="mp-recipe-dropdown"
                    data-on-input="mpTitleInput(this.value)">
+            <div class="form-text d-none" id="mp-eatout-hint">Leave blank to save as &ldquo;Eat Out&rdquo;, or enter a restaurant/place.</div>
             <div id="mp-recipe-dropdown" class="mp-ac-menu list-group shadow d-none" role="listbox"></div>
           </div>
 
@@ -153,6 +157,20 @@
           </div>
           <div class="small text-secondary mt-n2" id="mp-days-hint">1 day</div>
 
+          <!-- Recipe ingredients stock breakdown (Cook-tab style, shown when a recipe is linked) -->
+          <div id="mp-ingredients-section" class="mp-ing-section border-top pt-3 d-none">
+            <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+              <button type="button" class="mp-ing-toggle" id="mp-ing-toggle"
+                      aria-expanded="true" aria-controls="mp-ing-body"
+                      data-on-click="mpToggleModalIngredients()">
+                <i class="bi bi-chevron-right mp-ing-chev" aria-hidden="true"></i>
+                <span id="mp-ing-heading">Ingredients</span>
+              </button>
+              <div class="d-flex align-items-center gap-1 flex-wrap" id="mp-ing-badges"></div>
+            </div>
+            <div id="mp-ing-body" class="mt-2"></div>
+          </div>
+
           <!-- Date-aware visual recipe suggestions (shown when adding a meal) -->
           <div id="mp-suggest-section" class="mp-sug-section border-top pt-3 d-none">
             <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
@@ -171,10 +189,13 @@
         </div>
 
         <div class="modal-footer justify-content-between">
-          <div class="d-flex gap-2">
+          <div class="d-flex gap-2 flex-wrap">
             <button type="button" class="btn btn-outline-danger btn-sm d-none" id="mp-delete-btn" data-on-click="mpDeleteCurrent()">
               <i class="bi bi-trash me-1"></i>Delete
             </button>
+            <a class="btn btn-outline-primary btn-sm d-none" id="mp-view-recipe-btn" href="#">
+              <i class="bi bi-journal-richtext me-1"></i>View recipe
+            </a>
             <button type="button" class="btn btn-outline-success btn-sm d-none" id="mp-cook-btn" data-on-click="mpCookCurrent(this)">
               <i class="bi bi-fire me-1"></i>Cook
             </button>
@@ -205,6 +226,9 @@
         <div id="mp-trip-mode-switch" class="btn-group btn-group-sm w-100 d-none" role="group" aria-label="Entry type">
           <button type="button" class="btn btn-outline-secondary" data-on-click="mpSwitchToMealModal()">
             <i class="bi bi-egg-fried me-1"></i>Meal
+          </button>
+          <button type="button" class="btn btn-outline-secondary" data-on-click="mpSwitchToEatOutModal()">
+            <i class="bi bi-shop me-1"></i>Eat Out
           </button>
           <button type="button" class="btn btn-info text-dark fw-semibold" disabled>
             <i class="bi bi-cart-plus me-1"></i>Shopping trip

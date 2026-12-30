@@ -363,6 +363,7 @@ class ShoppingAutomation(Base):
     enabled = Column(Integer, nullable=False, default=1)
     last_added_at = Column(String, nullable=True)   # local YYYY-MM-DD
     next_run_date = Column(String, nullable=True, index=True)  # local YYYY-MM-DD
+    meals_json = Column(Text, nullable=True)        # JSON list of {title, recipe_slug}
     created_at = Column(
         String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )
@@ -376,6 +377,20 @@ class AutomatedShoppingEntry(Base):
     id = Column(Integer, primary_key=True, index=True)
     shopping_item_id = Column(String, nullable=False, unique=True, index=True)
     automation_id = Column(Integer, nullable=True)
+    created_at = Column(
+        String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
+    )
+
+
+class ShoppingItemMeal(Base):
+    """Associates a shopping list item with the planned meal(s) / recipe(s) it
+    was added for, so the Shopping Lists page can show clickable meal tags."""
+    __tablename__ = "shopping_item_meals"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shopping_item_id = Column(String, nullable=False, index=True)
+    title = Column(String, nullable=False)
+    recipe_slug = Column(String, nullable=True)
     created_at = Column(
         String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )

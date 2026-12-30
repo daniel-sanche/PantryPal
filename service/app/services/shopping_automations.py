@@ -66,6 +66,8 @@ def _parse_iso(s: str | None) -> date | None:
 
 
 def rule_wire(row: ShoppingAutomation) -> dict:
+    from . import shopping_item_meals
+
     unit = row.interval_unit or "weeks"
     return {
         "id": row.id,
@@ -78,6 +80,7 @@ def rule_wire(row: ShoppingAutomation) -> dict:
         "enabled": bool(row.enabled),
         "last_added_at": row.last_added_at or "",
         "next_run_date": row.next_run_date or "",
+        "meals": shopping_item_meals.decode_meals_json(getattr(row, "meals_json", None)),
     }
 
 
@@ -100,7 +103,10 @@ def create_rule(
     interval_unit: str = "weeks",
     next_run_date: str | None = None,
     enabled: bool = True,
+    meals: list[dict] | None = None,
 ) -> dict:
+    from . import shopping_item_meals
+
     name = (item_name or "").strip()
     lid = str(list_id or "").strip()
     if not name:
@@ -128,6 +134,7 @@ def create_rule(
         interval_unit=u,
         enabled=1 if enabled else 0,
         next_run_date=resolved_next,
+        meals_json=shopping_item_meals.encode_meals_json(meals),
     )
     db.add(row)
     db.commit()
@@ -299,8 +306,8 @@ async def run_due_automations(
 
     added: list[dict] = []
     skipped: list[dict] = []
-    # (rule_id, did_add, next_dt, created_id, deactivate)
-    updates: list[tuple[int, bool, str | None, str | None, bool]] = []
+    # (rule_id, did_add, next_dt, created_id, deactivate, meals)
+    updates: list[tuple[int, bool, str | None, str | None, bool, list[dict]]] = []
 
     for rule in candidates:
         lid = str(rule["list_id"])
@@ -314,7 +321,7 @@ async def run_due_automations(
         next_dt = None if one_shot else advance_next_date(today_d, rule["interval_value"], rule["interval_unit"])
         if key in existing_by_list[lid]:
             skipped.append({"id": rule["id"], "item_name": name, "list_id": lid, "reason": "already_on_list"})
-            updates.append((rule["id"], False, next_dt, None, one_shot))
+            updates.append((rule["id"], False, next_dt, None, one_shot, []))
             continue
 
         res = await shopping_source.grocy_add_item(lid, name, rule["quantity"])
@@ -326,10 +333,12 @@ async def run_due_automations(
             "list_id": lid,
             "shopping_item_id": created_id,
         })
-        updates.append((rule["id"], True, next_dt, created_id, one_shot))
+        updates.append((rule["id"], True, next_dt, created_id, one_shot, rule.get("meals") or []))
 
     def _commit_updates() -> None:
-        for rule_id, did_add, next_dt, created_id, deactivate in updates:
+        from . import shopping_item_meals
+
+        for rule_id, did_add, next_dt, created_id, deactivate, rule_meals in updates:
             row = db.query(ShoppingAutomation).filter(ShoppingAutomation.id == rule_id).one_or_none()
             if row is not None:
                 if next_dt is not None:
@@ -346,6 +355,8 @@ async def run_due_automations(
                 )
                 if not exists:
                     db.add(AutomatedShoppingEntry(shopping_item_id=created_id, automation_id=rule_id))
+                if rule_meals:
+                    shopping_item_meals.record_item_meals(db, created_id, rule_meals)
         db.commit()
 
     await run_in_threadpool(_commit_updates)

@@ -591,6 +591,7 @@ def projected_automations_for_date(
             "interval_unit": unit or "weeks",
             "one_shot": is_once,
             "list_id": lid,
+            "meals": list(r.get("meals") or []),
         })
     out.sort(key=lambda x: (x["due_date"], x["note"].lower()))
     return out
@@ -784,17 +785,28 @@ async def get_trip_preview(db: Session, list_id: str, trip_date: str) -> dict:
     wire_items: list[dict] = []
     existing_names: set[str] = set()
     if not has_earlier:
+        from . import shopping_item_meals
+
         rows = await g.get_shopping_items(int(lid))
         active_ids = {str(r.get("id")) for r in rows or [] if r.get("id") is not None}
         automated_ids = await run_in_threadpool(
             shopping_automations.get_automated_item_ids, db, None
         )
         automated_ids = automated_ids & active_ids
+        try:
+            meals_by_id = await run_in_threadpool(
+                shopping_item_meals.build_meals_map, db, rows or [], active_ids=None
+            )
+        except Exception:  # noqa: BLE001
+            meals_by_id = {}
 
         wire_items = shopping_source.sort_items_wire(
             [
                 shopping_source.grocy_item_wire(
-                    r, known_names=known_names, automated_ids=automated_ids
+                    r,
+                    known_names=known_names,
+                    automated_ids=automated_ids,
+                    meals_by_id=meals_by_id,
                 )
                 for r in rows or []
             ],

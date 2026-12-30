@@ -357,6 +357,53 @@ async def get_mealplan_missing(
     return await mealplan_missing.get_missing_for_range(db, start_s, end_s)
 
 
+@router.get("/mealplan/recipe-ingredients")
+async def get_mealplan_recipe_ingredients(
+    slug: str = Query(""),
+    db: Session = Depends(get_db),
+):
+    """Single-recipe ingredient stock breakdown for the Meal Plan modal,
+    matching the Cook tab's in-stock / staple / missing classification."""
+    clean_slug = (slug or "").strip()
+    if not clean_slug:
+        raise HTTPException(400, "Recipe slug is required.")
+    if _native():
+        recipe = await run_in_threadpool(recipe_store.detail, db, clean_slug)
+        if not recipe:
+            raise HTTPException(404, "That recipe could not be found in your library.")
+    else:
+        try:
+            recipe = await _client().get_recipe(clean_slug)
+        except _mealie().MealieError as e:
+            raise HTTPException(502, str(e))
+        if not recipe:
+            raise HTTPException(404, "That recipe could not be found in your Mealie library.")
+
+    stock: list[dict] = []
+    units = conversions = None
+    grocy_error: str | None = None
+    try:
+        grocy = GrocyClient()
+        stock = await grocy.get_full_stock()
+        units, conversions = await _unit_tables(grocy)
+    except Exception as e:  # noqa: BLE001
+        grocy_error = getattr(e, "detail", None) or str(e)
+
+    breakdown = await run_in_threadpool(
+        lambda: recipe_match.match_recipe_ingredients(
+            recipe, stock, units=units, conversions=conversions
+        )
+    )
+    return {
+        "slug": clean_slug,
+        "name": recipe.get("name") or "",
+        "servings": recipe.get("recipeYield") or recipe.get("servings") or "",
+        "total_time": recipe.get("totalTime") or recipe.get("total_time") or "",
+        "grocy_error": grocy_error,
+        **breakdown,
+    }
+
+
 @router.get("/mealplan/suggest")
 async def get_mealplan_suggestions(
     target_date: str = Query("", alias="date"),
@@ -2411,12 +2458,19 @@ class AddMissingPayload(BaseModel):
     list_id: str = ""   # empty = use first available list
 
 
-async def _add_lines_to_list(items: list[str], list_id: str) -> dict:
+async def _add_lines_to_list(
+    items: list[str],
+    list_id: str,
+    *,
+    db: Session | None = None,
+    meals: list[dict] | None = None,
+) -> dict:
     """Add ingredient lines to the active shopping list, whichever backend
     holds it, and answer the shared {ok, added, list_name, items, message}
     shape the Cook page and import flows read. Adds are gathered so one bad
     line never blocks the rest."""
     import asyncio
+    from ..services import shopping_item_meals
 
     if _shopping_grocy():
         g = GrocyClient()
@@ -2446,6 +2500,21 @@ async def _add_lines_to_list(items: list[str], list_id: str) -> dict:
             *(m.add_shopping_item(target["id"], item) for item in items),
             return_exceptions=True,
         )
+
+    if db is not None and meals:
+        created_ids = [
+            str(r.get("id")).strip()
+            for r in results
+            if isinstance(r, dict) and r.get("id") is not None and str(r.get("id")).strip()
+        ]
+        if created_ids:
+            def _tag_all():
+                for cid in created_ids:
+                    shopping_item_meals.record_item_meals(db, cid, meals)
+            try:
+                await run_in_threadpool(_tag_all)
+            except Exception:  # noqa: BLE001 - tagging never fails the add
+                pass
 
     added = sum(1 for r in results if not isinstance(r, Exception))
     return {
@@ -2498,7 +2567,9 @@ async def add_missing_ingredients(payload: AddMissingPayload,
     if not missing:
         return {"ok": True, "added": 0, "message": "You already have everything, including your staples."}
 
-    return await _add_lines_to_list(missing, payload.list_id)
+    recipe_title = str(recipe.get("name") or "").strip()
+    meals_tag = [{"title": recipe_title, "recipe_slug": payload.slug}] if recipe_title else None
+    return await _add_lines_to_list(missing, payload.list_id, db=db, meals=meals_tag)
 
 
 class AddItemsPayload(BaseModel):
@@ -2760,18 +2831,29 @@ async def get_all_shopping(db: Session = Depends(get_db)):
         except Exception as e:
             return {"lists": [], "error": getattr(e, "detail", None) or str(e)}
     try:
+        from ..services import shopping_item_meals
         m = _client()
         lists = await m.get_shopping_lists()
         out_lists = []
+        all_ids: set[str] = set()
         for lst in lists:
             detail = await m.get_shopping_list(lst["id"])
             items = detail.get("listItems") or []
             items.sort(key=lambda i: (bool(i.get("checked")), (i.get("note") or "").lower()))
+            for it in items:
+                if it.get("id") is not None:
+                    all_ids.add(str(it["id"]))
             out_lists.append({
                 "id": str(lst.get("id")),
                 "name": lst.get("name") or "Shopping list",
                 "items": items,
             })
+        stored_meals = await run_in_threadpool(
+            shopping_item_meals.get_meals_by_item_id, db, all_ids
+        )
+        for lst in out_lists:
+            for it in lst["items"]:
+                it["meals"] = stored_meals.get(str(it.get("id") or ""), [])
         return {"lists": shopping_source.order_lists(out_lists)}
     except Exception as e:
         return {"lists": [], "error": getattr(e, "detail", None) or str(e)}
@@ -2904,6 +2986,7 @@ class ShoppingAutomationPayload(BaseModel):
     interval_unit: str = "weeks"
     next_run_date: str | None = None
     enabled: bool = True
+    meals: list[dict] | None = None
 
 
 class ShoppingAutomationUpdatePayload(BaseModel):
@@ -2959,6 +3042,7 @@ async def create_shopping_automation(payload: ShoppingAutomationPayload, db: Ses
                 interval_unit=payload.interval_unit,
                 next_run_date=payload.next_run_date,
                 enabled=payload.enabled,
+                meals=payload.meals,
             )
         )
     except ValueError as e:
@@ -3017,10 +3101,10 @@ async def run_shopping_automations(
 
 
 @router.get("/shopping")
-async def get_shopping(list_id: str = ""):
+async def get_shopping(list_id: str = "", db: Session = Depends(get_db)):
     if _shopping_grocy():
         try:
-            return await shopping_source.grocy_get_shopping(list_id)
+            return await shopping_source.grocy_get_shopping(list_id, db=db)
         except Exception as e:
             # Same degrade contract as the Mealie branch below: the page
             # parses JSON, so an outage answers an empty list plus the reason.
@@ -3083,10 +3167,12 @@ class ShoppingItemPayload(BaseModel):
     list_id: str
     note: str
     quantity: float = 1.0
+    meals: list[dict] | None = None
 
 
 @router.post("/shopping/items")
-async def add_shopping_item(payload: ShoppingItemPayload):
+async def add_shopping_item(payload: ShoppingItemPayload, db: Session = Depends(get_db)):
+    from ..services import shopping_item_meals
     if not payload.note.strip():
         raise HTTPException(400, "Item text is required.")
     if _shopping_grocy():
@@ -3095,13 +3181,29 @@ async def add_shopping_item(payload: ShoppingItemPayload):
                 payload.list_id, payload.note.strip(), payload.quantity)
         except GrocyError as e:
             raise HTTPException(502, str(e))
-        return {"ok": True, "id": item.get("id")}
+        created_id = item.get("id")
+        if created_id is not None and payload.meals:
+            try:
+                await run_in_threadpool(
+                    shopping_item_meals.record_item_meals, db, str(created_id), payload.meals
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        return {"ok": True, "id": created_id}
     try:
         item = await _client().add_shopping_item(
             payload.list_id, payload.note.strip(), payload.quantity)
     except _mealie().MealieError as e:
         raise HTTPException(502, str(e))
-    return {"ok": True, "id": item.get("id")}
+    created_id = item.get("id")
+    if created_id is not None and payload.meals:
+        try:
+            await run_in_threadpool(
+                shopping_item_meals.record_item_meals, db, str(created_id), payload.meals
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    return {"ok": True, "id": created_id}
 
 
 @router.put("/shopping/items/{item_id}")
@@ -3150,17 +3252,26 @@ async def update_shopping_item(item_id: str, item: dict = Body(...)):
 
 
 @router.delete("/shopping/items/{item_id}")
-async def delete_shopping_item(item_id: str):
+async def delete_shopping_item(item_id: str, db: Session = Depends(get_db)):
+    from ..services import shopping_item_meals
     if _shopping_grocy():
         try:
             await GrocyClient().delete_shopping_item(int(item_id))
         except (GrocyError, ValueError) as e:
             raise HTTPException(502, str(e))
+        try:
+            await run_in_threadpool(shopping_item_meals.delete_item_meals, db, str(item_id))
+        except Exception:  # noqa: BLE001
+            pass
         return {"ok": True}
     try:
         await _client().delete_shopping_item(item_id)
     except _mealie().MealieError as e:
         raise HTTPException(502, str(e))
+    try:
+        await run_in_threadpool(shopping_item_meals.delete_item_meals, db, str(item_id))
+    except Exception:  # noqa: BLE001
+        pass
     return {"ok": True}
 
 

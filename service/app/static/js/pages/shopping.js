@@ -569,6 +569,25 @@ function itemLabel(i) {
   return i.display || ((i.quantity && i.quantity !== 1 ? i.quantity + ' \xd7 ' : '') + (i.note || (i.food && i.food.name) || ''));
 }
 
+function itemMealTagsHtml(item) {
+  const meals = Array.isArray(item && item.meals) ? item.meals : [];
+  if (!meals.length) return '';
+  const tags = meals.map(m => {
+    if (!m || !m.title) return '';
+    const title = String(m.title);
+    const slug = String(m.recipe_slug || '').trim();
+    if (slug) {
+      const href = 'ui/recipes?recipe=' + encodeURIComponent(slug);
+      return `<a class="shop-meal-tag" href="${PR.esc(href)}" title="View recipe: ${PR.esc(title)}">`
+        + `<i class="bi bi-journal-richtext" aria-hidden="true"></i>`
+        + `<span class="text-truncate">${PR.esc(title)}</span></a>`;
+    }
+    return `<span class="shop-meal-tag"><span class="text-truncate">${PR.esc(title)}</span></span>`;
+  }).filter(Boolean);
+  if (!tags.length) return '';
+  return `<div class="shop-meal-tags" aria-label="For meals">${tags.join('')}</div>`;
+}
+
 function formatStoreMarkdown(lst) {
   const items = (lst.items || []).filter(i => !i.checked);
   if (!items.length) return '';
@@ -812,6 +831,7 @@ function renderStoreCard(lst, idx, totalStores, isAllMode) {
               </div>
             </div>`;
         }
+        const mealTagsHtml = itemMealTagsHtml(i);
         return `
           <div class="list-group-item shop-item-row shop-item-swipeable" data-item-id="${PR.esc(idStr)}" data-list-id="${PR.esc(lid)}">
             <div class="shop-swipe-bg">
@@ -828,6 +848,7 @@ function renderStoreCard(lst, idx, totalStores, isAllMode) {
                   <label class="form-check-label d-block ${i.checked ? 'text-decoration-line-through' : ''}" for="chk-${PR.esc(idStr)}">
                     ${PR.esc(lbl)}${autoIcon}${freeformIcon}
                   </label>
+                  ${mealTagsHtml}
                 </div>
               </div>
             </div>
@@ -1965,6 +1986,7 @@ function removeDragGhost() {
   board.addEventListener('pointerdown', (e) => {
     if (editMode) return;
     if (e.button !== undefined && e.button !== 0) return;
+    if (e.target.closest && e.target.closest('a')) return;
     const content = e.target.closest ? e.target.closest('.shop-swipe-content') : null;
     if (!content) return;
     const row = content.closest('.shop-item-swipeable');

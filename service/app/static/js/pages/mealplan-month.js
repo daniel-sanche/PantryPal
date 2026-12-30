@@ -27,8 +27,10 @@
 
   // Meal modal state
   var editingId = null;
+  var modalMode = 'meal'; // 'meal' | 'eatout'
   var selectedRecipeId = null;
   var selectedRecipeSlug = null;
+  var ingSeq = 0;
   var acMatches = [];
   var acIndex = -1;
   var estimateReason = '';
@@ -463,13 +465,256 @@
     el.classList.remove('d-none');
   }
 
+  function recipeViewHref(slug) {
+    return 'ui/recipes?recipe=' + encodeURIComponent(String(slug || ''));
+  }
+
   function updateEatOutPill() {
     var pill = $('mp-eatout-pill');
     var title = ($('mp-title') && $('mp-title').value) || '';
     var type = normalizeMealType($('mp-type') && $('mp-type').value);
+    var showEatOut = modalMode === 'eatout' || isEatOut(title);
     if (pill) {
-      pill.className = 'badge mp-badge-eatout mp-type-' + type + (isEatOut(title) ? '' : ' d-none');
+      pill.className = 'badge mp-badge-eatout mp-type-' + type + (showEatOut ? '' : ' d-none');
     }
+  }
+
+  function syncRecipeFooterActions() {
+    var hasSlug = !!selectedRecipeSlug && modalMode !== 'eatout';
+    var viewBtn = $('mp-view-recipe-btn');
+    if (viewBtn) {
+      viewBtn.classList.toggle('d-none', !hasSlug);
+      if (hasSlug) viewBtn.href = recipeViewHref(selectedRecipeSlug);
+      else viewBtn.removeAttribute('href');
+    }
+    var cookBtn = $('mp-cook-btn');
+    if (cookBtn) {
+      cookBtn.classList.toggle('d-none', !hasSlug || editingId == null);
+    }
+  }
+
+  function isExpiringIngredient(ingLine, expNames, matchedNames) {
+    if (!expNames || !expNames.length) return false;
+    var expLower = expNames.map(function (n) { return String(n || '').trim().toLowerCase(); }).filter(Boolean);
+    if (matchedNames && matchedNames.length) {
+      return matchedNames.some(function (m) {
+        return expLower.indexOf(String(m || '').trim().toLowerCase()) !== -1;
+      });
+    }
+    var low = String(ingLine || '').toLowerCase();
+    return expLower.some(function (n) {
+      if (low.indexOf(n) !== -1) return true;
+      var words = n.split(/[^a-z0-9]+/).filter(function (w) { return w.length >= 4; });
+      return words.some(function (w) { return low.indexOf(w) !== -1; });
+    });
+  }
+
+  function matchedStockHtml(item, stockMap) {
+    var names = (stockMap && stockMap[item]) || [];
+    if (!names.length) return '';
+    if (names.length === 1 && names[0].trim().toLowerCase() === String(item || '').trim().toLowerCase()) {
+      return '';
+    }
+    var shown = names.slice(0, 3).map(function (n) { return PR.esc(n); }).join(', ');
+    var extra = names.length > 3 ? ' +' + (names.length - 3) : '';
+    return ' <small class="mp-matched-stock">&rarr; ' + shown + extra + '</small>';
+  }
+
+  function setModalIngredientsExpanded(expanded) {
+    var toggle = $('mp-ing-toggle');
+    var body = $('mp-ing-body');
+    if (!toggle || !body) return;
+    toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    body.classList.toggle('d-none', !expanded);
+  }
+
+  function mpToggleModalIngredients() {
+    var toggle = $('mp-ing-toggle');
+    if (!toggle) return;
+    var open = toggle.getAttribute('aria-expanded') === 'true';
+    setModalIngredientsExpanded(!open);
+  }
+
+  function hideModalIngredients() {
+    ++ingSeq;
+    var sec = $('mp-ingredients-section');
+    var body = $('mp-ing-body');
+    var badges = $('mp-ing-badges');
+    if (sec) sec.classList.add('d-none');
+    if (body) body.innerHTML = '';
+    if (badges) badges.innerHTML = '';
+  }
+
+  function renderModalIngredients(d) {
+    var heading = $('mp-ing-heading');
+    var badges = $('mp-ing-badges');
+    var body = $('mp-ing-body');
+    if (!body) return;
+
+    var matched = d.matched_ingredients || [];
+    var staples = d.staple_ingredients || [];
+    var missing = d.unmatched_ingredients || [];
+    var optMatched = d.optional_matched_ingredients || [];
+    var optStaples = d.optional_staple_ingredients || [];
+    var optMissing = d.optional_unmatched_ingredients || [];
+    var expNames = d.expiring_items_used || [];
+    var stockMap = d.matched_stock || {};
+    var total = matched.length + staples.length + missing.length
+      + optMatched.length + optStaples.length + optMissing.length;
+
+    if (heading) {
+      heading.textContent = total ? ('Ingredients (' + total + ')') : 'Ingredients';
+    }
+
+    if (badges) {
+      var badgeHtml = '';
+      if (total && !d.grocy_error) {
+        var pct = Math.round((Number(d.coverage) || 0) * 100);
+        var color = pct >= 90 ? 'success' : (pct >= 50 ? 'info' : 'warning');
+        var titleAttr = pct > 100
+          ? ' title="All required ingredients + ' + optMatched.length + ' optional in stock"'
+          : '';
+        badgeHtml += '<span class="badge text-bg-' + color + '"' + titleAttr + '>' + pct + '% in stock</span>';
+      }
+      if (expNames.length) {
+        badgeHtml += '<span class="badge text-bg-warning text-dark" title="Uses expiring: ' + PR.esc(expNames.join(', ')) + '">'
+          + '<i class="bi bi-clock-history me-1"></i>' + expNames.length + ' expiring soon</span>';
+      }
+      badges.innerHTML = badgeHtml;
+    }
+
+    if (!total) {
+      body.innerHTML = '<div class="text-secondary small">No ingredients listed for this recipe.</div>';
+      return;
+    }
+
+    var noticeHtml = d.grocy_error
+      ? '<div class="small text-warning mb-2"><i class="bi bi-plug me-1"></i>Could not check current stock right now.</div>'
+      : '';
+
+    var rows = []
+      .concat(matched.map(function (item) {
+        var matchHint = matchedStockHtml(item, stockMap);
+        if (isExpiringIngredient(item, expNames, stockMap[item])) {
+          return '<li><i class="bi bi-clock-history text-success flex-shrink-0" title="In stock · expires soon"></i>'
+            + '<span>' + PR.esc(item) + matchHint + ' <small class="text-success">(expires soon)</small></span></li>';
+        }
+        return '<li><i class="bi bi-check-circle-fill text-success flex-shrink-0" title="In stock"></i>'
+          + '<span>' + PR.esc(item) + matchHint + '</span></li>';
+      }))
+      .concat(staples.map(function (item) {
+        return '<li><i class="bi bi-box-seam text-info flex-shrink-0" title="Pantry staple"></i>'
+          + '<span class="text-secondary">' + PR.esc(item) + ' <small>(staple)</small></span></li>';
+      }))
+      .concat(missing.map(function (item) {
+        return '<li><i class="bi bi-cart-plus text-secondary flex-shrink-0" title="Missing"></i>'
+          + '<span class="text-secondary">' + PR.esc(item) + ' <small>(missing)</small></span></li>';
+      }))
+      .concat(optMatched.map(function (item) {
+        var matchHint = matchedStockHtml(item, stockMap);
+        if (isExpiringIngredient(item, expNames, stockMap[item])) {
+          return '<li><i class="bi bi-clock-history text-success flex-shrink-0" title="Optional · in stock · expires soon"></i>'
+            + '<span>' + PR.esc(item) + matchHint + ' <small class="text-success">(optional, expires soon)</small></span></li>';
+        }
+        return '<li><i class="bi bi-check-circle-fill text-success flex-shrink-0" title="Optional · in stock"></i>'
+          + '<span>' + PR.esc(item) + matchHint + ' <small class="text-secondary">(optional)</small></span></li>';
+      }))
+      .concat(optStaples.map(function (item) {
+        return '<li><i class="bi bi-box-seam text-info flex-shrink-0" title="Optional pantry staple"></i>'
+          + '<span class="text-secondary">' + PR.esc(item) + ' <small>(optional, staple)</small></span></li>';
+      }))
+      .concat(optMissing.map(function (item) {
+        return '<li><i class="bi bi-plus-circle text-secondary flex-shrink-0" title="Optional · not in stock"></i>'
+          + '<span class="text-secondary">' + PR.esc(item) + ' <small>(optional)</small></span></li>';
+      }));
+
+    body.innerHTML = noticeHtml + '<ul class="mp-ing-list">' + rows.join('') + '</ul>';
+  }
+
+  async function loadModalIngredients(slug, expandByDefault) {
+    var sec = $('mp-ingredients-section');
+    var body = $('mp-ing-body');
+    var badges = $('mp-ing-badges');
+    var heading = $('mp-ing-heading');
+    if (!sec || !body || !slug || modalMode === 'eatout') {
+      hideModalIngredients();
+      return;
+    }
+    var seq = ++ingSeq;
+    sec.classList.remove('d-none');
+    if (heading) heading.textContent = 'Ingredients';
+    if (badges) badges.innerHTML = '';
+    setModalIngredientsExpanded(!!expandByDefault);
+    body.innerHTML = '<div class="text-secondary small py-2">'
+      + '<span class="spinner-border spinner-border-sm me-2"></span>Checking pantry stock…</div>';
+    try {
+      var params = new URLSearchParams({ slug: slug });
+      var r = await fetch('mealie/mealplan/recipe-ingredients?' + params.toString());
+      if (seq !== ingSeq) return;
+      var d = await r.json();
+      if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+      renderModalIngredients(d);
+    } catch (e) {
+      if (seq !== ingSeq) return;
+      body.innerHTML = '<div class="text-secondary small">Could not load ingredients right now.</div>';
+    }
+  }
+
+  function applyModalModeUI() {
+    var isEatOutMode = modalMode === 'eatout';
+    var mealBtn = $('mp-mode-meal-btn');
+    var eatOutBtn = $('mp-mode-eatout-btn');
+    var titleLabel = $('mp-title-label');
+    var titleInput = $('mp-title');
+    var eatOutHint = $('mp-eatout-hint');
+    var sugSec = $('mp-suggest-section');
+
+    if (mealBtn) {
+      mealBtn.className = isEatOutMode ? 'btn btn-outline-secondary' : 'btn btn-primary';
+      mealBtn.disabled = !isEatOutMode;
+    }
+    if (eatOutBtn) {
+      eatOutBtn.className = isEatOutMode ? 'btn btn-warning text-dark fw-semibold' : 'btn btn-outline-secondary';
+      eatOutBtn.disabled = isEatOutMode;
+    }
+    if (editingId == null) {
+      $('mp-modal-title').textContent = isEatOutMode ? 'Plan Eating Out' : 'Plan a Meal';
+    }
+    if (titleLabel) {
+      titleLabel.textContent = isEatOutMode ? 'Restaurant or place (optional)' : 'Meal or recipe';
+    }
+    if (titleInput) {
+      titleInput.placeholder = isEatOutMode
+        ? 'e.g. Chipotle, Sushi — leave blank for "Eat Out"'
+        : 'Pick a suggestion below, search recipes, or type anything…';
+    }
+    if (eatOutHint) {
+      eatOutHint.classList.toggle('d-none', !isEatOutMode);
+    }
+    if (sugSec && editingId == null) {
+      sugSec.classList.toggle('d-none', isEatOutMode);
+    }
+    if (isEatOutMode) {
+      selectedRecipeId = null;
+      selectedRecipeSlug = null;
+      estimateReason = '';
+      closeAc();
+      hideModalIngredients();
+    }
+    updateEatOutPill();
+    syncRecipeFooterActions();
+  }
+
+  function mpSetModalMode(mode) {
+    modalMode = mode === 'eatout' ? 'eatout' : 'meal';
+    setModalError('');
+    applyModalModeUI();
+    if (modalMode === 'meal' && editingId == null) {
+      loadMealSuggestions();
+    }
+    mpUpdateRangeHint();
+    var titleInput = $('mp-title');
+    if (titleInput) titleInput.focus();
   }
 
   function safeImgUrl(u) {
@@ -653,8 +898,10 @@
     estimateReason = est.label;
     closeAc();
     updateEatOutPill();
+    syncRecipeFooterActions();
     mpUpdateRangeHint();
     renderMealSuggestions();
+    loadModalIngredients(selectedRecipeSlug, false);
   }
 
   function mpDateChanged() {
@@ -738,8 +985,10 @@
     estimateReason = est.label;
     closeAc();
     updateEatOutPill();
+    syncRecipeFooterActions();
     mpUpdateRangeHint();
     if (editingId == null) renderMealSuggestions();
+    loadModalIngredients(selectedRecipeSlug, editingId != null);
   }
 
   function mpTitleInput(val) {
@@ -747,7 +996,13 @@
     selectedRecipeSlug = null;
     estimateReason = '';
     updateEatOutPill();
+    syncRecipeFooterActions();
+    hideModalIngredients();
     mpUpdateRangeHint();
+    if (modalMode === 'eatout') {
+      closeAc();
+      return;
+    }
     if (editingId == null) renderMealSuggestions();
 
     var q = String(val || '').trim().toLowerCase();
@@ -777,14 +1032,15 @@
     mpUpdateRangeHint();
   }
 
-  function openAddModal(dateIso) {
+  function openAddModal(dateIso, initialMode) {
     editingId = null;
+    modalMode = initialMode === 'eatout' ? 'eatout' : 'meal';
     selectedRecipeId = null;
     selectedRecipeSlug = null;
     estimateReason = '';
     setModalError('');
     closeAc();
-    $('mp-modal-title').textContent = 'Plan a Meal';
+    hideModalIngredients();
     var modeSwitch = $('mp-mode-switch');
     if (modeSwitch) modeSwitch.classList.remove('d-none');
     $('mp-title').value = '';
@@ -792,18 +1048,18 @@
     if ($('mp-type')) $('mp-type').value = 'dinner';
     $('mp-days').value = '1';
     $('mp-delete-btn').classList.add('d-none');
-    $('mp-cook-btn').classList.add('d-none');
     suggestFilterMode = 'meal';
-    var sugSec = $('mp-suggest-section');
-    if (sugSec) sugSec.classList.remove('d-none');
-    updateEatOutPill();
+    applyModalModeUI();
     mpUpdateRangeHint();
     bootstrap.Modal.getOrCreateInstance($('mpMealModal')).show();
-    loadMealSuggestions();
+    if (modalMode === 'meal') {
+      loadMealSuggestions();
+    }
   }
 
   function openEditModal(entry) {
     editingId = entry.id;
+    modalMode = 'meal';
     selectedRecipeId = entry.recipe_slug || null;
     selectedRecipeSlug = entry.recipe_slug || null;
     estimateReason = '';
@@ -819,10 +1075,14 @@
     if ($('mp-type')) $('mp-type').value = normalizeMealType(entry.entry_type);
     $('mp-days').value = String(clampSpan(entry.span_days || 1));
     $('mp-delete-btn').classList.remove('d-none');
-    $('mp-cook-btn').classList.toggle('d-none', !entry.recipe_slug);
-    updateEatOutPill();
+    applyModalModeUI();
     mpUpdateRangeHint();
     bootstrap.Modal.getOrCreateInstance($('mpMealModal')).show();
+    if (entry.recipe_slug) {
+      loadModalIngredients(entry.recipe_slug, true);
+    } else {
+      hideModalIngredients();
+    }
   }
 
   function mpClickDay(iso) {
@@ -837,7 +1097,14 @@
     ev.preventDefault();
     closeAc();
     setModalError('');
-    var title = $('mp-title').value.trim();
+    var rawTitle = $('mp-title').value.trim();
+    var title = rawTitle;
+    if (modalMode === 'eatout') {
+      if (!rawTitle) title = 'Eat Out';
+      else if (!isEatOut(rawTitle)) title = 'Eat Out - ' + rawTitle;
+      selectedRecipeId = null;
+      selectedRecipeSlug = null;
+    }
     var dateIso = $('mp-date').value.trim();
     var entryType = normalizeMealType($('mp-type') ? $('mp-type').value : 'dinner');
     var days = clampSpan($('mp-days').value);
@@ -1012,7 +1279,10 @@
 
     var rowsHtml = items.map(function (it) {
       var mealsTxt = (it.meals || []).map(function (m) {
-        return PR.esc(m.title) + ' (' + PR.esc(prettyShortDate(m.date)) + ')';
+        var nameHtml = m.recipe_slug
+          ? '<a class="mp-meal-link" href="' + PR.esc(recipeViewHref(m.recipe_slug)) + '">' + PR.esc(m.title) + '</a>'
+          : PR.esc(m.title);
+        return nameHtml + ' (' + PR.esc(prettyShortDate(m.date)) + ')';
       }).join(' · ');
 
       var byTxt = prettyShortDate(it.earliest_date);
@@ -1050,7 +1320,7 @@
           var targetTripLbl = prettyShortDate(plan.target_trip_date || plan.schedule_date);
           actionsHtml = '<button type="button" class="btn btn-sm btn-outline-info" '
             + 'title="Schedule a one-time add to ' + PR.esc(targetStore.name) + ' on ' + PR.esc(schedLbl) + ' for your ' + PR.esc(targetTripLbl) + ' trip" '
-            + 'data-on-click="mpMissingScheduleAdd(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', ' + PR.escAttrJs(plan.schedule_date) + ', ' + PR.escAttrJs(plan.target_trip_date || '') + ', this)">'
+            + 'data-on-click="mpMissingScheduleAdd(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', ' + PR.escAttrJs(plan.schedule_date) + ', ' + PR.escAttrJs(plan.target_trip_date || '') + ', ' + PR.escAttrJs(it.key || '') + ', this)">'
             + '<i class="bi bi-clock-history me-1"></i>Add on ' + PR.esc(schedLbl) + '</button>';
         } else if (plan.add_mode === 'need_fresh_trip') {
           actionsHtml = '<button type="button" class="btn btn-sm btn-outline-info" '
@@ -1058,14 +1328,14 @@
             + '<i class="bi bi-cart-plus me-1"></i>Schedule ' + PR.esc(targetStore.name) + '</button>';
         } else if (plan.add_mode === 'need_trip') {
           actionsHtml = '<button type="button" class="btn btn-sm btn-outline-primary" '
-            + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', this)">'
+            + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', ' + PR.escAttrJs(it.key || '') + ', this)">'
             + '<i class="bi bi-plus-lg me-1"></i>Add to ' + PR.esc(targetStore.name) + '</button>'
             + '<button type="button" class="btn btn-sm btn-outline-info" '
             + 'data-on-click="mpMissingScheduleTrip(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.recommended_trip_date || it.earliest_date) + ')">'
             + '<i class="bi bi-cart-plus me-1"></i>Schedule trip</button>';
         } else {
           actionsHtml = '<button type="button" class="btn btn-sm btn-outline-primary" '
-            + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', this)">'
+            + 'data-on-click="mpMissingAddItem(' + PR.escAttrJs(targetStore.id) + ', ' + PR.escAttrJs(it.add_name) + ', ' + PR.escAttrJs(it.key || '') + ', this)">'
             + '<i class="bi bi-plus-lg me-1"></i>Add to ' + PR.esc(targetStore.name) + '</button>';
         }
 
@@ -1115,7 +1385,16 @@
     body.innerHTML = '<div class="list-group list-group-flush">' + rowsHtml + '</div>';
   }
 
-  async function mpMissingAddItem(listId, name, btn) {
+  function mealsForMissingKey(itemKey) {
+    var items = (missingState && missingState.missing) || [];
+    var hit = items.find(function (x) { return String(x.key || '') === String(itemKey || ''); });
+    if (!hit || !Array.isArray(hit.meals)) return [];
+    return hit.meals.map(function (m) {
+      return { title: m.title || '', recipe_slug: m.recipe_slug || null };
+    }).filter(function (m) { return !!m.title; });
+  }
+
+  async function mpMissingAddItem(listId, name, itemKey, btn) {
     if (!name) return;
     var orig = btn ? btn.innerHTML : '';
     if (btn) {
@@ -1123,10 +1402,13 @@
       btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
     }
     try {
+      var meals = mealsForMissingKey(itemKey);
+      var payload = { list_id: String(listId || ''), note: name };
+      if (meals.length) payload.meals = meals;
       var r = await fetch('mealie/shopping/items', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ list_id: String(listId || ''), note: name }),
+        body: JSON.stringify(payload),
       });
       if (!r.ok) throw new Error(await prErrText(r));
       showNotice('');
@@ -1137,7 +1419,7 @@
     }
   }
 
-  async function mpMissingScheduleAdd(listId, name, scheduleDate, targetTripDate, btn) {
+  async function mpMissingScheduleAdd(listId, name, scheduleDate, targetTripDate, itemKey, btn) {
     if (!name || !scheduleDate) return;
     var orig = btn ? btn.innerHTML : '';
     if (btn) {
@@ -1145,16 +1427,19 @@
       btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
     }
     try {
+      var meals = mealsForMissingKey(itemKey);
+      var payload = {
+        item_name: name,
+        list_id: String(listId || ''),
+        interval_value: 1,
+        interval_unit: 'once',
+        next_run_date: scheduleDate,
+      };
+      if (meals.length) payload.meals = meals;
       var r = await fetch('mealie/shopping/automations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          item_name: name,
-          list_id: String(listId || ''),
-          interval_value: 1,
-          interval_unit: 'once',
-          next_run_date: scheduleDate,
-        }),
+        body: JSON.stringify(payload),
       });
       if (!r.ok) throw new Error(await prErrText(r));
       var storeLbl = storeNameForId(listId) || 'your list';
@@ -1320,6 +1605,21 @@
       return;
     }
 
+    function tripMealTagsHtml(meals) {
+      if (!Array.isArray(meals) || !meals.length) return '';
+      return '<div class="mp-trip-meal-tags">' + meals.map(function (m) {
+        if (!m || !m.title) return '';
+        if (m.recipe_slug) {
+          return '<a class="mp-trip-meal-tag" href="' + PR.esc(recipeViewHref(m.recipe_slug)) + '" '
+            + 'title="Open recipe: ' + PR.esc(m.title) + '">'
+            + '<i class="bi bi-journal-richtext" aria-hidden="true"></i>'
+            + '<span class="text-truncate">' + PR.esc(m.title) + '</span></a>';
+        }
+        return '<span class="mp-trip-meal-tag">'
+          + '<span class="text-truncate">' + PR.esc(m.title) + '</span></span>';
+      }).join('') + '</div>';
+    }
+
     var html = '';
     if (items.length) {
       html += '<div class="list-group list-group-flush">' + items.map(function (i) {
@@ -1330,11 +1630,15 @@
           : '';
         var rowCls = i.checked ? ' opacity-50 text-decoration-line-through' : '';
         var leadIcon = i.checked ? 'bi-check2 text-success' : 'bi-dot text-secondary';
+        var tagsHtml = tripMealTagsHtml(i.meals);
         return '<div class="list-group-item mp-trip-item-row">'
+          + '<div class="min-width-0 flex-grow-1">'
           + '<div class="d-flex align-items-center gap-1 min-width-0' + rowCls + '">'
           + '<i class="bi ' + leadIcon + ' flex-shrink-0"></i>'
           + '<span class="small text-truncate">' + PR.esc(lbl) + '</span>'
           + autoIcon
+          + '</div>'
+          + tagsHtml
           + '</div>'
           + '<button type="button" class="btn btn-sm btn-link text-secondary p-0 px-1 flex-shrink-0" '
           + 'data-on-click="mpTripRemoveItem(' + idArg + ', this)" title="Remove from list" aria-label="Remove ' + PR.esc(lbl) + '">'
@@ -1368,10 +1672,14 @@
             + 'title="Remove scheduled one-off" aria-label="Remove ' + PR.esc(lbl) + '">'
             + '<i class="bi bi-x-lg"></i></button>'
           : '';
+        var projTagsHtml = tripMealTagsHtml(p.meals);
         return '<div class="list-group-item mp-trip-item-row mp-trip-proj-row">'
+          + '<div class="min-width-0 flex-grow-1">'
           + '<div class="d-flex align-items-center gap-2 min-width-0">'
           + '<i class="bi ' + iconCls + ' text-info flex-shrink-0" title="' + iconTitle + '"></i>'
           + '<span class="small text-truncate">' + PR.esc(lbl) + '</span>'
+          + '</div>'
+          + projTagsHtml
           + '</div>'
           + '<div class="d-flex align-items-center gap-1 flex-shrink-0">'
           + '<span class="badge text-bg-secondary opacity-75">' + PR.esc(dueTxt) + '</span>'
@@ -1749,7 +2057,14 @@
     var dateIso = ($('mp-trip-date') && $('mp-trip-date').value) || todayIso();
     var tripModal = bootstrap.Modal.getInstance($('mpTripModal'));
     if (tripModal) tripModal.hide();
-    openAddModal(dateIso);
+    openAddModal(dateIso, 'meal');
+  }
+
+  function mpSwitchToEatOutModal() {
+    var dateIso = ($('mp-trip-date') && $('mp-trip-date').value) || todayIso();
+    var tripModal = bootstrap.Modal.getInstance($('mpTripModal'));
+    if (tripModal) tripModal.hide();
+    openAddModal(dateIso, 'eatout');
   }
 
   async function mpSaveTrip() {
@@ -2160,8 +2475,11 @@
     window.mpClickDay = mpClickDay;
     window.mpOpenAddToday = mpOpenAddToday;
     window.mpOpenAddTripToday = mpOpenAddTripToday;
+    window.mpSetModalMode = mpSetModalMode;
+    window.mpToggleModalIngredients = mpToggleModalIngredients;
     window.mpSwitchToTripModal = mpSwitchToTripModal;
     window.mpSwitchToMealModal = mpSwitchToMealModal;
+    window.mpSwitchToEatOutModal = mpSwitchToEatOutModal;
     window.mpTripSelectionChanged = mpTripSelectionChanged;
     window.mpTripRepeatChanged = mpTripRepeatChanged;
     window.mpSetTripScope = mpSetTripScope;

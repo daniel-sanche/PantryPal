@@ -381,6 +381,10 @@ _COLUMN_ADDITIONS: dict[str, list[tuple[str, str]]] = {
         ("custom_duration_min", "INTEGER"),
         ("custom_all_day", "INTEGER"),
     ],
+    # Pantry Pal: meal/recipe tags carried by one-shot scheduled shopping adds.
+    "shopping_automations": [
+        ("meals_json", "TEXT"),
+    ],
 }
 
 # How many column backfills the last ensure_schema() run could not apply.
