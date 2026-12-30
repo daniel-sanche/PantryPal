@@ -171,6 +171,10 @@ function renderPanel(panelId, countId, items, bucket) {
     const named = bbd ? `${item.name}, ${bestByWords(bbd)}` : item.name;
     const namedMid = bbd ? `${named},` : named;
     const rid = item.sim_row_id || (isSimExpired ? `sim-exp-${item.product_id || 'x'}-${loc || 'none'}-${item.best_before_date || 'none'}` : rowId(item.product_id, loc, bbd));
+    const otherLocs = isSimExpired ? [] : otherLocationsFor(item.product_id, loc, bucket);
+    const alsoInHtml = otherLocs.length
+      ? `<div class="item-also-in" title="Also stored in: ${PR.esc(formatOtherLocations(otherLocs))}"><i class="bi bi-layers me-1" aria-hidden="true"></i>Also ${PR.esc(formatOtherLocations(otherLocs))}</div>`
+      : '';
     const rowCls = 'item-row'
       + (!simMode ? ' inv-row-tappable' : '')
       + (isSimExpired ? ' inv-sim-row-expired' : (isProjected ? ' inv-sim-row-projected' : ''));
@@ -184,6 +188,7 @@ function renderPanel(panelId, countId, items, bucket) {
         <div class="item-name-text" title="${PR.esc(item.name)}${item.added_date ? ', added ' + PR.esc(item.added_date.slice(0,10)) : ''}">${PR.esc(item.name)}</div>
         ${simSourceHtml}
         ${showLoc ? `<div class="item-location"><i class="bi bi-geo-alt me-1"></i>${PR.esc(item.location_name)}</div>` : ''}
+        ${alsoInHtml}
         ${item.best_by_dates && item.best_by_dates.length > 1 ? bestByLine(item.best_by_dates) : ''}
       </div>
       ${showAdded && item.added_date ? `<span class="item-qty">${PR.esc(item.added_date.slice(0,10))}</span>` : ''}
@@ -277,10 +282,63 @@ function rowBestBy(item) {
 // the row that was clicked: a product kept in two places can have a different
 // best-by date in each. Rebuilt on every load, like the rows themselves.
 const itemsByRow = new Map();
+// Per-product stock grouped by storage location across all live panels so
+// rows, the Edit modal, and consume toasts can tell you when more of the same
+// item sits in another location (e.g. "Also 2 in Deep Freeze").
+const productLocations = new Map();
+
+function itemPlaceLabel(item) {
+  const bucket = item.storage_bucket || '';
+  if (bucket && bucket !== 'other' && BUCKET_LABELS[bucket]) {
+    return BUCKET_LABELS[bucket];
+  }
+  return item.location_name || BUCKET_LABELS[bucket] || 'Other';
+}
 
 function storeItems(items) {
   itemsByRow.clear();
-  items.forEach(i => { itemsByRow.set(rowId(i.product_id, i.location_id, rowBestBy(i)), i); });
+  productLocations.clear();
+  items.forEach(i => {
+    itemsByRow.set(rowId(i.product_id, i.location_id, rowBestBy(i)), i);
+    if (!i.product_id) return;
+    if (simMode && i.urgency === 'expired') return;
+    const amt = Number(i.amount) || 0;
+    if (amt <= 0) return;
+    const locKey = i.location_id ? `loc:${i.location_id}` : `bkt:${i.storage_bucket || 'other'}`;
+    let byLoc = productLocations.get(i.product_id);
+    if (!byLoc) {
+      byLoc = new Map();
+      productLocations.set(i.product_id, byLoc);
+    }
+    const existing = byLoc.get(locKey);
+    if (existing) {
+      existing.amount += amt;
+    } else {
+      byLoc.set(locKey, {
+        locKey,
+        locationId: i.location_id || null,
+        bucket: i.storage_bucket || 'other',
+        label: itemPlaceLabel(i),
+        amount: amt,
+      });
+    }
+  });
+}
+
+function otherLocationsFor(productId, currentLocationId, currentBucket) {
+  const byLoc = productLocations.get(productId);
+  if (!byLoc || byLoc.size <= 1) return [];
+  const curKey = currentLocationId ? `loc:${currentLocationId}` : `bkt:${currentBucket || 'other'}`;
+  const out = [];
+  byLoc.forEach(entry => {
+    if (entry.locKey === curKey) return;
+    if (entry.amount > 0) out.push(entry);
+  });
+  return out;
+}
+
+function formatOtherLocations(others) {
+  return (others || []).map(o => `${amountText(o.amount)} in ${o.label}`).join(', ');
 }
 
 // A refused row action as an error in the server's own words, keeping the
@@ -392,7 +450,13 @@ function updateEditEntriesTotal() {
   const uName = resolvedEditUnitName();
   if (addLbl) addLbl.textContent = `Add another ${uName}`;
   const total = editEntries.reduce((sum, e) => sum + (e.removed ? 0 : (Number(e.amount) || 0)), 0);
-  if (remLbl) remLbl.textContent = total > 1 ? 'Remove all' : 'Remove';
+  if (remLbl) {
+    if (editTarget && editTarget.otherLocs && editTarget.otherLocs.length && editTarget.locationId) {
+      remLbl.textContent = `Remove in ${editTarget.locLabel}`;
+    } else {
+      remLbl.textContent = total > 1 ? 'Remove all' : 'Remove';
+    }
+  }
   if (!el) return;
   if (total <= 0) {
     el.className = 'badge rounded-pill text-bg-danger';
@@ -665,15 +729,42 @@ async function openEditModal(productId, locationId, bestBy) {
       + '<span class="spinner-border spinner-border-sm me-2"></span>Loading stock entries…</div>';
   }
 
+  const otherLocs = otherLocationsFor(productId, locationId, origBucket);
+  const locLabel = itemPlaceLabel(item);
+  const alsoInEl = document.getElementById('editAlsoIn');
+  if (alsoInEl) {
+    if (otherLocs.length) {
+      alsoInEl.innerHTML = `<i class="bi bi-layers me-1" aria-hidden="true"></i>Also stored in: ${PR.esc(formatOtherLocations(otherLocs))}`;
+      alsoInEl.classList.remove('d-none');
+    } else {
+      alsoInEl.textContent = '';
+      alsoInEl.classList.add('d-none');
+    }
+  }
+
+  const moveSomeBtn = document.getElementById('editMoveSomeBtn');
+  if (moveSomeBtn) {
+    moveSomeBtn.classList.toggle('d-none', !(locationId && Number(item.amount || 0) > 1));
+  }
+
   const remLbl = document.getElementById('editRemoveAllLabel');
-  if (remLbl) remLbl.textContent = Number(item.amount || 0) > 1 ? 'Remove all' : 'Remove';
+  if (remLbl) {
+    remLbl.textContent = (otherLocs.length && locationId)
+      ? `Remove in ${locLabel}`
+      : (Number(item.amount || 0) > 1 ? 'Remove all' : 'Remove');
+  }
   toggleRemoveAllConfirm(false);
 
   editEntries = [];
   editTarget = {
     productId,
     locationId,
+    locLabel,
+    otherLocs,
     fromBestBy: scope,
+    rowBestBy: bestBy || null,
+    rowAmount: Number(item.amount) || 0,
+    rowUnit: unitLabel(item),
     shownBestBy: dateInput.value,
     origName: item.name || '',
     origUnit: item.unit || 'Unit',
@@ -747,10 +838,11 @@ async function confirmRemoveAllFromEditModal(reason) {
   const saveBtn = document.getElementById('editSaveBtn');
   if (btn) btn.disabled = true;
   if (saveBtn) saveBtn.disabled = true;
+  const scopedToLoc = !!(target.otherLocs && target.otherLocs.length && target.locationId);
   try {
     if (target.entriesLoaded && editEntries.some(e => e.id != null)) {
       const entriesPayload = editEntries
-        .filter(e => e.id != null)
+        .filter(e => e.id != null && (!scopedToLoc || Number(e.location_id || 0) === Number(target.locationId)))
         .map(e => ({
           id: e.id,
           amount: 0,
@@ -765,16 +857,23 @@ async function confirmRemoveAllFromEditModal(reason) {
       });
       if (!r.ok) throw refused(r, await prErrText(r));
     } else {
-      const amt = target.origAmount > 0 ? target.origAmount : 1;
-      const r = await fetch(`inventory/consume/${target.productId}?amount=${encodeURIComponent(amt)}&reason=${encodeURIComponent(normReason)}`, {
-        method: 'POST',
-      });
+      const amt = scopedToLoc
+        ? (target.rowAmount > 0 ? target.rowAmount : 1)
+        : (target.origAmount > 0 ? target.origAmount : 1);
+      let url = `inventory/consume/${target.productId}?amount=${encodeURIComponent(amt)}&reason=${encodeURIComponent(normReason)}`;
+      if (scopedToLoc && target.locationId) url += `&location_id=${encodeURIComponent(target.locationId)}`;
+      const r = await fetch(url, { method: 'POST' });
       if (!r.ok) throw refused(r, await prErrText(r));
     }
     bootstrap.Modal.getInstance(document.getElementById('editModal')).hide();
     if (editTarget === target) editTarget = null;
     const verb = normReason === 'spoiled' ? 'Threw away' : (normReason === 'deleted' ? 'Deleted' : 'Consumed');
-    showToast(`✓ ${verb} ${target.origName}`);
+    if (target.otherLocs && target.otherLocs.length) {
+      const still = formatOtherLocations(target.otherLocs);
+      showToast(`✓ ${verb} ${target.origName} in ${target.locLabel} — still have ${still}`, false, 6000);
+    } else {
+      showToast(`✓ ${verb} ${target.origName}`);
+    }
     await loadDashboard();
   } catch (e) {
     setEditError(e.message || 'Could not remove item.');
@@ -789,6 +888,26 @@ function printFromEditModal() {
   const target = editTarget;
   if (!target) return;
   printLabel(target.productId, target.origName, target.locationId, target.fromBestBy);
+}
+
+function openMoveFromEditModal() {
+  const target = editTarget;
+  if (!target || !target.locationId || !(target.rowAmount > 1)) return;
+  const modalEl = document.getElementById('editModal');
+  if (!modalEl) return;
+  const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+  modalEl.addEventListener('hidden.bs.modal', () => {
+    openMoveModal(
+      target.productId,
+      target.origName,
+      target.locationId,
+      target.rowBestBy,
+      target.rowAmount,
+      target.rowUnit,
+      { defaultAmount: 1, fromBucket: target.origBucket },
+    );
+  }, { once: true });
+  modal.hide();
 }
 
 async function saveEdit() {
@@ -904,22 +1023,40 @@ async function saveEdit() {
     if (!r.ok) throw refused(r, await prErrText(r));
 
     let movedLabel = '';
-    if (wantMove && remainingTotal > 0) {
+    let moveDateNote = '';
+    const remainingAtLoc = (target.entriesLoaded && target.locationId)
+      ? editEntries.reduce((sum, e) => (
+          !e.removed && Number(e.location_id || 0) === Number(target.locationId)
+            ? sum + (Number(e.amount) || 0)
+            : sum
+        ), 0)
+      : remainingTotal;
+    if (wantMove && remainingAtLoc > 0) {
+      const moveBody = { bucket: newBucket };
+      if (target.locationId) moveBody.from_location_id = target.locationId;
+      if (target.rowBestBy) moveBody.from_best_before_date = target.rowBestBy;
       const mr = await fetch(`inventory/move/${target.productId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bucket: newBucket }),
+        body: JSON.stringify(moveBody),
       });
       if (!mr.ok) throw refused(mr, await prErrText(mr));
+      const md = await mr.json().catch(() => ({}));
       movedLabel = BUCKET_LABELS[newBucket] || newBucket;
+      if (md.new_best_by && md.best_by_change) {
+        moveDateNote = `, best-by ${md.best_by_change} to ${shortDate(md.new_best_by)}`;
+      }
     }
 
     bootstrap.Modal.getInstance(document.getElementById('editModal')).hide();
     if (editTarget === target) editTarget = null;
     if (remainingTotal <= 0) {
       showToast(`✓ Removed ${newName || target.origName}`);
+    } else if (remainingAtLoc <= 0 && target.otherLocs && target.otherLocs.length) {
+      const still = formatOtherLocations(target.otherLocs);
+      showToast(`✓ Finished ${newName || target.origName} in ${target.locLabel} — still have ${still}`, false, 6000);
     } else if (movedLabel) {
-      showToast(`✓ Updated & moved to ${movedLabel}`);
+      showToast(`✓ Updated & moved to ${movedLabel}${moveDateNote}`);
     } else {
       showToast('✓ Item updated');
     }
@@ -987,7 +1124,8 @@ async function dropItem(e) {
 // Move via modal (touch devices)
 let moveTarget = null;  // { productId, name, locationId, bestBy, amount }
 
-function openMoveModal(productId, name, locationId, bestBy, amount, unit) {
+function openMoveModal(productId, name, locationId, bestBy, amount, unit, opts) {
+  const o = opts || {};
   moveTarget = { productId, name, locationId, bestBy, amount: Number(amount) || 0 };
   // A row of one best-by date says which date moves.
   document.getElementById('moveModalName').textContent =
@@ -999,11 +1137,20 @@ function openMoveModal(productId, name, locationId, bestBy, amount, unit) {
   if (!group.hidden) {
     const input = document.getElementById('moveAmount');
     input.max = moveTarget.amount;
-    input.value = amountText(moveTarget.amount);
+    const initial = o.defaultAmount != null
+      ? clampMoveAmount(Number(o.defaultAmount))
+      : moveTarget.amount;
+    input.value = amountText(initial);
     document.getElementById('moveAmountOf').textContent =
       `of ${amountText(moveTarget.amount)}${unit ? ' ' + unit : ''}`;
   }
-  new bootstrap.Modal(document.getElementById('moveModal')).show();
+  const modalEl = document.getElementById('moveModal');
+  modalEl.querySelectorAll('[data-move-to]').forEach(btn => {
+    const isSame = !!(o.fromBucket && btn.dataset.moveTo === o.fromBucket);
+    btn.disabled = isSame;
+    btn.classList.toggle('opacity-50', isSame);
+  });
+  bootstrap.Modal.getOrCreateInstance(modalEl).show();
 }
 
 // The amount in the Move window, kept between one unit (or less, for a row
@@ -1324,9 +1471,14 @@ async function useOne(productId, name, locationId, bestBy) {
       const detail = (await r.json().catch(() => ({}))).detail;
       throw refused(r, detail || r.statusText);
     }
+    const rowItem = itemsByRow.get(rowId(productId, locationId, bestBy));
+    const others = otherLocationsFor(productId, locationId, rowItem ? rowItem.storage_bucket : '');
+    const emptiedLoc = rowItem && Number(rowItem.amount || 0) <= 1;
     const d = await r.json().catch(() => ({}));
     if (d.complete === false) showToast(usedPart(d, name), true);
-    else showToast(`✓ Used one ${name}`);
+    else if (emptiedLoc && others.length) {
+      showToast(`✓ Used last ${name} here — still have ${formatOtherLocations(others)}`, false, 6000);
+    } else showToast(`✓ Used one ${name}`);
     await loadDashboard();
   } catch(e) {
     showToast(`Could not use one ${name}: ${e.message}`, true);
@@ -1355,18 +1507,26 @@ async function consume(productId, amount, name, locationId, where, bestBy) {
       const detail = (await r.json().catch(() => ({}))).detail;
       throw refused(r, detail || r.statusText);
     }
+    const rowItem = itemsByRow.get(rowId(productId, locationId, bestBy));
+    const others = otherLocationsFor(productId, locationId, rowItem ? rowItem.storage_bucket : '');
+    const stillSuffix = others.length ? ` — still have ${formatOtherLocations(others)}` : '';
+    const toastDelay = others.length ? 6000 : undefined;
     if (bestBy) {
       // The place's other dates stay, and a place left with one date goes
       // back to one row, so the list is read again rather than trimmed here.
       const d = await r.json().catch(() => ({}));
       if (d.complete === false) showToast(usedPart(d, name), true);
-      else showToast(`✓ Consumed: ${name}`);
+      else showToast(`✓ Consumed: ${name}${stillSuffix}`, false, toastDelay);
       await loadDashboard();
       return;
     }
     const row = document.getElementById(rowId(productId, locationId));
     if (row) row.remove();
-    showToast(`✓ Consumed: ${name}`);
+    showToast(`✓ Consumed: ${name}${stillSuffix}`, false, toastDelay);
+    if (others.length) {
+      await loadDashboard();
+      return;
+    }
     // Update panel counts, through the filter so a filtered list stays filtered
     PANEL_KEYS.forEach(b => {
       const panel = document.getElementById(`panel-${b}`);
@@ -1409,13 +1569,14 @@ async function printLabel(productId, name, locationId, bestBy) {
   }
 }
 
-function showToast(msg, isError = false) {
+function showToast(msg, isError = false, delayMs) {
   const toast = document.getElementById('consumeToast');
   toast.className = `toast align-items-center border-0 text-bg-${isError ? 'danger' : 'success'}`;
   document.getElementById('toastMsg').textContent = msg;
   // An error says why something did not happen, which takes longer to read
   // than a tick, so it stays up twice as long.
-  new bootstrap.Toast(toast, { delay: isError ? 6000 : 3000 }).show();
+  const delay = delayMs != null ? delayMs : (isError ? 6000 : 3000);
+  new bootstrap.Toast(toast, { delay }).show();
 }
 
 // Search and category filter (FoodAssistant-7xddm). Every row is already on
@@ -1665,7 +1826,7 @@ document.addEventListener('click', function (ev) {
   const header = ev.target.closest('[data-toggle-panel]');
   if (header) { togglePanel(header.dataset.togglePanel); return; }
   const moveBtn = ev.target.closest('[data-move-to]');
-  if (moveBtn) moveFromModal(moveBtn.dataset.moveTo);
+  if (moveBtn && !moveBtn.disabled) moveFromModal(moveBtn.dataset.moveTo);
 });
 
 // A wall tablet has no Refresh button (wall.css hides it), so the list brings

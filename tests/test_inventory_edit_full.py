@@ -79,17 +79,22 @@ def test_inventory_product_details_and_full_edit_endpoints(monkeypatch, tmp_path
              patch.object(grocy_mod.GrocyClient, "_request", fake_request), \
              patch.object(grocy_mod.GrocyClient, "_post", fake_post):
 
-            # 1. Inventory page renders upgraded Edit modal controls (including Location & Remove)
+            # 1. Inventory page renders upgraded Edit modal controls (including Location, Move some, Also in, & Remove)
             page = client.get("/ui/inventory")
             assert page.status_code == 200
-            for el_id in ("editName", "editLocation", "editUnit", "editUnitCustom",
-                          "editEntriesSection", "editEntriesList", "editRemoveAllBtn"):
+            for el_id in ("editName", "editLocation", "editMoveSomeBtn", "editAlsoIn", "editUnit", "editUnitCustom",
+                          "editEntriesSection", "editEntriesList", "editRemoveAllBtn", "moveModal"):
                 assert f'id="{el_id}"' in page.text
+            assert ".item-also-in" in page.text
 
             inv_js = (SERVICE / "app" / "static" / "js" / "pages" / "inventory.js").read_text()
             assert "inv-row-tappable" in inv_js
             assert "inv-edit-del-btn" in inv_js
             assert "editEntryRemove(" in inv_js
+            assert "openMoveFromEditModal(" in inv_js
+            assert "from_location_id" in inv_js
+            assert "otherLocationsFor(" in inv_js
+            assert "still have" in inv_js
 
             # 2. GET /inventory/product/10/details returns product, units, and sorted open entries
             det = client.get("/inventory/product/10/details")
@@ -169,5 +174,14 @@ def test_inventory_product_details_and_full_edit_endpoints(monkeypatch, tmp_path
             assert client.patch("/inventory/edit/10", json={
                 "entries": [{"id": None, "amount": 0, "best_before_date": "2027-01-26"}]
             }).status_code == 422
+
+            # 7. _remaining_stock_by_location aggregates remaining entries by friendly location
+            import asyncio
+            from app.routers.pending import _remaining_stock_by_location
+            rem_locs = asyncio.run(_remaining_stock_by_location(grocy_mod.GrocyClient(), 10))
+            assert rem_locs == [
+                {"location": "Freezer", "amount": 1.0},
+                {"location": "Fridge", "amount": 2.0},
+            ]
     finally:
         os.chdir(cwd)

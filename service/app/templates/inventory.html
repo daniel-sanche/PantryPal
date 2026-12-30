@@ -50,7 +50,8 @@
     .item-row { flex-wrap: wrap; row-gap: 0.35rem; }
     .item-actions { flex: 1 0 100%; justify-content: flex-end; margin-left: 0; }
     /* .item-name in front, so this outranks the .item-dates rule below. */
-    .item-name .item-dates { white-space: normal; }
+    .item-name .item-dates,
+    .item-name .item-also-in { white-space: normal; }
   }
   .item-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Which Grocy location a row's stock sits in, when the panel name does not
@@ -58,6 +59,12 @@
   .item-location {
     font-size: 0.72rem;
     color: var(--bs-secondary-color);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  /* Subtle callout when the same product also has stock in another storage location. */
+  .item-also-in {
+    font-size: 0.72rem;
+    color: var(--bs-info-text-emphasis, #6edff6);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   /* How much of a row's stock has each best-by date, when it has more than
@@ -262,11 +269,12 @@
           <div class="form-text" id="moveAmountOf"></div>
         </div>
         {% for c in categories %}
-        <button class="btn" style="border:1px solid {{ c.color }}; color:{{ c.color }}"
+        <button type="button" class="btn" style="border:1px solid {{ c.color }}; color:{{ c.color }}"
                 data-move-to="{{ c.key }}">
           <i class="bi {{ c.icon }} me-1"></i>{{ c.label }}
         </button>
         {% endfor %}
+        <div class="form-text mt-0">Moving between Fridge, Freezer, and Pantry updates expiry dates automatically.</div>
       </div>
     </div>
   </div>
@@ -290,12 +298,19 @@
 
         <div>
           <label class="form-label small fw-semibold mb-1" for="editLocation">Location</label>
-          <select class="form-select" id="editLocation" data-on-change="editLocationChanged(this.value)">
-            {% for c in categories %}
-            <option value="{{ c.key }}">{{ c.label }}</option>
-            {% endfor %}
-          </select>
+          <div class="d-flex gap-2">
+            <select class="form-select" id="editLocation" data-on-change="editLocationChanged(this.value)">
+              {% for c in categories %}
+              <option value="{{ c.key }}">{{ c.label }}</option>
+              {% endfor %}
+            </select>
+            <button type="button" class="btn btn-outline-secondary text-nowrap d-none" id="editMoveSomeBtn"
+                    data-on-click="openMoveFromEditModal()">
+              <i class="bi bi-arrow-left-right me-1" aria-hidden="true"></i>Move some…
+            </button>
+          </div>
           <div class="form-text d-none" id="editLocationHint">Moving between Fridge, Freezer, and Pantry updates expiry estimates automatically.</div>
+          <div class="form-text text-info-emphasis d-none" id="editAlsoIn"></div>
         </div>
 
         <div class="row g-2">

@@ -1199,6 +1199,15 @@
     handleScanResult(code, result);
   }
 
+  function formatRemainingLocations(locs) {
+    if (!Array.isArray(locs) || !locs.length) return '';
+    return locs.map(function (entry) {
+      var n = Number(entry.amount || 0);
+      var amt = n % 1 === 0 ? String(n) : n.toFixed(1);
+      return amt + ' in ' + (entry.location || 'Other');
+    }).join(', ');
+  }
+
   function handleConsumedResult(code, result) {
     var name = result.name || code;
     var rsn = (result.reason && REASON_META[result.reason]) ? result.reason : 'consumed';
@@ -1206,9 +1215,14 @@
     var txId = result.transaction_id || '';
     var pid = result.product_id != null ? result.product_id : null;
     var sid = result.stock_id || result.stock_entry_id || '';
+    var remText = formatRemainingLocations(result.remaining_locations);
     var msgHtml = result.message
       ? PR.esc(result.message)
       : rm.verb + ' <strong>' + PR.esc(name) + '</strong>';
+    if (remText) {
+      msgHtml += ' <span class="badge text-bg-info text-dark ms-1">'
+        + '<i class="bi bi-layers me-1" aria-hidden="true"></i>Still ' + PR.esc(remText) + '</span>';
+    }
     if (txId) {
       msgHtml += ' <button type="button" class="btn btn-sm btn-outline-light ms-2 py-0 px-2" '
         + 'data-on-click="undoRemoveTransaction(' + PR.escAttrJs(txId) + ', this)">'
@@ -1216,7 +1230,9 @@
     }
     showStatus(msgHtml, 'success');
     if (result.log_offer && rsn === 'consumed') offerLogAsEaten(result.log_offer);
-    addRecent('consume', rm.icon, '<strong>' + PR.esc(name) + '</strong>', {
+    var recentHtml = '<strong>' + PR.esc(name) + '</strong>'
+      + (remText ? ' <span class="text-info-emphasis small ms-1">(still ' + PR.esc(remText) + ')</span>' : '');
+    addRecent('consume', rm.icon, recentHtml, {
       transactionId: txId,
       productId: pid,
       stockId: sid,

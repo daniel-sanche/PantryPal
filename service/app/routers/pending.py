@@ -293,6 +293,39 @@ async def _consume_grocycode(barcode: str, quantity: float):
     return out
 
 
+async def _remaining_stock_by_location(grocy: GrocyClient, product_id: Optional[int]) -> list[dict]:
+    """Best-effort summary of remaining stock per storage location after a
+    consume scan, so the UI can remind the user when more sits in another
+    location (e.g. 'Still 2 in Deep Freeze')."""
+    if product_id is None:
+        return []
+    try:
+        entries = await grocy._get(f"/stock/products/{int(product_id)}/entries") or []
+        if not entries:
+            return []
+        locs = await grocy._cached_list("/objects/locations") or []
+        loc_names = {int(loc["id"]): str(loc.get("name") or "").strip() for loc in locs if loc.get("id") is not None}
+        cat_labels = {c["key"]: c["label"] for c in all_categories()}
+        totals: dict[str, float] = {}
+        for e in entries:
+            amt = float(e.get("amount") or 0)
+            if amt <= 0:
+                continue
+            lid = e.get("location_id")
+            raw_name = loc_names.get(int(lid), "") if lid is not None else ""
+            bucket = classify_location(raw_name) if raw_name else "other"
+            label = cat_labels.get(bucket) if bucket != "other" else ""
+            display = label or raw_name or "Other"
+            totals[display] = totals.get(display, 0.0) + amt
+        return [
+            {"location": loc, "amount": round(amt, 2)}
+            for loc, amt in sorted(totals.items())
+            if amt > 0
+        ]
+    except Exception:  # noqa: BLE001 - best-effort reminder only
+        return []
+
+
 async def _consume_extras(barcode: str) -> dict:
     """Additive extras for a successful consume-mode scan reply: the product's
     display name and, when Open Food Facts has real calorie data for the
@@ -518,6 +551,9 @@ async def consume_link(body: ConsumeLinkRequest, request: Request):
     out = {"status": "consumed", "barcode": barcode, "mode": "consume",
            "linked": name, "product_id": body.product_id, "reason": norm_reason,
            **extras}
+    rem_locs = await _remaining_stock_by_location(grocy, body.product_id)
+    if rem_locs:
+        out["remaining_locations"] = rem_locs
     if tx_id:
         out["transaction_id"] = tx_id
     if bk_sid:
@@ -620,6 +656,9 @@ async def scan_barcode(body: ScanRequest, request: Request, db: Session = Depend
                 out["transaction_id"] = tx_id
             if bk_pid is not None:
                 out["product_id"] = bk_pid
+                rem_locs = await _remaining_stock_by_location(grocy, bk_pid)
+                if rem_locs:
+                    out["remaining_locations"] = rem_locs
             if bk_sid:
                 out["stock_id"] = bk_sid
             return out
