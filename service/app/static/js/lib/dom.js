@@ -960,6 +960,121 @@
     };
   })();
 
+  // Shared recipe-detail ingredient & instruction renderers used by both the
+  // Cook and Recipes quick-view modals so both show identical Cook-tab-style
+  // in-stock / staple / missing / expiring indicators and section headings.
+  function renderRecipeStockBadges(d) {
+    if (!d || !d.stock_checked) return '';
+    var ings = Array.isArray(d.ingredients) ? d.ingredients : [];
+    if (!ings.length) return '';
+    var html = '';
+    if (d.coverage != null) {
+      var pct = Math.round((Number(d.coverage) || 0) * 100);
+      var color = pct >= 90 ? 'success' : (pct >= 50 ? 'info' : 'warning');
+      var extraCls = color === 'warning' ? ' text-dark' : '';
+      html += '<span class="badge text-bg-' + color + extraCls + '">' + pct + '% in stock</span>';
+    }
+    var exp = Array.isArray(d.expiring_items_used) ? d.expiring_items_used : [];
+    if (exp.length) {
+      html += '<span class="badge text-bg-warning text-dark" title="Uses expiring: ' + esc(exp.join(', ')) + '">'
+        + '<i class="bi bi-clock-history me-1"></i>' + exp.length + ' expiring soon</span>';
+    }
+    return html;
+  }
+
+  function formatMatchedStockHint(line, matchedNames) {
+    if (!Array.isArray(matchedNames) || !matchedNames.length) return '';
+    if (matchedNames.length === 1 &&
+        String(matchedNames[0] || '').trim().toLowerCase() === String(line || '').trim().toLowerCase()) {
+      return '';
+    }
+    var shown = matchedNames.slice(0, 3).map(function (n) { return esc(n); }).join(', ');
+    var extra = matchedNames.length > 3 ? ' +' + (matchedNames.length - 3) : '';
+    return ' <small class="pr-matched-stock">&rarr; ' + shown + extra + '</small>';
+  }
+
+  function renderRecipeIngredients(ingredients, sections, opts) {
+    ingredients = Array.isArray(ingredients) ? ingredients : [];
+    if (!ingredients.length) return '<li class="text-secondary">None listed</li>';
+    sections = Array.isArray(sections) ? sections : [];
+    opts = opts || {};
+    var statuses = (opts.stockChecked && Array.isArray(opts.statuses)) ? opts.statuses : [];
+    var addHandler = opts.addHandler ? String(opts.addHandler) : '';
+
+    var html = '';
+    var current = null;
+    for (var i = 0; i < ingredients.length; i++) {
+      var line = String(ingredients[i] || '');
+      var sec = String(sections[i] || '').trim();
+      if (sec && sec !== current) {
+        html += '<li class="pr-ing-section-hdr" data-ing-text="' + esc(sec) + '">' + esc(sec) + '</li>';
+      }
+      current = sec;
+
+      var st = statuses[i];
+      var mainHtml;
+      if (st && st.status) {
+        var opt = !!st.optional;
+        var hint = formatMatchedStockHint(line, st.matched_stock);
+        if (st.status === 'expiring') {
+          var expLbl = opt ? '(optional, expires soon)' : '(expires soon)';
+          mainHtml = '<i class="bi bi-clock-history text-success flex-shrink-0" title="' + (opt ? 'Optional · in stock · expires soon' : 'In stock · expires soon') + '"></i>'
+            + '<span>' + esc(line) + hint + ' <small class="text-success">' + expLbl + '</small></span>';
+        } else if (st.status === 'in_stock') {
+          mainHtml = '<i class="bi bi-check-circle-fill text-success flex-shrink-0" title="' + (opt ? 'Optional · in stock' : 'In stock') + '"></i>'
+            + '<span>' + esc(line) + hint + (opt ? ' <small class="text-secondary">(optional)</small>' : '') + '</span>';
+        } else if (st.status === 'staple') {
+          var stLbl = opt ? '(optional, staple)' : '(staple)';
+          mainHtml = '<i class="bi bi-box-seam text-info flex-shrink-0" title="' + (opt ? 'Optional pantry staple' : 'Pantry staple') + '"></i>'
+            + '<span class="text-secondary">' + esc(line) + ' <small>' + stLbl + '</small></span>';
+        } else if (st.status === 'missing') {
+          var missIcon = opt ? 'bi-plus-circle' : 'bi-cart-plus';
+          var missTitle = opt ? 'Optional · not in stock' : 'Missing';
+          var missLbl = opt ? '(optional)' : '(missing)';
+          mainHtml = '<i class="bi ' + missIcon + ' text-secondary flex-shrink-0" title="' + missTitle + '"></i>'
+            + '<span class="text-secondary">' + esc(line) + ' <small>' + missLbl + '</small></span>';
+        } else {
+          mainHtml = '<i class="bi bi-check-circle text-secondary flex-shrink-0" title="Always on hand"></i>'
+            + '<span class="text-secondary">' + esc(line) + '</span>';
+        }
+      } else {
+        mainHtml = '<i class="bi bi-dot text-secondary flex-shrink-0" aria-hidden="true"></i>'
+          + '<span>' + esc(line) + '</span>';
+      }
+
+      var addBtn = addHandler
+        ? '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1 flex-shrink-0" '
+          + 'title="Add to shopping list" aria-label="Add ' + esc(line) + ' to shopping list" '
+          + 'data-on-click="' + addHandler + '(' + escAttrJs(line) + ', this)">'
+          + '<i class="bi bi-cart-plus"></i></button>'
+        : '';
+
+      html += '<li class="pr-ing-row" data-ing-text="' + esc(line) + '">'
+        + '<span class="pr-ing-main">' + mainHtml + '</span>'
+        + addBtn
+        + '</li>';
+    }
+    return html;
+  }
+
+  function renderRecipeInstructions(instructions, sections) {
+    instructions = Array.isArray(instructions) ? instructions : [];
+    if (!instructions.length) return '<li class="text-secondary">None listed</li>';
+    sections = Array.isArray(sections) ? sections : [];
+    var html = '';
+    var current = null;
+    for (var i = 0; i < instructions.length; i++) {
+      var step = String(instructions[i] || '');
+      var sec = String(sections[i] || '').trim();
+      if (sec && sec !== current) {
+        html += '<li class="list-unstyled fw-semibold mt-2">' + esc(sec) + '</li>';
+      }
+      current = sec;
+      html += '<li>' + esc(step) + '</li>';
+    }
+    return html;
+  }
+
   PR.clickById = clickById;
   PR.hideById = hideById;
   PR.setValueById = setValueById;
@@ -974,6 +1089,9 @@
   PR.parseAction = parse;
   PR.runAction = runAction;
   PR.timerAudio = timerAudio;
+  PR.renderRecipeIngredients = renderRecipeIngredients;
+  PR.renderRecipeInstructions = renderRecipeInstructions;
+  PR.renderRecipeStockBadges = renderRecipeStockBadges;
 
   if (typeof module !== 'undefined' && module.exports) module.exports = PR;
 })();

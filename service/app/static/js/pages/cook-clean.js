@@ -4,6 +4,7 @@
 (function () {
   var COOK_DATA = JSON.parse((document.getElementById('cook-data') || {}).textContent || '{}');
   var MEALIE_URL = document.documentElement.dataset.demo === '1' ? null : COOK_DATA.mealie_url;
+  var NATIVE_BACKEND = !!COOK_DATA.native_backend;
   var LIBRARY_NAME = COOK_DATA.library_name || 'My Recipes';
   var RECIPE_CATEGORIES = Array.isArray(COOK_DATA.recipe_categories)
     ? COOK_DATA.recipe_categories
@@ -372,21 +373,31 @@
   }
 
   // ----------------------------------------------------------- quick view --
-  function ingredientListHtml(ingredients, sections) {
-    ingredients = ingredients || [];
-    if (!ingredients.length) return '<li class="text-secondary">None listed</li>';
-    sections = sections || [];
-    var html = '';
-    var current = null;
-    ingredients.forEach(function (line, i) {
-      var section = String(sections[i] || '').trim();
-      if (section && section !== current) {
-        html += '<li class="list-unstyled fw-semibold mt-2">' + PR.esc(section) + '</li>';
+  async function addCookPreviewIngredientToShopping(text, btn) {
+    var clean = String(text || '').trim();
+    if (!clean) return;
+    if (btn) btn.disabled = true;
+    var title = ($('cpv-name') && $('cpv-name').textContent || '').trim();
+    var slug = (cookPreview && cookPreview.source === 'mealie' && cookPreview.slug) ? cookPreview.slug : null;
+    var payload = { list_id: '', note: clean };
+    if (title) payload.meals = [{ title: title, recipe_slug: slug }];
+    try {
+      var r = await fetch('mealie/shopping/items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok) throw new Error(await prErrText(r));
+      if (btn) {
+        btn.className = 'btn btn-sm btn-success py-0 px-1 flex-shrink-0';
+        btn.innerHTML = '<i class="bi bi-check-lg"></i>';
+        btn.title = 'Added to shopping list';
       }
-      current = section;
-      html += '<li>' + PR.esc(line) + '</li>';
-    });
-    return html;
+      showToast('Added "' + clean + '" to shopping list.');
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      showToast('Could not add to shopping list: ' + (e.message || e), true);
+    }
   }
 
   async function openCookPreview(cid) {
@@ -402,8 +413,19 @@
     show('cpv-body', false);
     show('cpv-error', false);
     $('cpv-name').textContent = s.name || 'Recipe';
+    var badgesEl = $('cpv-ing-badges');
+    if (badgesEl) badgesEl.innerHTML = '';
+    var srcLink = $('cpv-source-link');
+    if (srcLink) srcLink.classList.add('d-none');
     var openBtn = $('cpv-open');
     openBtn.classList.add('d-none');
+    var editBtn = $('cpv-edit');
+    if (editBtn) {
+      var canEdit = s.source === 'mealie' && NATIVE_BACKEND && !!s.slug;
+      editBtn.classList.toggle('d-none', !canEdit);
+      if (canEdit) editBtn.href = 'ui/recipes?recipe=' + encodeURIComponent(s.slug) + '&edit=1';
+      else editBtn.removeAttribute('href');
+    }
     var saveBtn = $('cpv-save');
     if (saveBtn) {
       var showSave = s.source !== 'mealie';
@@ -417,11 +439,11 @@
       planBtn.classList.toggle('d-none', !canPlan);
     }
     var cartBtn = $('cpv-cart');
-    var hasMissing = ((s.unmatched_ingredients || []).length + (s.optional_unmatched_ingredients || []).length) > 0;
-    cartBtn.classList.toggle('d-none', !hasMissing);
+    var missingCount = (s.unmatched_ingredients || []).length + (s.optional_unmatched_ingredients || []).length;
+    cartBtn.classList.toggle('d-none', !missingCount);
     cartBtn.disabled = false;
-    cartBtn.className = 'btn btn-outline-warning' + (hasMissing ? '' : ' d-none');
-    cartBtn.innerHTML = '<i class="bi bi-cart-plus me-1"></i>Add to cart';
+    cartBtn.className = 'btn btn-outline-warning' + (missingCount ? '' : ' d-none');
+    cartBtn.innerHTML = '<i class="bi bi-cart-plus me-1"></i>Add to cart' + (missingCount ? (' (' + missingCount + ')') : '');
     var cookBtn = $('cpv-cook');
     cookBtn.disabled = false;
     cookBtn.innerHTML = '<i class="bi bi-fire me-1"></i>Cook';
@@ -460,13 +482,26 @@
         pvMadeLine,
       ].filter(Boolean).join(' · ');
       $('cpv-description').textContent = d.description || '';
-      $('cpv-ingredients').innerHTML = ingredientListHtml(d.ingredients, d.ingredient_sections);
-      $('cpv-instructions').innerHTML = (d.instructions || []).map(function (st) {
-        return '<li>' + PR.esc(st) + '</li>';
-      }).join('') || '<li class="text-secondary">None listed</li>';
+      if (badgesEl) badgesEl.innerHTML = PR.renderRecipeStockBadges(d);
+      $('cpv-ingredients').innerHTML = PR.renderRecipeIngredients(d.ingredients, d.ingredient_sections, {
+        stockChecked: !!d.stock_checked,
+        statuses: d.ingredient_statuses || [],
+        addHandler: 'addCookPreviewIngredientToShopping',
+      });
+      $('cpv-instructions').innerHTML = PR.renderRecipeInstructions(d.instructions, d.instruction_sections);
+      if (d.stock_checked) {
+        var liveMiss = Number(d.missing_count || 0);
+        cartBtn.className = 'btn btn-outline-warning' + (liveMiss ? '' : ' d-none');
+        cartBtn.innerHTML = '<i class="bi bi-cart-plus me-1"></i>Add to cart' + (liveMiss ? (' (' + liveMiss + ')') : '');
+      }
+      var sourceHref = safeUrl(d.source_url || s.source_url);
+      if (srcLink && sourceHref) {
+        srcLink.href = sourceHref;
+        srcLink.classList.remove('d-none');
+      }
       var extHref = s.source === 'mealie'
         ? (d.mealie_url ? d.mealie_url + '/g/home/r/' + s.slug : null)
-        : safeUrl(d.source_url || s.source_url);
+        : sourceHref;
       if (extHref) {
         openBtn.href = extHref;
         openBtn.innerHTML = '<i class="bi bi-box-arrow-up-right me-1"></i>'
@@ -599,7 +634,9 @@
 
   async function printFromPreview(btn) {
     var name = ($('cpv-name') && $('cpv-name').textContent.trim()) || 'Recipe';
-    var ings = Array.from(document.querySelectorAll('#cpv-ingredients li')).map(function (li) { return li.textContent.trim(); });
+    var ings = Array.from(document.querySelectorAll('#cpv-ingredients li')).map(function (li) {
+      return (li.dataset && li.dataset.ingText) ? li.dataset.ingText : li.textContent.trim();
+    });
     var steps = Array.from(document.querySelectorAll('#cpv-instructions li')).map(function (li) { return li.textContent.trim(); });
     var lines = ['Ingredients']
       .concat(ings.map(function (i) { return '- ' + i; }))
@@ -993,6 +1030,7 @@
   window.toggleCardIngredients = toggleCardIngredients;
   window.loadSuggestions = loadSuggestions;
   window.openCookPreview = openCookPreview;
+  window.addCookPreviewIngredientToShopping = addCookPreviewIngredientToShopping;
   window.saveExternalCard = saveExternalCard;
   window.saveFromPreview = saveFromPreview;
   window.planFromPreview = planFromPreview;

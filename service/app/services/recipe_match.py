@@ -1011,3 +1011,135 @@ def match_recipe_ingredients(
         "expiring_items_used": expiring_used,
         "coverage": round(coverage, 2),
     }
+
+
+def annotate_ingredient_statuses(
+    raw_ingredients: list,
+    stock: list[dict],
+    *,
+    sections: list[str] | None = None,
+    units: list[dict] | None = None,
+    conversions: list[dict] | None = None,
+) -> dict:
+    """Annotate a position-aligned ingredient list with Cook-tab stock statuses.
+
+    Preserves the exact ordering and length of ``raw_ingredients`` so recipe
+    detail modals can keep section headings and recipe order intact while
+    showing per-line in-stock / expiring / staple / missing / optional badges.
+    Pure.
+    """
+    inv = []
+    for s in stock or []:
+        toks = _tokens(s.get("name") or "")
+        if toks:
+            inv.append({
+                "name": s["name"],
+                "key": _food_key(s["name"]),
+                "days_remaining": s.get("days_remaining"),
+                "perishable": _is_perishable(s),
+                "product_id": s.get("product_id"),
+                "amount": s.get("amount"),
+                "product_amount": s.get("product_amount", s.get("amount")),
+                "unit": s.get("unit"),
+            })
+    by_head = _index_by_head(inv, lambda s: s["key"])
+
+    soon = settings.expiring_soon_days
+    statuses: list[dict] = []
+    expiring_used: list[str] = []
+    req_matched = 0
+    req_staples = 0
+    req_missing = 0
+    opt_matched = 0
+    opt_missing = 0
+    current_section = ""
+
+    for idx, ing in enumerate(raw_ingredients or []):
+        if sections is not None and idx < len(sections):
+            sec = str(sections[idx] or "").strip()
+        elif isinstance(ing, dict) and ing.get("title"):
+            current_section = str(ing["title"]).strip()
+            sec = current_section
+        else:
+            sec = current_section
+
+        raw_text = (_ingredient_text(ing) if isinstance(ing, dict) else str(ing or "")).strip()
+        text = strip_consumes_marker(raw_text)
+        ing_toks = _tokens(text)
+        optional = is_optional_ingredient(text, sec, ing if isinstance(ing, dict) else None)
+
+        if not text or not ing_toks or ing_toks <= _FREEBIE_TOKENS:
+            statuses.append({
+                "status": "freebie",
+                "optional": optional,
+                "matched_stock": [],
+            })
+            continue
+
+        ing_keys = _ingredient_keys(text)
+        hits = []
+        short_hit = None
+        for s in _candidates(by_head, ing_keys):
+            if not _owns(ing_keys, s["key"]):
+                continue
+            if isinstance(ing, dict) and _stock_covers_amount(ing, s, units, conversions) is False:
+                short_hit = short_hit or s
+                continue
+            hits.append(s)
+
+        if hits:
+            is_exp = False
+            names: list[str] = []
+            seen_names: set[str] = set()
+            for h in hits:
+                d = h["days_remaining"]
+                if d is not None and d <= soon:
+                    is_exp = True
+                    if h["name"] not in expiring_used:
+                        expiring_used.append(h["name"])
+                low = h["name"].lower()
+                if low not in seen_names:
+                    names.append(h["name"])
+                    seen_names.add(low)
+            if optional:
+                opt_matched += 1
+            else:
+                req_matched += 1
+            statuses.append({
+                "status": "expiring" if is_exp else "in_stock",
+                "optional": optional,
+                "matched_stock": names,
+            })
+        elif _is_staple_ingredient(ing_toks):
+            if not optional:
+                req_staples += 1
+            statuses.append({
+                "status": "staple",
+                "optional": optional,
+                "matched_stock": [],
+            })
+        else:
+            if optional:
+                opt_missing += 1
+            else:
+                req_missing += 1
+            if short_hit is not None:
+                d = short_hit["days_remaining"]
+                if d is not None and d <= soon and short_hit["name"] not in expiring_used:
+                    expiring_used.append(short_hit["name"])
+            statuses.append({
+                "status": "missing",
+                "optional": optional,
+                "matched_stock": [],
+            })
+
+    req_total = req_matched + req_staples + req_missing
+    base_coverage = (req_matched / req_total) if req_total else 1.0
+    is_ready = (req_missing == 0) and (req_staples == 0)
+    coverage = (base_coverage + 0.10 * opt_matched) if is_ready else base_coverage
+    return {
+        "ingredient_statuses": statuses,
+        "coverage": round(coverage, 2),
+        "expiring_items_used": expiring_used,
+        "missing_count": req_missing + opt_missing,
+    }

@@ -1454,7 +1454,46 @@ async def external_recipe_detail(external_id: str, source: str = "themealdb"):
         recipe = await recipes_external.get_external_recipe(external_id, source)
     if not recipe:
         raise HTTPException(404, "Recipe not found at the external source.")
-    return recipe
+    out = dict(recipe)
+    await _attach_recipe_stock_status(
+        out,
+        out.get("ingredients") or [],
+        sections=out.get("ingredient_sections"),
+    )
+    return out
+
+
+async def _attach_recipe_stock_status(
+    preview: dict,
+    raw_ingredients: list,
+    *,
+    sections: list[str] | None = None,
+) -> None:
+    """Enrich a recipe detail preview with per-ingredient stock status.
+
+    Fails soft when Grocy is unconfigured or unreachable so recipe viewing
+    never blocks on inventory connectivity.
+    """
+    preview["stock_checked"] = False
+    preview["ingredient_statuses"] = []
+    preview["coverage"] = None
+    preview["expiring_items_used"] = []
+    preview["missing_count"] = 0
+    if not raw_ingredients or not settings.is_configured():
+        return
+    try:
+        grocy = GrocyClient()
+        stock = await grocy.get_full_stock()
+        units, conversions = await _unit_tables(grocy)
+    except Exception:  # noqa: BLE001 - fail-soft when Grocy is unreachable
+        return
+    ann = await run_in_threadpool(
+        lambda: recipe_match.annotate_ingredient_statuses(
+            raw_ingredients, stock, sections=sections, units=units, conversions=conversions
+        )
+    )
+    preview["stock_checked"] = True
+    preview.update(ann)
 
 
 def _mealie_ingredient_line(raw) -> str:
@@ -1574,6 +1613,15 @@ def _mealie_recipe_preview(detail: dict, slug: str) -> dict:
     }
 
 
+def _aligned_raw_ingredients(detail: dict) -> list:
+    """Return raw recipeIngredient entries aligned 1-to-1 with _mealie_recipe_preview's ingredients."""
+    out = []
+    for raw in (detail or {}).get("recipeIngredient") or []:
+        if _mealie_ingredient_line(raw):
+            out.append(raw)
+    return out
+
+
 @router.get("/recipes/detail")
 async def mealie_recipe_detail(slug: str = "", db: Session = Depends(get_db)):
     """Full detail of one saved recipe, normalized for the in-app quick view
@@ -1593,6 +1641,11 @@ async def mealie_recipe_detail(slug: str = "", db: Session = Depends(get_db)):
         preview["mealie_url"] = None
         preview["source"] = "mealie"
         await run_in_threadpool(cook_counts.annotate, db, [preview])
+        await _attach_recipe_stock_status(
+            preview,
+            _aligned_raw_ingredients(detail),
+            sections=preview.get("ingredient_sections"),
+        )
         return preview
     try:
         detail = await _client().get_recipe(slug)
@@ -1603,6 +1656,11 @@ async def mealie_recipe_detail(slug: str = "", db: Session = Depends(get_db)):
     preview = _mealie_recipe_preview(detail, slug)
     preview["source"] = "mealie"
     await run_in_threadpool(cook_counts.annotate, db, [preview])
+    await _attach_recipe_stock_status(
+        preview,
+        _aligned_raw_ingredients(detail),
+        sections=preview.get("ingredient_sections"),
+    )
     return preview
 
 

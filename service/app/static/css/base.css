@@ -479,3 +479,49 @@ body.cr-cooking #cr-cook {
   right: var(--kiosk-inset-right, 0px); bottom: var(--kiosk-inset-bottom, 0px);
 }
 body.cr-cooking .sa-exit { display: none !important; }
+
+/* Unified recipe detail ingredient list (shared across Cook & Recipes modals) */
+.pr-ing-list {
+  list-style: none;
+  padding: 0.55rem 0.75rem;
+  margin: 0 0 1rem;
+  border-radius: 0.55rem;
+  background: var(--bs-tertiary-bg, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--bs-border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.pr-ing-section-hdr {
+  font-weight: 600;
+  color: var(--bs-body-color);
+  padding-top: 0.35rem;
+  margin-top: 0.15rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+.pr-ing-section-hdr:first-child {
+  padding-top: 0;
+  margin-top: 0;
+  border-top: 0;
+}
+
+.pr-ing-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.pr-ing-main {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pr-matched-stock {
+  color: var(--bs-info-text-emphasis, var(--bs-info));
+  font-weight: 500;
+}

@@ -224,8 +224,8 @@ async function addPreviewIngredientToShopping(text, btn) {
     return;
   }
   const previewTitle = (document.getElementById('pv-name') && document.getElementById('pv-name').textContent || '').trim();
-  const mealTags = (mealiePreview && mealiePreview.slug && previewTitle)
-    ? [{title: previewTitle, recipe_slug: mealiePreview.slug}]
+  const mealTags = previewTitle
+    ? [{title: previewTitle, recipe_slug: (mealiePreview && mealiePreview.slug) ? mealiePreview.slug : null}]
     : null;
   try {
     const payload = {list_id: '', note: clean};
@@ -485,36 +485,63 @@ async function setCurrentFromMealie(slug, btn) {
 // recipe has them (zq7k). ingredient_sections is the parallel list of the heading
 // each line sits under; a recipe with no headings renders as one flat list,
 // exactly as before.
-function ingredientListHtml(ingredients, sections, allowShopAdd = false) {
-  ingredients = ingredients || [];
-  if (!ingredients.length) return '<li class="text-secondary">None listed</li>';
-  sections = sections || [];
-  let html = '';
-  let current = null;
-  ingredients.forEach((line, i) => {
-    const section = String(sections[i] || '').trim();
-    if (section && section !== current) {
-      html += `<li class="list-unstyled fw-semibold mt-2">${PR.esc(section)}</li>`;
-    }
-    current = section;
-    if (allowShopAdd) {
-      const lineArg = PR.escAttrJs(String(line || ''));
-      html += `<li class="d-flex align-items-center justify-content-between gap-2 py-1">`
-        + `<span>${PR.esc(line)}</span>`
-        + `<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1 flex-shrink-0" `
-        + `title="Add to shopping list" aria-label="Add ${PR.esc(line)} to shopping list" `
-        + `data-on-click="addPreviewIngredientToShopping(${lineArg}, this)">`
-        + `<i class="bi bi-cart-plus"></i></button></li>`;
-    } else {
-      html += `<li>${PR.esc(line)}</li>`;
-    }
+function ingredientListHtml(ingredients, sections, allowShopAdd = false, stockInfo = null) {
+  return PR.renderRecipeIngredients(ingredients, sections, {
+    stockChecked: !!(stockInfo && stockInfo.stock_checked),
+    statuses: stockInfo ? stockInfo.ingredient_statuses : [],
+    addHandler: allowShopAdd ? 'addPreviewIngredientToShopping' : '',
   });
-  return html;
 }
 
 let mealiePreview = null;   // {slug} of the saved recipe in the modal
+let previewDetailData = null;
+
+function syncPreviewCartButton(d, isSaved) {
+  const cartBtn = document.getElementById('pv-cart');
+  if (!cartBtn) return;
+  const missingCount = (!recipesOffline && d && d.stock_checked) ? Number(d.missing_count || 0) : 0;
+  const show = missingCount > 0 && (isSaved || (previewRecipe && !previewRecipe._llm));
+  cartBtn.className = 'btn btn-outline-warning' + (show ? '' : ' d-none');
+  cartBtn.disabled = false;
+  cartBtn.innerHTML = `<i class="bi bi-cart-plus me-1"></i>Add to cart${missingCount ? ` (${missingCount})` : ''}`;
+}
+
+async function cartFromRecipesPreview(btn) {
+  if (recipesOffline) return;
+  const orig = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>'; }
+  try {
+    let r;
+    if (mealiePreview && mealiePreview.slug) {
+      r = await fetch('mealie/suggest/add-missing', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({slug: mealiePreview.slug}),
+      });
+    } else if (previewDetailData && Array.isArray(previewDetailData.ingredients)) {
+      const sts = previewDetailData.ingredient_statuses || [];
+      const missingLines = previewDetailData.ingredients.filter((_, i) => sts[i] && sts[i].status === 'missing');
+      r = await fetch('mealie/shopping/add-items', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({items: missingLines}),
+      });
+    } else {
+      return;
+    }
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+    if (btn) {
+      btn.className = 'btn btn-success';
+      btn.innerHTML = '<i class="bi bi-check2 me-1"></i>Added';
+    }
+    showToast(d.message || 'Added missing ingredients to shopping list.');
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+    showToast('Could not add to cart: ' + e.message, true);
+  }
+}
 
 function renderMealiePreviewDetail(d, fallbackName) {
+  previewDetailData = d;
   const show = (id, on) => document.getElementById(id).classList.toggle('d-none', !on);
   document.getElementById('pv-name').textContent = d.name || fallbackName || 'Recipe';
   const img = document.getElementById('pv-image');
@@ -539,20 +566,33 @@ function renderMealiePreviewDetail(d, fallbackName) {
      d.prep_time && `Prep ${d.prep_time}`, d.cook_time && `Cook ${d.cook_time}`,
      d.total_time && `Total ${d.total_time}`, madeLine].filter(Boolean).join(' · ');
   document.getElementById('pv-description').textContent = d.description || '';
+  const liveStock = !recipesOffline ? d : null;
+  const badgesEl = document.getElementById('pv-ing-badges');
+  if (badgesEl) badgesEl.innerHTML = liveStock ? PR.renderRecipeStockBadges(liveStock) : '';
   document.getElementById('pv-ingredients').innerHTML =
-    ingredientListHtml(d.ingredients, d.ingredient_sections, true);
+    ingredientListHtml(d.ingredients, d.ingredient_sections, true, liveStock);
   document.getElementById('pv-instructions').innerHTML =
-    (d.instructions || []).map(s => `<li>${PR.esc(s)}</li>`).join('') || '<li class="text-secondary">None listed</li>';
-  document.getElementById('pv-source-link').classList.add('d-none');
+    PR.renderRecipeInstructions(d.instructions, d.instruction_sections);
+  const link = document.getElementById('pv-source-link');
+  const sourceUrl = safeLinkUrl(d.source_url);
+  link.classList.toggle('d-none', !sourceUrl);
+  if (sourceUrl) link.href = sourceUrl;
+  syncPreviewCartButton(d, true);
   show('pv-loading', false); show('pv-body', true);
   document.getElementById('pv-cook').disabled = false;
 }
 
 async function openMealiePreview(slug, name) {
   mealiePreview = {slug};
+  previewRecipe = null;
+  previewDetailData = null;
   const show = (id, on) => document.getElementById(id).classList.toggle('d-none', !on);
   show('pv-loading', true); show('pv-body', false); show('pv-error', false);
   document.getElementById('pv-name').textContent = name || 'Recipe';
+  const badgesEl = document.getElementById('pv-ing-badges');
+  if (badgesEl) badgesEl.innerHTML = '';
+  const cartBtn = document.getElementById('pv-cart');
+  if (cartBtn) cartBtn.classList.add('d-none');
   // Read-only: already saved, so no Save button.
   document.getElementById('pv-save').classList.add('d-none');
   // Offer "Parse ingredients" for a saved recipe when AI is set up and online.
@@ -817,10 +857,16 @@ async function loadRecipes(search = '') {
 let previewRecipe = null;   // {external_id, source} of the recipe in the modal
 
 async function openPreview(externalId, source) {
+  mealiePreview = null;
   previewRecipe = {external_id: externalId, source};
+  previewDetailData = null;
   const show = (id, on) => document.getElementById(id).classList.toggle('d-none', !on);
   show('pv-loading', true); show('pv-body', false); show('pv-error', false);
   document.getElementById('pv-name').textContent = 'Recipe';
+  const badgesEl = document.getElementById('pv-ing-badges');
+  if (badgesEl) badgesEl.innerHTML = '';
+  const cartBtn = document.getElementById('pv-cart');
+  if (cartBtn) cartBtn.classList.add('d-none');
   // Community/web recipe: Save is offered, Open-in-Mealie is not.
   document.getElementById('pv-open-mealie').classList.add('d-none');
   document.getElementById('pv-edit').classList.add('d-none');    // not yet in the library
@@ -842,6 +888,7 @@ async function openPreview(externalId, source) {
     const r = await fetch(`mealie/recipes/external-detail?${params}`);
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || d.message || r.statusText);
+    previewDetailData = d;
     document.getElementById('pv-name').textContent = d.name || 'Recipe';
     const img = document.getElementById('pv-image');
     const imgSrc = safeImageUrl(d.image);
@@ -851,14 +898,16 @@ async function openPreview(externalId, source) {
     document.getElementById('pv-meta').textContent =
       [d.servings, d.total_time].filter(Boolean).join(' · ');
     document.getElementById('pv-description').textContent = d.description || '';
+    if (badgesEl) badgesEl.innerHTML = PR.renderRecipeStockBadges(d);
     document.getElementById('pv-ingredients').innerHTML =
-      ingredientListHtml(d.ingredients, d.ingredient_sections);
+      ingredientListHtml(d.ingredients, d.ingredient_sections, true, d);
     document.getElementById('pv-instructions').innerHTML =
-      (d.instructions || []).map(s => `<li>${PR.esc(s)}</li>`).join('') || '<li class="text-secondary">None listed</li>';
+      PR.renderRecipeInstructions(d.instructions, d.instruction_sections);
     const link = document.getElementById('pv-source-link');
     const sourceUrl = safeLinkUrl(d.source_url);
     link.classList.toggle('d-none', !sourceUrl);
     if (sourceUrl) link.href = sourceUrl;
+    syncPreviewCartButton(d, false);
     show('pv-loading', false); show('pv-body', true);
     document.getElementById('pv-save').disabled = false;
     document.getElementById('pv-cook').disabled = false;
@@ -905,7 +954,8 @@ async function printRecipePreview(btn) {
   const name = document.getElementById('pv-name').textContent.trim() || 'Recipe';
   const recipeId = previewRecipe ? (previewRecipe.slug || previewRecipe.external_id || name) : name;
   if (!(await confirmIfRecentlyPrinted(recipeId))) return;
-  const ings = [...document.querySelectorAll('#pv-ingredients li')].map(li => li.textContent.trim());
+  const ings = [...document.querySelectorAll('#pv-ingredients li')]
+    .map(li => (li.dataset && li.dataset.ingText) ? li.dataset.ingText : li.textContent.trim());
   const steps = [...document.querySelectorAll('#pv-instructions li')].map(li => li.textContent.trim());
   const lines = ['Ingredients', ...ings.map(i => `- ${i}`), '', 'Steps',
     ...steps.map((s, idx) => `${idx + 1}. ${s}`)];
@@ -1533,6 +1583,10 @@ async function generateFromSearch() {
   document.getElementById('pv-open-mealie').classList.add('d-none');
   document.getElementById('pv-edit').classList.add('d-none');    // not yet in the library
   document.getElementById('pv-parse').classList.add('d-none');  // not yet saved
+  const badgesEl = document.getElementById('pv-ing-badges');
+  if (badgesEl) badgesEl.innerHTML = '';
+  const cartBtn = document.getElementById('pv-cart');
+  if (cartBtn) cartBtn.classList.add('d-none');
   const saveBtn = document.getElementById('pv-save');
   saveBtn.classList.remove('d-none');
   saveBtn.disabled = true;
@@ -1561,9 +1615,9 @@ async function generateFromSearch() {
       [d.servings, d.total_time].filter(Boolean).join(' · ');
     document.getElementById('pv-description').textContent = d.description || '';
     document.getElementById('pv-ingredients').innerHTML =
-      (d.ingredients || []).map(i => `<li>${PR.esc(i)}</li>`).join('') || '<li class="text-secondary">None listed</li>';
+      ingredientListHtml(d.ingredients, d.ingredient_sections, false, null);
     document.getElementById('pv-instructions').innerHTML =
-      (d.instructions || []).map(s => `<li>${PR.esc(s)}</li>`).join('') || '<li class="text-secondary">None listed</li>';
+      PR.renderRecipeInstructions(d.instructions, d.instruction_sections);
     document.getElementById('pv-source-link').classList.add('d-none');
     hide('pv-loading'); show('pv-body');
     saveBtn.disabled = false;
@@ -1954,29 +2008,39 @@ if (cachedRecipesList && cachedRecipesList.items.length) {
 loadRecipes();
 loadSharedInbox();
 
-// Deep-link support (e.g. from Meal Plan modal or Shopping List meal tags):
-// /ui/recipes?recipe=<slug> opens that recipe's quick-view modal directly.
+// Deep-link support (e.g. from Meal Plan modal, Cook modal Edit, or Shopping List meal tags):
+// /ui/recipes?recipe=<slug> opens that recipe's quick-view modal directly;
+// adding &edit=1 opens the native recipe editor directly.
 (function openLinkedRecipeIfPresent() {
   try {
     const params = new URLSearchParams(window.location.search);
     const linkedSlug = (params.get('recipe') || params.get('slug') || '').trim();
+    const wantsEdit = params.get('edit') === '1';
     if (!linkedSlug) return;
     const cachedHit = (cachedRecipesList && Array.isArray(cachedRecipesList.items))
       ? cachedRecipesList.items.find(it => String(it.slug || '') === linkedSlug)
       : null;
+    const cleanParams = () => {
+      try {
+        const cleanUrl = new URL(window.location.href);
+        if (cleanUrl.searchParams.has('recipe') || cleanUrl.searchParams.has('slug') || cleanUrl.searchParams.has('edit')) {
+          cleanUrl.searchParams.delete('recipe');
+          cleanUrl.searchParams.delete('slug');
+          cleanUrl.searchParams.delete('edit');
+          window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+        }
+      } catch (_) {}
+    };
+    if (wantsEdit && NATIVE_BACKEND && !recipesOffline) {
+      openRecipeEditor(linkedSlug, cachedHit ? cachedHit.name : '');
+      const edEl = document.getElementById('editorModal');
+      if (edEl) edEl.addEventListener('hidden.bs.modal', cleanParams, { once: true });
+      return;
+    }
     openMealiePreview(linkedSlug, cachedHit ? cachedHit.name : '');
     const modalEl = document.getElementById('previewModal');
     if (modalEl) {
-      modalEl.addEventListener('hidden.bs.modal', () => {
-        try {
-          const cleanUrl = new URL(window.location.href);
-          if (cleanUrl.searchParams.has('recipe') || cleanUrl.searchParams.has('slug')) {
-            cleanUrl.searchParams.delete('recipe');
-            cleanUrl.searchParams.delete('slug');
-            window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
-          }
-        } catch (_) {}
-      }, { once: true });
+      modalEl.addEventListener('hidden.bs.modal', cleanParams, { once: true });
     }
   } catch (_) {}
 })();
