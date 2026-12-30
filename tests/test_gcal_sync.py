@@ -430,3 +430,134 @@ def test_default_event_times_and_preserving_user_dragged_time(monkeypatch, tmp_p
     })
     assert p_allday["start"]["dateTime"] is None
 
+
+def test_sync_prunes_duplicate_and_orphaned_managed_events_and_adopts_unlinked(monkeypatch, tmp_path):
+    """Full sync adopts an existing unlinked managed event instead of duplicating
+    it, prunes duplicate/orphaned future managed events, and preserves historical
+    past events."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'gcal_dedup.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    cal_id = "combined@group.calendar.google.com"
+    monkeypatch.setattr(settings, "gcal_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "gcal_two_way", True, raising=False)
+    monkeypatch.setattr(settings, "gcal_meals_calendar_id", cal_id, raising=False)
+    monkeypatch.setattr(settings, "gcal_shopping_calendar_id", "", raising=False)
+    monkeypatch.setattr(settings, "gcal_sync_days_ahead", 30, raising=False)
+    monkeypatch.setattr(settings, "gcal_event_times", {
+        "shopping": {"enabled": True, "all_day": True, "time": "10:00", "duration_min": 60},
+        "meal_banners": {"enabled": True},
+        "cook_events": {"enabled": False},
+    }, raising=False)
+
+    fake_client = _FakeGcalClient()
+    today = datetime.date(2026, 12, 10)
+
+    with SessionLocal() as db:
+        m = meal_plan.add_entry(db, "2026-12-12", "dinner", title="Tacos", span_days=2)
+        lk = f"meal:{m['id']}"
+
+        # Pre-seed remote calendar with:
+        #  1) Two duplicate events for meal:{id} (simulating an interrupted push)
+        #  2) An orphaned future trip from an old series / dev instance
+        #  3) A past historical trip from Dec 5 (must be preserved)
+        fake_client.events[cal_id] = {
+            "ev-keep": {
+                "id": "ev-keep", "status": "confirmed", "summary": "🍽️ Tacos",
+                "start": {"date": "2026-12-12"}, "end": {"date": "2026-12-14"},
+                "updated": "2026-12-10T01:00:00.000Z",
+                "extendedProperties": {"private": {"pantrypal_managed": "1", "pantrypal_key": lk, "pantrypal_kind": "meal"}},
+            },
+            "ev-dup": {
+                "id": "ev-dup", "status": "confirmed", "summary": "🍽️ Tacos",
+                "start": {"date": "2026-12-12"}, "end": {"date": "2026-12-14"},
+                "updated": "2026-12-10T01:00:03.000Z",
+                "extendedProperties": {"private": {"pantrypal_managed": "1", "pantrypal_key": lk, "pantrypal_kind": "meal"}},
+            },
+            "ev-orphan-future": {
+                "id": "ev-orphan-future", "status": "confirmed", "summary": "🛒 Fred Meyer",
+                "start": {"date": "2026-12-20"}, "end": {"date": "2026-12-21"},
+                "updated": "2026-12-10T01:00:05.000Z",
+                "extendedProperties": {"private": {"pantrypal_managed": "1", "pantrypal_key": "trip:99:2026-12-20", "pantrypal_kind": "trip"}},
+            },
+            "ev-past-history": {
+                "id": "ev-past-history", "status": "confirmed", "summary": "🛒 Fred Meyer",
+                "start": {"date": "2026-12-05"}, "end": {"date": "2026-12-06"},
+                "updated": "2026-12-01T01:00:00.000Z",
+                "extendedProperties": {"private": {"pantrypal_managed": "1", "pantrypal_key": "trip:4:2026-12-05", "pantrypal_kind": "trip"}},
+            },
+        }
+
+        async def empty_trips(db_sess, start, end):
+            return {"trips": []}
+
+        with patch.object(shopping_trips, "get_trips_for_range", empty_trips):
+            res = asyncio.run(gcal_sync.sync_all(db, client=fake_client, today=today))
+            assert res["ok"] is True
+            assert res["created"] == 0  # adopted ev-keep instead of creating a 3rd!
+            assert res["deleted"] == 2  # pruned ev-dup and ev-orphan-future
+            assert set(fake_client.events[cal_id].keys()) == {"ev-keep", "ev-past-history"}
+
+
+def test_schedule_push_never_cancels_inflight_sync(monkeypatch):
+    """A second schedule_push() arriving while sync_all() is already running
+    must NOT cancel the in-flight sync; it should let it finish and then run one
+    clean follow-up pass."""
+    monkeypatch.delenv("PR_DEV", raising=False)
+    monkeypatch.setattr(settings, "gcal_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "gcal_service_account_json", _make_fake_sa_json(), raising=False)
+    monkeypatch.setattr(settings, "gcal_meals_calendar_id", "cal@group.calendar.google.com", raising=False)
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    completed = []
+    cancelled = []
+
+    async def fake_sync_all(db, *, pull=True, push=True, **kwargs):
+        idx = len(completed) + 1
+        started.set()
+        try:
+            if idx == 1:
+                await release.wait()
+            completed.append(idx)
+            return {"ok": True}
+        except asyncio.CancelledError:
+            cancelled.append(idx)
+            raise
+
+    async def run_test():
+        gcal_sync._push_debounce_task = None
+        gcal_sync._push_runner_task = None
+        gcal_sync._push_dirty = False
+        with patch.object(gcal_sync, "sync_all", fake_sync_all):
+            gcal_sync.schedule_push(delay=0.01)
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            # Trigger a second push while #1 is in flight!
+            gcal_sync.schedule_push(delay=0.01)
+            await asyncio.sleep(0.03)
+            release.set()
+            if gcal_sync._push_runner_task:
+                await asyncio.wait_for(gcal_sync._push_runner_task, timeout=2.0)
+
+    asyncio.run(run_test())
+    assert cancelled == []
+    assert completed == [1, 2]
+
+
+def test_pr_dev_disables_gcal_sync_by_default(monkeypatch):
+    monkeypatch.setattr(settings, "gcal_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "gcal_service_account_json", _make_fake_sa_json(), raising=False)
+    monkeypatch.setattr(settings, "gcal_meals_calendar_id", "cal@group.calendar.google.com", raising=False)
+
+    monkeypatch.setenv("PR_DEV", "1")
+    monkeypatch.delenv("PR_DEV_GCAL", raising=False)
+    assert gcal_sync.is_configured() is False
+
+    monkeypatch.setenv("PR_DEV_GCAL", "1")
+    assert gcal_sync.is_configured() is True
+

@@ -26,6 +26,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -52,6 +53,8 @@ _PAST_WINDOW_DAYS = 7
 
 _sync_lock = asyncio.Lock()
 _push_debounce_task: Optional[asyncio.Task] = None
+_push_runner_task: Optional[asyncio.Task] = None
+_push_dirty: bool = False
 _last_sync_info: dict = {"at": "", "ok": None, "summary": "", "error": ""}
 
 _MEAL_EMOJI = {
@@ -296,6 +299,10 @@ def configured_service_account_email() -> str:
 
 def is_configured() -> bool:
     """True when Google Calendar sync is enabled with credentials and at least one calendar ID."""
+    # Never let a local dev server (PR_DEV=1) silently sync to a live Google
+    # Calendar from a copied database unless explicitly opted in.
+    if os.environ.get("PR_DEV") == "1" and os.environ.get("PR_DEV_GCAL") != "1":
+        return False
     if not getattr(settings, "gcal_enabled", False):
         return False
     if not configured_service_account_email():
@@ -830,12 +837,12 @@ async def sync_all(
             else:
                 tz_by_cal[cid] = ""
 
+        remote_by_cal: dict[str, dict[str, dict]] = {}
         try:
             # ── Phase A: Pull edits/deletions from Google Calendar (2-way) ──
             if pull and getattr(settings, "gcal_two_way", True):
                 links = await run_in_threadpool(lambda: db.query(GcalSyncLink).all())
                 cals_to_poll = sorted({l.calendar_id for l in links if l.calendar_id} | {c for c in (eff_meals_cal, eff_shop_cal) if c})
-                remote_by_cal: dict[str, dict[str, dict]] = {}
                 for cid in cals_to_poll:
                     evs = await client.list_managed_events(cid, win_start, win_end)
                     remote_by_cal[cid] = {str(e.get("id")): e for e in evs if e.get("id")}
@@ -1055,15 +1062,45 @@ async def sync_all(
                         )
                         desired[spec["local_key"]] = (eff_shop_cal, spec)
 
+                # Track events deleted during Phase B so orphan reconciliation
+                # below doesn't delete or double-count them from the Phase A snapshot.
+                deleted_in_run: set[tuple[str, str]] = set()
+
+                # Map any existing non-cancelled remote managed events by
+                # (calendar_id, pantrypal_key) so we adopt them instead of
+                # creating duplicates if a previous push lost its link row.
+                remote_by_key: dict[tuple[str, str], dict] = {}
+                for cid, ev_map in remote_by_cal.items():
+                    for ev in ev_map.values():
+                        if str(ev.get("status") or "").lower() == "cancelled":
+                            continue
+                        priv = ((ev.get("extendedProperties") or {}).get("private") or {})
+                        pk = str(priv.get("pantrypal_key") or "").strip()
+                        if pk and (cid, pk) not in remote_by_key:
+                            remote_by_key[(cid, pk)] = ev
+
                 for local_key, (cal_id, spec) in desired.items():
                     h = _payload_hash(cal_id, spec["body"])
                     link = existing_links.get(local_key)
                     if link is None:
-                        created = await client.create_event(cal_id, spec["body"])
-                        ev_id = str(created.get("id") or "")
+                        adopted = remote_by_key.get((cal_id, local_key))
+                        if adopted and adopted.get("id"):
+                            ev_id = str(adopted["id"])
+                            patched = await client.patch_event(cal_id, ev_id, spec["body"])
+                            if patched is None:
+                                patched = await client.create_event(cal_id, spec["body"])
+                            ev_id = str(patched.get("id") or ev_id)
+                            upd_ts = str(patched.get("updated") or "")
+                            stats["updated"] += 1
+                        else:
+                            created = await client.create_event(cal_id, spec["body"])
+                            ev_id = str(created.get("id") or "")
+                            upd_ts = str(created.get("updated") or "")
+                            if ev_id:
+                                stats["created"] += 1
                         if ev_id:
                             def _insert(lk=local_key, sp=spec, cid=cal_id, eid=ev_id,
-                                        ph=h, upd=str(created.get("updated") or "")):
+                                        ph=h, upd=upd_ts):
                                 db.add(GcalSyncLink(
                                     local_key=lk,
                                     kind=sp["kind"],
@@ -1080,12 +1117,12 @@ async def sync_all(
                                 ))
                                 db.commit()
                             await run_in_threadpool(_insert)
-                            stats["created"] += 1
                         continue
 
                     # Calendar ID changed (e.g. user split shopping trips into separate calendar)
                     if link.calendar_id != cal_id:
                         await client.delete_event(link.calendar_id, link.gcal_event_id)
+                        deleted_in_run.add((link.calendar_id, link.gcal_event_id))
                         created = await client.create_event(cal_id, spec["body"])
                         ev_id = str(created.get("id") or "")
                         if ev_id:
@@ -1132,6 +1169,7 @@ async def sync_all(
                         continue
                     if link.custom_all_day != -1 and link.last_start_date >= win_start:
                         await client.delete_event(link.calendar_id, link.gcal_event_id)
+                        deleted_in_run.add((link.calendar_id, link.gcal_event_id))
                         stats["deleted"] += 1
                     def _del_link(link_id=link.id):
                         row = db.query(GcalSyncLink).filter(GcalSyncLink.id == link_id).first()
@@ -1139,6 +1177,39 @@ async def sync_all(
                             db.delete(row)
                             db.commit()
                     await run_in_threadpool(_del_link)
+
+                # Reconcile orphaned or duplicate PantryPal-managed remote events
+                # (e.g. left behind by an interrupted push or another instance).
+                if remote_by_cal:
+                    active_links = await run_in_threadpool(lambda: db.query(GcalSyncLink).all())
+                    valid_ids_by_cal: dict[str, set[str]] = {}
+                    valid_keys_by_cal: dict[str, set[str]] = {}
+                    for lnk in active_links:
+                        if lnk.custom_all_day == -1:
+                            continue
+                        if lnk.calendar_id and lnk.gcal_event_id:
+                            valid_ids_by_cal.setdefault(lnk.calendar_id, set()).add(lnk.gcal_event_id)
+                        if lnk.calendar_id and lnk.local_key:
+                            valid_keys_by_cal.setdefault(lnk.calendar_id, set()).add(lnk.local_key)
+
+                    today_iso = ref_today.isoformat()
+                    for cid, ev_map in remote_by_cal.items():
+                        valid_ids = valid_ids_by_cal.get(cid, set())
+                        valid_keys = valid_keys_by_cal.get(cid, set())
+                        for ev_id, ev in ev_map.items():
+                            if ev_id in valid_ids or (cid, ev_id) in deleted_in_run:
+                                continue
+                            if str(ev.get("status") or "").lower() == "cancelled":
+                                continue
+                            priv = ((ev.get("extendedProperties") or {}).get("private") or {})
+                            pk = str(priv.get("pantrypal_key") or "").strip()
+                            dates = _extract_event_dates(ev)
+                            ev_start = dates[0] if dates else ""
+                            # Remove any unlinked managed event from today onward,
+                            # or any past duplicate sharing an active key.
+                            if (ev_start and ev_start >= today_iso) or (pk and pk in valid_keys):
+                                await client.delete_event(cid, ev_id)
+                                stats["deleted"] += 1
 
             now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
             parts = []
@@ -1158,31 +1229,45 @@ async def sync_all(
 def schedule_push(delay: float = 1.5) -> None:
     """Debounced background push to Google Calendar after a local meal/trip edit.
 
-    Never raises or blocks the HTTP response; silently no-ops when Google
-    Calendar sync is not configured or no event loop is running.
+    Only cancels the sleep debounce timer — NEVER an in-flight ``sync_all()``
+    call — so rapid consecutive edits cannot abort a push between
+    ``create_event()`` and committing ``GcalSyncLink`` (which previously created
+    duplicate events on Google Calendar). If an edit arrives while a push is
+    already running, a clean follow-up push runs as soon as it completes.
     """
-    global _push_debounce_task
+    global _push_debounce_task, _push_runner_task, _push_dirty
     if not is_configured():
         return
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
+
+    _push_dirty = True
     if _push_debounce_task and not _push_debounce_task.done():
         _push_debounce_task.cancel()
 
-    async def _run():
+    async def _run_pushes():
+        global _push_dirty
+        while _push_dirty:
+            _push_dirty = False
+            try:
+                from ..database import SessionLocal
+                db = SessionLocal()
+                try:
+                    await sync_all(db, pull=False, push=True)
+                finally:
+                    db.close()
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Google Calendar background push failed: %s", e)
+
+    async def _wait_then_run():
+        global _push_runner_task
         try:
             await asyncio.sleep(delay)
-            from ..database import SessionLocal
-            db = SessionLocal()
-            try:
-                await sync_all(db, pull=False, push=True)
-            finally:
-                db.close()
         except asyncio.CancelledError:
-            pass
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Google Calendar background push failed: %s", e)
+            return
+        if _push_runner_task is None or _push_runner_task.done():
+            _push_runner_task = loop.create_task(_run_pushes())
 
-    _push_debounce_task = loop.create_task(_run())
+    _push_debounce_task = loop.create_task(_wait_then_run())
