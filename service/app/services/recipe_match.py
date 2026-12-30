@@ -127,15 +127,29 @@ _CONSUMES_MARKER_RE = re.compile(
 )
 
 
+def _ing_marker_texts(text: str, ing=None) -> tuple[str, ...]:
+    """Candidate strings that may carry inline [optional]/[consumes] markers
+    even after structured parsing moves the bare food name into ``food.name``."""
+    parts = [text or ""]
+    if isinstance(ing, dict):
+        for field in ("display", "originalText", "note"):
+            val = ing.get(field)
+            if isinstance(val, str) and val:
+                parts.append(val)
+    return tuple(parts)
+
+
 def is_consumed_ingredient(text: str, ing=None) -> bool:
     """Whether an ingredient line is marked as completely used up by the recipe.
 
     Recognizes an explicit ``consumes=True`` flag on the ingredient dict or
-    inline markup like ``[consumes]`` (also ``[uses up]``, ``[exhausts]``).
+    inline markup like ``[consumes]`` (also ``[uses up]``, ``[exhausts]``),
+    including on ``display``/``originalText``/``note`` when ``food.name`` has
+    already stripped the bracket marker.
     """
     if isinstance(ing, dict) and ing.get("consumes"):
         return True
-    return bool(_CONSUMES_MARKER_RE.search(text or ""))
+    return any(_CONSUMES_MARKER_RE.search(t) for t in _ing_marker_texts(text, ing))
 
 
 def strip_consumes_marker(text: str) -> str:
@@ -816,13 +830,15 @@ def is_optional_ingredient(text: str, section: str = "", ing=None) -> bool:
     Recognizes:
     - an explicit ``optional=True`` flag on the ingredient dict,
     - a section heading containing "optional" (e.g. "Optional", "Optional Toppings"),
-    - inline markers like "(optional)", "[optional]", or ", optional".
+    - inline markers like "(optional)", "[optional]", or ", optional" on ``text``
+      or on ``ing``'s ``display``/``originalText``/``note`` (so AI-parsed
+      ingredients whose ``food.name`` stripped the marker still stay optional).
     """
     if isinstance(ing, dict) and ing.get("optional"):
         return True
     if section and "optional" in section.lower():
         return True
-    return bool(_OPTIONAL_INLINE_RE.search(text or ""))
+    return any(_OPTIONAL_INLINE_RE.search(t) for t in _ing_marker_texts(text, ing))
 
 
 def _index_shopping_items(shopping_items: list[dict] | None) -> dict[str, list]:

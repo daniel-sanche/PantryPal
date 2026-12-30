@@ -57,10 +57,14 @@ def _clean_ingredient_label(ing: dict, fallback_text: str) -> str:
     """Produce a clean, shopping-list-friendly name from a structured or raw ingredient."""
     food = ing.get("food") if isinstance(ing, dict) else None
     if isinstance(food, dict) and food.get("name"):
-        cleaned = recipe_match.strip_consumes_marker(str(food["name"]).strip())
+        cleaned = recipe_match.strip_optional_bracket(
+            recipe_match.strip_consumes_marker(str(food["name"]).strip())
+        )
         if cleaned:
             return cleaned
-    text = recipe_match.strip_consumes_marker(fallback_text or "")
+    text = recipe_match.strip_optional_bracket(
+        recipe_match.strip_consumes_marker(fallback_text or "")
+    )
     text = re.sub(r"\([^)]*\)", " ", text).strip()
     text = text.split(",")[0].strip()
     prev = None

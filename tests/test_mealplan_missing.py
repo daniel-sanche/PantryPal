@@ -446,3 +446,71 @@ def test_missing_product_match_never_substitutes_flavored_or_branded_variant():
     assert len(res["missing"]) == 1
     assert res["missing"][0]["add_name"].lower() == "plain greek yogurt"
     assert res["missing"][0]["in_db"] is False
+
+
+def test_structured_parsed_optional_and_consumes_markers_are_preserved():
+    """When AI ingredient parsing puts bare food name into ``food.name`` (e.g.
+    ``sesame seeds``) while ``display`` carries ``sesame seeds [optional]``,
+    optional and consumes markers must still be detected everywhere."""
+    from app.services import recipe_match
+
+    parsed_opt = {
+        "display": "sesame seeds [optional]",
+        "originalText": "sesame seeds [optional]",
+        "note": "[optional]",
+        "food": {"name": "sesame seeds"},
+        "title": "Toppings",
+    }
+    parsed_cons = {
+        "display": "1 box mole sauce [consumes]",
+        "originalText": "1 box mole sauce [consumes]",
+        "note": "[consumes]",
+        "food": {"name": "mole sauce"},
+    }
+    raw_opt = {
+        "display": "Mushrooms [optional]",
+        "originalText": "Mushrooms [optional]",
+        "note": "Mushrooms [optional]",
+        "food": None,
+    }
+
+    assert recipe_match.is_optional_ingredient("sesame seeds", "Toppings", parsed_opt) is True
+    assert recipe_match.is_consumed_ingredient("mole sauce", parsed_cons) is True
+    assert mm._clean_ingredient_label(raw_opt, "Mushrooms [optional]") == "Mushrooms"
+
+    ann = recipe_match.annotate_ingredient_statuses(
+        [parsed_opt, parsed_cons], stock=[], shopping_items=[]
+    )
+    assert ann["ingredient_statuses"][0]["optional"] is True
+    assert ann["ingredient_statuses"][1]["optional"] is False
+
+    today = date(2026, 12, 30)
+    res = mm.compute_missing_for_meals_pure(
+        today=today,
+        meals=[{"id": 30, "date": "2027-01-04", "title": "Mole Enchiladas", "recipe_slug": "mole-enchiladas"}],
+        recipes_by_slug={
+            "mole-enchiladas": {
+                "name": "Mole Enchiladas",
+                "slug": "mole-enchiladas",
+                "recipeIngredient": [parsed_opt, raw_opt],
+            }
+        },
+        stock_lots=[],
+        products=[],
+        shopping_lists=[{"id": "1", "name": "Fred Meyer"}],
+        shopping_items=[],
+        automations=[],
+        trips=[{"id": 1, "date": "2027-01-03", "list_id": "1", "store_name": "Fred Meyer"}],
+        future_trips_all=[{"id": 1, "date": "2027-01-03", "list_id": "1", "store_name": "Fred Meyer"}],
+        default_list_id="1",
+        item_resolver=lambda name, pid, pd: {
+            "name": name, "product_id": pid,
+            "best_before_date": (pd + timedelta(days=14)).isoformat(),
+            "shelf_life_days": 14, "storage_bucket": "pantry",
+        },
+        interval_days_fn=sa.interval_days,
+    )
+    by_name = {m["name"]: m for m in res["missing"]}
+    assert by_name["sesame seeds"]["optional"] is True
+    assert by_name["Mushrooms"]["optional"] is True
+    assert by_name["Mushrooms"]["add_name"] == "Mushrooms"
