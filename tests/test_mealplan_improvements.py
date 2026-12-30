@@ -248,7 +248,7 @@ def test_shopping_item_meal_tags_immediate_multi_scheduled_and_cleanup(monkeypat
              patch.object(grocy_mod.GrocyClient, "add_shopping_item", fake_add_item), \
              patch.object(grocy_mod.GrocyClient, "delete_shopping_item", fake_delete_item):
 
-            # 1. Create two recipes that share Avocados
+            # 1. Create two recipes that share Avocados (second in a named section)
             r1 = client.post("/mealie/recipes/create", json={
                 "name": "Chicken Tacos",
                 "ingredients": ["2 avocados", "1 lb chicken breast"],
@@ -257,19 +257,20 @@ def test_shopping_item_meal_tags_immediate_multi_scheduled_and_cleanup(monkeypat
             r2 = client.post("/mealie/recipes/create", json={
                 "name": "Guacamole Bowl",
                 "ingredients": ["3 avocados", "1 bunch asparagus"],
+                "ingredient_sections": ["For the guacamole", "For the topping"],
                 "instructions": ["Mash."],
             }).json()
 
-            # 2. Add Avocados to shopping list with Chicken Tacos meal tag
+            # 2. Add Avocados to shopping list with Chicken Tacos meal tag + section
             add_r = client.post("/mealie/shopping/items", json={
                 "list_id": "1",
                 "note": "Avocados",
-                "meals": [{"title": "Chicken Tacos", "recipe_slug": r1["slug"]}],
+                "meals": [{"title": "Chicken Tacos", "recipe_slug": r1["slug"], "section": "Filling:"}],
             })
             assert add_r.status_code == 200
             avo_id = add_r.json()["id"]
 
-            # 3. Plan Guacamole Bowl upcoming -> Avocados should now show BOTH Chicken Tacos & Guacamole Bowl!
+            # 3. Plan Guacamole Bowl upcoming -> Avocados should now show BOTH Chicken Tacos & Guacamole Bowl with sections!
             p2 = client.post("/mealie/mealplan", json={
                 "date": d_meal2,
                 "entry_type": "dinner",
@@ -281,6 +282,8 @@ def test_shopping_item_meal_tags_immediate_multi_scheduled_and_cleanup(monkeypat
             costco_items = {it["id"]: it for it in all_shop["lists"][0]["items"]}
             avo_meals = costco_items[avo_id]["meals"]
             assert [m["recipe_slug"] for m in avo_meals] == [r1["slug"], r2["slug"]]
+            assert avo_meals[0]["section"] == "Filling"
+            assert avo_meals[1]["section"] == "For the guacamole"
 
             # 4. Schedule a one-shot automation with meal tags (perishable flow)
             auto_r = client.post("/mealie/shopping/automations", json={
@@ -289,18 +292,22 @@ def test_shopping_item_meal_tags_immediate_multi_scheduled_and_cleanup(monkeypat
                 "interval_value": 1,
                 "interval_unit": "once",
                 "next_run_date": d_trip,
-                "meals": [{"title": "Guacamole Bowl", "recipe_slug": r2["slug"]}],
+                "meals": [{"title": "Guacamole Bowl", "recipe_slug": r2["slug"], "section": "For the topping"}],
             })
             assert auto_r.status_code == 200
             rule_id = auto_r.json()["rule"]["id"]
-            assert auto_r.json()["rule"]["meals"] == [{"title": "Guacamole Bowl", "recipe_slug": r2["slug"]}]
+            assert auto_r.json()["rule"]["meals"] == [
+                {"title": "Guacamole Bowl", "recipe_slug": r2["slug"], "section": "For the topping"}
+            ]
 
             # Preview on d_trip shows live item meals AND projected automation meals
             prev = client.get("/mealie/mealplan/shopping-trips/preview", params={"list_id": "1", "date": d_trip}).json()
             prev_live = {it["id"]: it for it in prev["items"]}
             assert len(prev_live[avo_id]["meals"]) == 2
             prev_proj = {p["note"]: p for p in prev["projected"]}
-            assert prev_proj["Asparagus"]["meals"] == [{"title": "Guacamole Bowl", "recipe_slug": r2["slug"]}]
+            assert prev_proj["Asparagus"]["meals"] == [
+                {"title": "Guacamole Bowl", "recipe_slug": r2["slug"], "section": "For the topping"}
+            ]
 
             # Running the due automation transfers its meal tags onto the created shopping item
             run_r = client.post("/mealie/shopping/automations/run", json={"ids": [rule_id]})
@@ -308,7 +315,9 @@ def test_shopping_item_meal_tags_immediate_multi_scheduled_and_cleanup(monkeypat
             asp_id = int(run_r.json()["added"][0]["shopping_item_id"])
             all_shop2 = client.get("/mealie/shopping/all").json()
             costco_items2 = {it["id"]: it for it in all_shop2["lists"][0]["items"]}
-            assert costco_items2[asp_id]["meals"] == [{"title": "Guacamole Bowl", "recipe_slug": r2["slug"]}]
+            assert costco_items2[asp_id]["meals"] == [
+                {"title": "Guacamole Bowl", "recipe_slug": r2["slug"], "section": "For the topping"}
+            ]
 
             # 5. Deleting an item removes its persisted ShoppingItemMeal rows
             del_r = client.delete(f"/mealie/shopping/items/{avo_id}")
@@ -379,8 +388,10 @@ def test_mealplan_missing_optional_items_and_dismiss_undo(monkeypatch, tmp_path)
                 "name": "Taco Night",
                 "ingredients": [
                     "1 lb chicken breast",
+                    "1 cup heavy cream",
                     "1 bunch fresh cilantro [optional]",
                 ],
+                "ingredient_sections": ["", "For the alfredo sauce", ""],
                 "instructions": ["Cook."],
             })
             assert cr.status_code == 200
@@ -394,12 +405,18 @@ def test_mealplan_missing_optional_items_and_dismiss_undo(monkeypatch, tmp_path)
             assert mp_r.status_code == 200
             meal_id = mp_r.json()["entry"]["id"]
 
-            # 1. Both required and optional items appear, with required first and optional flagged
+            # 1. Both required and optional items appear, with required first, sections carried, and optional flagged
             miss1 = client.get("/mealie/mealplan/missing", params={"start": today.isoformat(), "end": d_end}).json()
-            assert len(miss1["missing"]) == 2
+            assert len(miss1["missing"]) == 3
             assert miss1["missing"][0]["optional"] is False
-            assert "chicken" in miss1["missing"][0]["name"].lower()
-            opt_row = miss1["missing"][1]
+            assert miss1["missing"][1]["optional"] is False
+            by_low = {m["name"].lower(): m for m in miss1["missing"]}
+            cream_row = next(v for k, v in by_low.items() if "cream" in k)
+            assert cream_row["meals"][0]["section"] == "For the alfredo sauce"
+            assert cream_row["meals"][0]["sections"] == ["For the alfredo sauce"]
+            chicken_row = next(v for k, v in by_low.items() if "chicken" in k)
+            assert chicken_row["meals"][0]["section"] == ""
+            opt_row = miss1["missing"][2]
             assert opt_row["optional"] is True
             assert "cilantro" in opt_row["name"].lower()
 
@@ -412,8 +429,8 @@ def test_mealplan_missing_optional_items_and_dismiss_undo(monkeypatch, tmp_path)
             assert dis.json()["dismissed"] == 1
 
             miss2 = client.get("/mealie/mealplan/missing", params={"start": today.isoformat(), "end": d_end}).json()
-            assert len(miss2["missing"]) == 1
-            assert miss2["missing"][0]["optional"] is False
+            assert len(miss2["missing"]) == 2
+            assert all(m["optional"] is False for m in miss2["missing"])
 
             # 3. Undismiss restores the optional item cleanly
             undis = client.post("/mealie/mealplan/missing/undismiss", json={
@@ -424,7 +441,7 @@ def test_mealplan_missing_optional_items_and_dismiss_undo(monkeypatch, tmp_path)
             assert undis.json()["restored"] == 1
 
             miss3 = client.get("/mealie/mealplan/missing", params={"start": today.isoformat(), "end": d_end}).json()
-            assert len(miss3["missing"]) == 2
+            assert len(miss3["missing"]) == 3
 
             # 4. Dismiss again, then delete the meal -> dismissal row is pruned automatically
             client.post("/mealie/mealplan/missing/dismiss", json={

@@ -224,9 +224,13 @@ async function addPreviewIngredientToShopping(text, btn) {
     return;
   }
   const previewTitle = (document.getElementById('pv-name') && document.getElementById('pv-name').textContent || '').trim();
-  const mealTags = previewTitle
-    ? [{title: previewTitle, recipe_slug: (mealiePreview && mealiePreview.slug) ? mealiePreview.slug : null}]
+  const rowEl = btn && btn.closest ? btn.closest('li[data-ing-section]') : null;
+  const ingSec = rowEl ? String(rowEl.dataset.ingSection || '').trim() : '';
+  const mealRef = previewTitle
+    ? {title: previewTitle, recipe_slug: (mealiePreview && mealiePreview.slug) ? mealiePreview.slug : null}
     : null;
+  if (mealRef && ingSec) mealRef.section = ingSec;
+  const mealTags = mealRef ? [mealRef] : null;
   try {
     const payload = {list_id: '', note: clean};
     if (mealTags) payload.meals = mealTags;

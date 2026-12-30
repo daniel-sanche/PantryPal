@@ -1083,7 +1083,8 @@
           + '<i class="bi bi-cart-plus"></i></button>'
         : '';
 
-      html += '<li class="pr-ing-row" data-ing-text="' + esc(line) + '">'
+      html += '<li class="pr-ing-row" data-ing-text="' + esc(line) + '"'
+        + (sec ? ' data-ing-section="' + esc(sec.replace(/:+\s*$/, '').trim()) + '"' : '') + '>'
         + '<span class="pr-ing-main">' + mainHtml + '</span>'
         + addBtn
         + '</li>';

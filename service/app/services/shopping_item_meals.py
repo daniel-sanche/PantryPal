@@ -1,6 +1,7 @@
 """Meal/recipe tag associations for shopping list items (Pantry Pal).
 
-Tracks which meal(s) / recipe(s) a shopping list item is needed for, combining:
+Tracks which meal(s) / recipe(s) (and optional recipe section) a shopping list
+item is needed for, combining:
 1. Explicit associations saved when an ingredient is added from the Meal Plan
    missing-ingredients panel, a scheduled one-shot automation, the Cook tab,
    or the Recipes quick view.
@@ -19,22 +20,54 @@ from sqlalchemy.orm import Session
 from ..models.db_models import ShoppingItemMeal
 
 
+def _clean_section(raw: str | None) -> str | None:
+    s = str(raw or "").strip().rstrip(":").strip()
+    return s or None
+
+
+def _split_sections(raw: str | None) -> list[str]:
+    s = _clean_section(raw)
+    if not s:
+        return []
+    out: list[str] = []
+    for part in s.split(","):
+        p = _clean_section(part)
+        if p and p not in out:
+            out.append(p)
+    return out
+
+
+def _merge_sections(a: str | None, b: str | None) -> str | None:
+    parts = _split_sections(a)
+    for p in _split_sections(b):
+        if p not in parts:
+            parts.append(p)
+    return ", ".join(parts) if parts else None
+
+
 def normalize_meals(meals: list[dict] | None) -> list[dict]:
-    """Sanitize and deduplicate a list of meal refs into [{title, recipe_slug}]. Pure."""
+    """Sanitize and deduplicate a list of meal refs into [{title, recipe_slug, section?}]. Pure."""
     out: list[dict] = []
-    seen: set[str] = set()
+    by_key: dict[str, dict] = {}
     for m in meals or []:
         if not isinstance(m, dict):
             continue
         title = str(m.get("title") or m.get("name") or "").strip()
         slug = str(m.get("recipe_slug") or m.get("slug") or "").strip() or None
+        sec = _clean_section(m.get("section"))
         if not title:
             continue
         key = f"slug:{slug.lower()}" if slug else f"title:{title.lower()}"
-        if key in seen:
+        if key in by_key:
+            merged_sec = _merge_sections(by_key[key].get("section"), sec)
+            if merged_sec:
+                by_key[key]["section"] = merged_sec
             continue
-        seen.add(key)
-        out.append({"title": title, "recipe_slug": slug})
+        entry: dict = {"title": title, "recipe_slug": slug}
+        if sec:
+            entry["section"] = sec
+        by_key[key] = entry
+        out.append(entry)
     return out
 
 
@@ -77,23 +110,30 @@ def record_item_meals(
         .filter(ShoppingItemMeal.shopping_item_id == sid)
         .all()
     )
-    existing_keys = {
-        (f"slug:{r.recipe_slug.lower()}" if r.recipe_slug else f"title:{(r.title or '').lower()}")
+    existing_by_key = {
+        (f"slug:{r.recipe_slug.lower()}" if r.recipe_slug else f"title:{(r.title or '').lower()}"): r
         for r in existing_rows
     }
-    added = False
+    changed = False
     for m in cleaned:
         key = f"slug:{m['recipe_slug'].lower()}" if m["recipe_slug"] else f"title:{m['title'].lower()}"
-        if key in existing_keys:
+        prev = existing_by_key.get(key)
+        if prev is not None:
+            merged_sec = _merge_sections(getattr(prev, "section", None), m.get("section"))
+            if merged_sec != getattr(prev, "section", None):
+                prev.section = merged_sec
+                changed = True
             continue
-        existing_keys.add(key)
-        db.add(ShoppingItemMeal(
+        row = ShoppingItemMeal(
             shopping_item_id=sid,
             title=m["title"],
             recipe_slug=m["recipe_slug"],
-        ))
-        added = True
-    if added:
+            section=m.get("section"),
+        )
+        existing_by_key[key] = row
+        db.add(row)
+        changed = True
+    if changed:
         db.commit()
     return cleaned
 
@@ -114,7 +154,7 @@ def get_meals_by_item_id(
     db: Session,
     active_ids: set[str] | None = None,
 ) -> dict[str, list[dict]]:
-    """Return stored {shopping_item_id: [{title, recipe_slug}]}, pruning stale rows."""
+    """Return stored {shopping_item_id: [{title, recipe_slug, section?}]}, pruning stale rows."""
     rows = db.query(ShoppingItemMeal).order_by(ShoppingItemMeal.id).all()
     out: dict[str, list[dict]] = {}
     stale: list[ShoppingItemMeal] = []
@@ -123,10 +163,14 @@ def get_meals_by_item_id(
         if not sid or (active_ids is not None and sid not in active_ids):
             stale.append(r)
             continue
-        out.setdefault(sid, []).append({
+        entry: dict = {
             "title": (r.title or "").strip(),
             "recipe_slug": (r.recipe_slug or "").strip() or None,
-        })
+        }
+        sec = _clean_section(getattr(r, "section", None))
+        if sec:
+            entry["section"] = sec
+        out.setdefault(sid, []).append(entry)
     if stale:
         for r in stale:
             db.delete(r)
@@ -145,7 +189,8 @@ def upcoming_meal_matches_for_items(
 
     For each item in ``items`` (having ``id`` and ``note`` / ``product_name``),
     finds upcoming recipe-backed meal plan entries in ``[today, today + horizon_days]``
-    that require that ingredient (skipping freebies, staples, and optional items).
+    that require that ingredient (skipping freebies, staples, and optional items),
+    carrying the recipe section name when present.
     """
     from . import meal_plan, recipe_match, recipe_store
 
@@ -181,8 +226,8 @@ def upcoming_meal_matches_for_items(
     if not item_entries:
         return {}
 
-    # Pre-compute non-staple required ingredient keys per distinct recipe slug
-    slug_ing_keys: dict[str, list] = {}
+    # Pre-compute (section, ingredient_keys) pairs per distinct recipe slug
+    slug_ing_keys: dict[str, list[tuple[str | None, list]]] = {}
     for m in upcoming:
         slug = str(m["recipe_slug"])
         if slug in slug_ing_keys:
@@ -191,7 +236,7 @@ def upcoming_meal_matches_for_items(
         if not det:
             slug_ing_keys[slug] = []
             continue
-        req_keys: list = []
+        req_keys: list[tuple[str | None, list]] = []
         current_section = ""
         for ing in det.get("recipeIngredient") or []:
             if isinstance(ing, dict) and ing.get("title"):
@@ -207,7 +252,7 @@ def upcoming_meal_matches_for_items(
                 continue
             ik = recipe_match._ingredient_keys(text)
             if ik:
-                req_keys.append(ik)
+                req_keys.append((_clean_section(current_section), ik))
         slug_ing_keys[slug] = req_keys
 
     # Match each item against upcoming planned meals in chronological order
@@ -219,16 +264,21 @@ def upcoming_meal_matches_for_items(
             req_list = slug_ing_keys.get(slug) or []
             if not req_list:
                 continue
-            hit = any(
-                recipe_match._owns(rec_ing_keys, item_key)
-                for rec_ing_keys in req_list
-                for item_key in ikeys
-            )
-            if hit:
-                matched.append({
+            hit_sections: list[str] = []
+            hit_any = False
+            for rec_sec, rec_ing_keys in req_list:
+                if any(recipe_match._owns(rec_ing_keys, item_key) for item_key in ikeys):
+                    hit_any = True
+                    if rec_sec and rec_sec not in hit_sections:
+                        hit_sections.append(rec_sec)
+            if hit_any:
+                entry: dict = {
                     "title": str(m.get("title") or "").strip(),
                     "recipe_slug": slug,
-                })
+                }
+                if hit_sections:
+                    entry["section"] = ", ".join(hit_sections)
+                matched.append(entry)
         if matched:
             out[sid] = normalize_meals(matched)
     return out

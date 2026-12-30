@@ -385,6 +385,10 @@ _COLUMN_ADDITIONS: dict[str, list[tuple[str, str]]] = {
     "shopping_automations": [
         ("meals_json", "TEXT"),
     ],
+    # Pantry Pal: optional recipe section name on shopping-list meal tags.
+    "shopping_item_meals": [
+        ("section", "VARCHAR"),
+    ],
 }
 
 # How many column backfills the last ensure_schema() run could not apply.

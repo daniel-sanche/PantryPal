@@ -391,6 +391,7 @@ class ShoppingItemMeal(Base):
     shopping_item_id = Column(String, nullable=False, index=True)
     title = Column(String, nullable=False)
     recipe_slug = Column(String, nullable=True)
+    section = Column(String, nullable=True)
     created_at = Column(
         String, default=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )

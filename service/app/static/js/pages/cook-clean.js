@@ -389,8 +389,14 @@
     if (btn) btn.disabled = true;
     var title = ($('cpv-name') && $('cpv-name').textContent || '').trim();
     var slug = (cookPreview && cookPreview.source === 'mealie' && cookPreview.slug) ? cookPreview.slug : null;
+    var rowEl = btn && btn.closest ? btn.closest('li[data-ing-section]') : null;
+    var ingSec = rowEl ? String(rowEl.dataset.ingSection || '').trim() : '';
     var payload = { list_id: '', note: clean };
-    if (title) payload.meals = [{ title: title, recipe_slug: slug }];
+    if (title) {
+      var mRef = { title: title, recipe_slug: slug };
+      if (ingSec) mRef.section = ingSec;
+      payload.meals = [mRef];
+    }
     try {
       var r = await fetch('mealie/shopping/items', {
         method: 'POST',

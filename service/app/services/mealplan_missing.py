@@ -514,6 +514,7 @@ def compute_missing_for_meals_pure(
                     **timing_fields,
                 }
 
+            clean_section = current_section.rstrip(":").strip()
             meal_ref = {
                 "id": meal.get("id"),
                 "title": meal.get("title") or rec.get("name") or "Meal",
@@ -521,6 +522,8 @@ def compute_missing_for_meals_pure(
                 "recipe_slug": meal.get("recipe_slug"),
                 "ingredient_text": text,
                 "optional": is_optional,
+                "section": clean_section,
+                "sections": [clean_section] if clean_section else [],
             }
 
             if dedup_key not in grouped:
@@ -546,8 +549,12 @@ def compute_missing_for_meals_pure(
                 )
                 if prev_ref is None:
                     existing["meals"].append(meal_ref)
-                elif not is_optional:
-                    prev_ref["optional"] = False
+                else:
+                    if not is_optional:
+                        prev_ref["optional"] = False
+                    if clean_section and clean_section not in prev_ref["sections"]:
+                        prev_ref["sections"].append(clean_section)
+                        prev_ref["section"] = ", ".join(prev_ref["sections"])
 
         c_ings = _consumed_for_recipe(str(meal.get("recipe_slug") or ""), rec)
         if c_ings:

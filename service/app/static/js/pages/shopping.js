@@ -575,14 +575,16 @@ function itemMealTagsHtml(item) {
   const tags = meals.map(m => {
     if (!m || !m.title) return '';
     const title = String(m.title);
+    const sec = String(m.section || '').trim();
+    const tagLabel = sec ? `${title} - ${sec}` : title;
     const slug = String(m.recipe_slug || '').trim();
     if (slug) {
       const href = 'ui/recipes?recipe=' + encodeURIComponent(slug);
-      return `<a class="shop-meal-tag" href="${PR.esc(href)}" title="View recipe: ${PR.esc(title)}">`
+      return `<a class="shop-meal-tag" href="${PR.esc(href)}" title="View recipe: ${PR.esc(tagLabel)}">`
         + `<i class="bi bi-journal-richtext" aria-hidden="true"></i>`
-        + `<span class="text-truncate">${PR.esc(title)}</span></a>`;
+        + `<span class="text-truncate">${PR.esc(tagLabel)}</span></a>`;
     }
-    return `<span class="shop-meal-tag"><span class="text-truncate">${PR.esc(title)}</span></span>`;
+    return `<span class="shop-meal-tag"><span class="text-truncate">${PR.esc(tagLabel)}</span></span>`;
   }).filter(Boolean);
   if (!tags.length) return '';
   return `<div class="shop-meal-tags" aria-label="For meals">${tags.join('')}</div>`;

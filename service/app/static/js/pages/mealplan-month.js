@@ -1310,8 +1310,11 @@
         var nameHtml = m.recipe_slug
           ? '<a class="mp-meal-link" href="' + PR.esc(recipeViewHref(m.recipe_slug)) + '">' + PR.esc(m.title) + '</a>'
           : PR.esc(m.title);
+        var sec = String(m.section || '').trim();
+        var hideRedundantOptSec = isOpt && sec.toLowerCase() === 'optional';
+        var secHtml = (sec && !hideRedundantOptSec) ? (' - ' + PR.esc(sec)) : '';
         var optSuffix = (!isOpt && m.optional) ? ' <span class="opacity-75">(optional)</span>' : '';
-        return nameHtml + ' (' + PR.esc(prettyShortDate(m.date)) + ')' + optSuffix;
+        return nameHtml + secHtml + ' (' + PR.esc(prettyShortDate(m.date)) + ')' + optSuffix;
       }).join(' · ');
 
       var byTxt = prettyShortDate(it.earliest_date);
@@ -1432,7 +1435,9 @@
     var hit = items.find(function (x) { return String(x.key || '') === String(itemKey || ''); });
     if (!hit || !Array.isArray(hit.meals)) return [];
     return hit.meals.map(function (m) {
-      return { title: m.title || '', recipe_slug: m.recipe_slug || null };
+      var ref = { title: m.title || '', recipe_slug: m.recipe_slug || null };
+      if (m.section) ref.section = m.section;
+      return ref;
     }).filter(function (m) { return !!m.title; });
   }
 
@@ -1703,14 +1708,15 @@
       if (!Array.isArray(meals) || !meals.length) return '';
       return '<div class="mp-trip-meal-tags">' + meals.map(function (m) {
         if (!m || !m.title) return '';
+        var tagLabel = m.section ? (m.title + ' - ' + m.section) : m.title;
         if (m.recipe_slug) {
           return '<a class="mp-trip-meal-tag" href="' + PR.esc(recipeViewHref(m.recipe_slug)) + '" '
-            + 'title="Open recipe: ' + PR.esc(m.title) + '">'
+            + 'title="Open recipe: ' + PR.esc(tagLabel) + '">'
             + '<i class="bi bi-journal-richtext" aria-hidden="true"></i>'
-            + '<span class="text-truncate">' + PR.esc(m.title) + '</span></a>';
+            + '<span class="text-truncate">' + PR.esc(tagLabel) + '</span></a>';
         }
         return '<span class="mp-trip-meal-tag">'
-          + '<span class="text-truncate">' + PR.esc(m.title) + '</span></span>';
+          + '<span class="text-truncate">' + PR.esc(tagLabel) + '</span></span>';
       }).join('') + '</div>';
     }
 
