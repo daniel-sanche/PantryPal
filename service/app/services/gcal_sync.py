@@ -354,7 +354,44 @@ def gcal_inclusive_end(start_iso: str, exclusive_end_iso: str) -> str:
     return max(s, e).isoformat()
 
 
-def format_meal_event(entry: dict) -> dict:
+def _clean_gcal_ingredient(raw: str) -> str:
+    """Clean internal Pantry Pal markers on an ingredient line for Google Calendar."""
+    from . import recipe_match
+
+    text = recipe_match.strip_consumes_marker(str(raw or ""))
+    text = re.sub(r"\s*\[optional\]", " (optional)", text, flags=re.IGNORECASE)
+    return re.sub(r"\s{2,}", " ", text).strip()
+
+
+def _format_recipe_details_lines(recipe: dict | None) -> list[str]:
+    """Build optional Recipe URL + Ingredients lines for a meal calendar event. Pure."""
+    if not isinstance(recipe, dict):
+        return []
+    out: list[str] = []
+    org_url = str(recipe.get("orgURL") or recipe.get("source_url") or "").strip()
+    if org_url.lower().startswith(("http://", "https://")):
+        out.append(f"Recipe: {org_url}")
+
+    ing_lines: list[str] = []
+    for ing in recipe.get("recipeIngredient") or []:
+        if not isinstance(ing, dict):
+            continue
+        sec = str(ing.get("title") or "").strip()
+        raw = str(ing.get("display") or ing.get("originalText") or ing.get("note") or "").strip()
+        cleaned = _clean_gcal_ingredient(raw)
+        if sec:
+            ing_lines.append(f"{sec}:")
+        if cleaned:
+            ing_lines.append(f"- {cleaned}")
+    if ing_lines:
+        if out:
+            out.append("")
+        out.append("Ingredients:")
+        out.extend(ing_lines)
+    return out
+
+
+def format_meal_event(entry: dict, *, recipe: dict | None = None) -> dict:
     """Build the all-day meal banner event body covering all days of a meal. Pure."""
     start_iso = str(entry["date"])[:10]
     span = meal_plan.clamp_span_days(entry.get("span_days", 1))
@@ -364,6 +401,10 @@ def format_meal_event(entry: dict) -> dict:
     title = str(entry.get("title") or "Planned Meal").strip() or "Planned Meal"
     summary = f"{emoji} {title}"
     desc_lines = [f"{etype.capitalize()} · {span} day" + ("" if span == 1 else "s")]
+    recipe_lines = _format_recipe_details_lines(recipe)
+    if recipe_lines:
+        desc_lines.append("")
+        desc_lines.extend(recipe_lines)
     desc_lines.append("")
     desc_lines.append("Managed by Pantry Pal")
     local_key = f"meal:{entry['id']}"
@@ -399,6 +440,7 @@ def format_meal_make_event(
     tz_name: str = "",
     override: dict | None = None,
     make_date: str | None = None,
+    recipe: dict | None = None,
 ) -> dict | None:
     """Build the timed Day-1 '🍳 Make: <meal>' event when cook-time events are
     enabled for this meal type (returns None if disabled). Pure."""
@@ -416,7 +458,14 @@ def format_meal_make_event(
         return None
     title = str(entry.get("title") or "Planned Meal").strip() or "Planned Meal"
     summary = f"🍳 Make: {title}"
-    desc = f"Time to make {title} ({etype.capitalize()})\n\nManaged by Pantry Pal"
+    desc_lines = [f"Time to make {title} ({etype.capitalize()})"]
+    recipe_lines = _format_recipe_details_lines(recipe)
+    if recipe_lines:
+        desc_lines.append("")
+        desc_lines.extend(recipe_lines)
+    desc_lines.append("")
+    desc_lines.append("Managed by Pantry Pal")
+    desc = "\n".join(desc_lines)
     local_key = f"meal_make:{entry['id']}"
     time_cfg = {
         "all_day": False,
@@ -468,13 +517,22 @@ def format_trip_event(
         lines.append(notes)
         lines.append("")
     items = [it for it in (trip.get("items") or []) if not it.get("checked")]
+    projected = [it for it in (trip.get("projected") or []) if not it.get("checked")]
     if items:
         lines.append(f"{store} shopping list:")
         for it in items:
             lbl = str(it.get("display") or it.get("note") or "").strip()
             if lbl:
                 lines.append(f"- {lbl}")
-    else:
+    if projected:
+        if items:
+            lines.append("")
+        lines.append("Scheduled / recurring items:")
+        for it in projected:
+            lbl = str(it.get("display") or it.get("note") or "").strip()
+            if lbl:
+                lines.append(f"- {lbl}")
+    if not items and not projected:
         lines.append("No items on list yet.")
     lines.append("")
     lines.append("Managed by Pantry Pal")
@@ -1015,9 +1073,29 @@ async def sync_all(
                     meal_tz = tz_by_cal.get(meals_cal, "")
                     meal_rows = await run_in_threadpool(meal_plan.list_range, db, win_start, win_end)
                     active_meal_ids = {int(m["id"]) for m in meal_rows}
+                    slugs = sorted({
+                        str(m.get("recipe_slug") or "").strip()
+                        for m in meal_rows
+                        if m.get("recipe_slug")
+                    })
+
+                    def _load_recipes() -> dict[str, dict]:
+                        from . import recipe_store
+                        out_map: dict[str, dict] = {}
+                        for sl in slugs:
+                            try:
+                                det = recipe_store.detail(db, sl)
+                                if det:
+                                    out_map[sl] = det
+                            except Exception:  # noqa: BLE001
+                                pass
+                        return out_map
+
+                    recipes_by_slug = await run_in_threadpool(_load_recipes) if slugs else {}
                     for m in meal_rows:
+                        rec = recipes_by_slug.get(str(m.get("recipe_slug") or "").strip())
                         if banners_enabled:
-                            spec = format_meal_event(m)
+                            spec = format_meal_event(m, recipe=rec)
                             desired[spec["local_key"]] = (meals_cal, spec)
                         if cook_enabled:
                             make_lk = f"meal_make:{m['id']}"
@@ -1035,6 +1113,7 @@ async def sync_all(
                                     tz_name=meal_tz,
                                     override=_link_time_override(make_link),
                                     make_date=target_make_day,
+                                    recipe=rec,
                                 )
                                 if make_spec is not None:
                                     desired[make_spec["local_key"]] = (meals_cal, make_spec)

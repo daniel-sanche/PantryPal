@@ -360,6 +360,9 @@ async def run_due_automations(
         db.commit()
 
     await run_in_threadpool(_commit_updates)
+    if added:
+        from . import gcal_sync
+        gcal_sync.schedule_push()
     return {
         "ok": True,
         "checked": len(candidates),

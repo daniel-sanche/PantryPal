@@ -119,6 +119,7 @@ def test_event_formatting_and_exclusive_dates():
 
 
 def test_full_two_way_sync_meals_and_recurring_trips(monkeypatch, tmp_path):
+    from datetime import date, timedelta
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from app.database import Base
@@ -300,6 +301,7 @@ def test_gcal_settings_endpoints_and_ui_docs(monkeypatch, tmp_path):
 
 
 def test_default_event_times_and_preserving_user_dragged_time(monkeypatch, tmp_path):
+    from datetime import date, timedelta
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from app.database import Base
@@ -435,6 +437,7 @@ def test_sync_prunes_duplicate_and_orphaned_managed_events_and_adopts_unlinked(m
     """Full sync adopts an existing unlinked managed event instead of duplicating
     it, prunes duplicate/orphaned future managed events, and preserves historical
     past events."""
+    from datetime import date, timedelta
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from app.database import Base
@@ -560,4 +563,159 @@ def test_pr_dev_disables_gcal_sync_by_default(monkeypatch):
 
     monkeypatch.setenv("PR_DEV_GCAL", "1")
     assert gcal_sync.is_configured() is True
+
+
+def test_trip_sync_includes_real_shopping_list_items_and_projected(monkeypatch, tmp_path):
+    """Regression: get_trips_for_range must populate items/projected so Google
+    Calendar shopping trip events list actual items instead of 'No items on list yet.'"""
+    from datetime import date, timedelta
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base
+    from app.services import grocy as grocy_mod, shopping_automations, shopping_source
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'gcal_shop.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    monkeypatch.setattr(settings, "gcal_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "gcal_two_way", False, raising=False)
+    monkeypatch.setattr(settings, "gcal_meals_calendar_id", "cal@group.calendar.google.com", raising=False)
+    monkeypatch.setattr(settings, "gcal_shopping_calendar_id", "", raising=False)
+    monkeypatch.setattr(settings, "gcal_sync_days_ahead", 30, raising=False)
+    monkeypatch.setattr(settings, "gcal_event_times", None, raising=False)
+
+    fake_lists = [{"id": 1, "name": "Costco"}]
+    fake_items = [
+        {"id": 11, "shopping_list_id": 1, "note": "Chicken Strips", "amount": 2, "done": 0},
+        {"id": 12, "shopping_list_id": 1, "note": "Milk", "amount": 1, "done": 0},
+        {"id": 13, "shopping_list_id": 1, "note": "Already Bought", "amount": 1, "done": 1},
+    ]
+
+    db = SessionLocal()
+    try:
+        today_d = date.today()
+        trip1_iso = (today_d + timedelta(days=2)).isoformat()
+        trip2_iso = (today_d + timedelta(days=9)).isoformat()
+        shopping_trips.create_trip(db, trip_date=trip1_iso, list_id="1", store_name="Costco")
+        shopping_trips.create_trip(db, trip_date=trip2_iso, list_id="1", store_name="Costco")
+        shopping_automations.create_rule(
+            db,
+            item_name="Paper Towels",
+            list_id="1",
+            quantity=1,
+            interval_value=1,
+            interval_unit="weeks",
+            next_run_date=trip2_iso,
+            enabled=True,
+        )
+
+        fake_gcal = _FakeGcalClient()
+        with patch.object(shopping_source, "active_backend", lambda: shopping_source.BACKEND_GROCY), \
+             patch.object(grocy_mod.GrocyClient, "ensure_shopping_list", AsyncMock(return_value=1)), \
+             patch.object(grocy_mod.GrocyClient, "get_shopping_lists", AsyncMock(return_value=fake_lists)), \
+             patch.object(grocy_mod.GrocyClient, "get_all_shopping_items", AsyncMock(return_value=fake_items)):
+            res = asyncio.run(gcal_sync.sync_all(db, pull=False, push=True, client=fake_gcal, today=today_d))
+
+        assert res["ok"] is True
+        assert res["created"] == 2
+        descs = {
+            (ev["start"].get("date") or ev["start"].get("dateTime"))[:10]: ev["description"]
+            for ev in fake_gcal.events["cal@group.calendar.google.com"].values()
+        }
+        assert "Costco shopping list:" in descs[trip1_iso]
+        assert "- 2 x Chicken Strips" in descs[trip1_iso]
+        assert "- Milk" in descs[trip1_iso]
+        assert "Already Bought" not in descs[trip1_iso]
+        assert "No items on list yet." not in descs[trip1_iso]
+
+        # Subsequent trip shows projected recurring items instead of "No items on list yet."
+        assert "Scheduled / recurring items:" in descs[trip2_iso]
+        assert "- Paper Towels" in descs[trip2_iso]
+        assert "No items on list yet." not in descs[trip2_iso]
+    finally:
+        db.close()
+
+
+def test_meal_events_include_ingredients_and_source_url(monkeypatch, tmp_path):
+    """Both all-day meal banners and timed 'Make:' events include the recipe's
+    source URL (when available) and formatted ingredient list (with sections)."""
+    from datetime import date, timedelta
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base
+    from app.services import recipe_store
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'gcal_meal.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    monkeypatch.setattr(settings, "gcal_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "gcal_two_way", False, raising=False)
+    monkeypatch.setattr(settings, "gcal_meals_calendar_id", "cal@group.calendar.google.com", raising=False)
+    monkeypatch.setattr(settings, "gcal_shopping_calendar_id", "", raising=False)
+    monkeypatch.setattr(settings, "gcal_sync_days_ahead", 30, raising=False)
+    monkeypatch.setattr(
+        settings,
+        "gcal_event_times",
+        {
+            "shopping": {"enabled": False},
+            "meal_banners": {"enabled": True},
+            "cook_events": {
+                "enabled": True,
+                "meals": {"dinner": {"enabled": True, "time": "18:00", "duration_min": 60}},
+            },
+        },
+        raising=False,
+    )
+
+    db = SessionLocal()
+    try:
+        saved = recipe_store.create_from_parsed(
+            db,
+            {
+                "name": "Chicken Mole Enchiladas",
+                "orgURL": "https://www.foodnetwork.com/recipes/chicken-mole-enchiladas",
+                "ingredients": [
+                    {"section": "For the sauce", "items": ["1 box mole paste", "2 cups chicken broth [consumes]"]},
+                    {"section": "For the enchiladas", "items": ["2 cups shredded chicken", "Sesame seeds [optional]"]},
+                ],
+                "steps": ["Simmer sauce and bake."],
+            },
+        )
+        today_d = date.today()
+        meal_iso = (today_d + timedelta(days=1)).isoformat()
+        meal_plan.add_entry(
+            db,
+            meal_iso,
+            "dinner",
+            recipe_id=saved["slug"],
+            title="Chicken Mole Enchiladas",
+            span_days=2,
+        )
+
+        fake_gcal = _FakeGcalClient()
+        res = asyncio.run(gcal_sync.sync_all(db, pull=False, push=True, client=fake_gcal, today=today_d))
+        assert res["ok"] is True
+        assert res["created"] == 2
+
+        by_kind = {
+            ev["extendedProperties"]["private"]["pantrypal_kind"]: ev["description"]
+            for ev in fake_gcal.events["cal@group.calendar.google.com"].values()
+        }
+        for kind in ("meal", "meal_make"):
+            desc = by_kind[kind]
+            assert "Recipe: https://www.foodnetwork.com/recipes/chicken-mole-enchiladas" in desc
+            assert "Ingredients:" in desc
+            assert "For the sauce:" in desc
+            assert "- 1 box mole paste" in desc
+            assert "- 2 cups chicken broth" in desc
+            assert "[consumes]" not in desc
+            assert "For the enchiladas:" in desc
+            assert "- 2 cups shredded chicken" in desc
+            assert "- Sesame seeds (optional)" in desc
+    finally:
+        db.close()
+
+
 

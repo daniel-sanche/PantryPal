@@ -654,11 +654,14 @@ async def get_trips_for_range(db: Session, start: str, end: str) -> dict:
                 "current_count": 0,
                 "projected_count": 0,
                 "total_count": 0,
+                "items": [],
+                "projected": [],
             })
             continue
         earlier = [d for d in upcoming_dates_by_list.get(lid, []) if today_iso <= d < t["date"]]
         prev_td = max(earlier) if earlier else None
         has_earlier = prev_td is not None
+        wire_items: list[dict] = []
         if has_earlier:
             existing_names = set()
             unchecked = 0
@@ -672,6 +675,10 @@ async def get_trips_for_range(db: Session, start: str, end: str) -> dict:
                 for k in (r.get("note"), r.get("product_name")):
                     if k:
                         existing_names.add(str(k).strip().lower())
+            wire_items = shopping_source.sort_items_wire(
+                [shopping_source.grocy_item_wire(r) for r in rows],
+                item_order=shopping_source._saved_item_order(lid),
+            )
         projected = projected_automations_for_date(
             rules, lid, t["date"], existing_names,
             prev_trip_date=prev_td, today_iso=today_iso,
@@ -685,6 +692,8 @@ async def get_trips_for_range(db: Session, start: str, end: str) -> dict:
             "current_count": unchecked,
             "projected_count": len(projected),
             "total_count": unchecked + len(projected),
+            "items": wire_items,
+            "projected": projected,
         })
 
     return {

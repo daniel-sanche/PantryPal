@@ -1388,6 +1388,8 @@ async def update_recipe(slug: str, payload: CreateRecipePayload,
     except recipe_store.RecipeStoreError as e:
         code = 404 if "not be found" in str(e).lower() else 422
         raise HTTPException(code, str(e))
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True, "slug": saved["slug"], "mealie_url": None}
 
 
@@ -2687,6 +2689,9 @@ async def _add_lines_to_list(
                 pass
 
     added = sum(1 for r in results if not isinstance(r, Exception))
+    if added > 0:
+        from ..services import gcal_sync
+        gcal_sync.schedule_push()
     return {
         "ok": True,
         "added": added,
@@ -3055,6 +3060,8 @@ async def reorder_shopping_items(payload: ShoppingItemOrderPayload):
     if not (payload.list_id or "").strip():
         raise HTTPException(400, "Store list id is required.")
     saved = shopping_source.save_item_order(payload.list_id, payload.order)
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True, "list_id": str(payload.list_id), "order": saved}
 
 
@@ -3110,6 +3117,8 @@ async def rename_shopping_list(list_id: str, payload: ShoppingListNamePayload):
         await GrocyClient().rename_shopping_list(int(list_id), name)
     except (GrocyError, ValueError) as e:
         raise HTTPException(502, str(e))
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True, "id": str(list_id), "name": name}
 
 
@@ -3145,6 +3154,8 @@ async def move_shopping_item(item_id: str, payload: MoveShoppingItemPayload):
         await GrocyClient().move_shopping_item(int(item_id), int(payload.list_id))
     except (GrocyError, ValueError) as e:
         raise HTTPException(502, str(e))
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True}
 
 
@@ -3217,6 +3228,8 @@ async def create_shopping_automation(payload: ShoppingAutomationPayload, db: Ses
         )
     except ValueError as e:
         raise HTTPException(400, str(e))
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True, "rule": rule}
 
 
@@ -3245,6 +3258,8 @@ async def update_shopping_automation(
         raise HTTPException(400, str(e))
     if rule is None:
         raise HTTPException(404, "That automation rule could not be found.")
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True, "rule": rule}
 
 
@@ -3253,6 +3268,8 @@ async def delete_shopping_automation(rule_id: int, db: Session = Depends(get_db)
     from ..services import shopping_automations
     if not await run_in_threadpool(shopping_automations.delete_rule, db, rule_id):
         raise HTTPException(404, "That automation rule is already gone.")
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True}
 
 
@@ -3359,6 +3376,8 @@ async def add_shopping_item(payload: ShoppingItemPayload, db: Session = Depends(
                 )
             except Exception:  # noqa: BLE001
                 pass
+        from ..services import gcal_sync
+        gcal_sync.schedule_push()
         return {"ok": True, "id": created_id}
     try:
         item = await _client().add_shopping_item(
@@ -3373,6 +3392,8 @@ async def add_shopping_item(payload: ShoppingItemPayload, db: Session = Depends(
             )
         except Exception:  # noqa: BLE001
             pass
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True, "id": created_id}
 
 
@@ -3413,11 +3434,15 @@ async def update_shopping_item(item_id: str, item: dict = Body(...)):
             raise
         except (GrocyError, ValueError) as e:
             raise HTTPException(502, str(e))
+        from ..services import gcal_sync
+        gcal_sync.schedule_push()
         return {"ok": True}
     try:
         await _client().update_shopping_item(item_id, item)
     except _mealie().MealieError as e:
         raise HTTPException(502, str(e))
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True}
 
 
@@ -3433,6 +3458,8 @@ async def delete_shopping_item(item_id: str, db: Session = Depends(get_db)):
             await run_in_threadpool(shopping_item_meals.delete_item_meals, db, str(item_id))
         except Exception:  # noqa: BLE001
             pass
+        from ..services import gcal_sync
+        gcal_sync.schedule_push()
         return {"ok": True}
     try:
         await _client().delete_shopping_item(item_id)
@@ -3442,6 +3469,8 @@ async def delete_shopping_item(item_id: str, db: Session = Depends(get_db)):
         await run_in_threadpool(shopping_item_meals.delete_item_meals, db, str(item_id))
     except Exception:  # noqa: BLE001
         pass
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
     return {"ok": True}
 
 
@@ -3465,6 +3494,9 @@ async def clear_done_shopping(payload: ClearDonePayload = Body(default_factory=C
         removed = await g.clear_done_shopping_items(list_id)
     except (GrocyError, ValueError) as e:
         raise HTTPException(502, str(e))
+    if removed:
+        from ..services import gcal_sync
+        gcal_sync.schedule_push()
     return {"ok": True, "removed": removed}
 
 
@@ -3477,6 +3509,9 @@ async def record_done_shopping(
     if not _shopping_grocy():
         raise HTTPException(400, "Recording checked items to Pending requires the Grocy shopping list.")
     try:
-        return await shopping_source.grocy_record_done_to_pending(payload.list_id, db)
+        res = await shopping_source.grocy_record_done_to_pending(payload.list_id, db)
     except (GrocyError, ValueError) as e:
         raise HTTPException(502, str(e))
+    from ..services import gcal_sync
+    gcal_sync.schedule_push()
+    return res

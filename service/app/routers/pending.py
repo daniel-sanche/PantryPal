@@ -769,6 +769,8 @@ async def scan_barcode(body: ScanRequest, request: Request, db: Session = Depend
                 resp["similar_products"] = similar
             if raw_name and raw_name.lower() != name.lower():
                 resp["raw_name"] = raw_name
+            from ..services import gcal_sync
+            gcal_sync.schedule_push()
             return resp
         except Exception as e:  # noqa: BLE001
             return JSONResponse(
@@ -1418,6 +1420,8 @@ async def manual_scan_action(
                 resp["list_id"] = list_id
             if similar:
                 resp["similar_products"] = similar
+            from ..services import gcal_sync
+            gcal_sync.schedule_push()
             return resp
         except Exception as e:  # noqa: BLE001
             return JSONResponse(
